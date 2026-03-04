@@ -38,7 +38,7 @@ main.py: 未来的组装流水线。
 第三阶段：风控防火墙与记账本 (Defensive Systems)
 目标：在订单发出前，先建立“最后一道防线”。
 
-[ ] 3.1 记账本实现：开发 src/plugins/portfolio/mem_portfolio.py，记录持仓与可用资金。
+[x] 3.1 记账本实现：开发 src/plugins/portfolio/mem_portfolio.py，记录持仓与可用资金。
 
 [ ] 3.2 全局熔断插件：实现 src/plugins/system/kill_switch.py，支持手动或异常自动停止交易。
 
