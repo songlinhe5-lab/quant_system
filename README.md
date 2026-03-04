@@ -185,7 +185,7 @@ python main.py
 
 [x] 4.1 传统信号转换器：实现一个基于双均线或 RSI 的简单 Strategy 插件，验证整链路流转。
 
-[ ] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，接入 Claude/GPT 的 API。
+[x] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，接入 Claude/GPT 的 API。
 
 [ ] 4.3 AI Skill 工具箱：实现 src/plugins/ai_skills/，为 AI 提供查行情、查持仓的原子化能力。
 

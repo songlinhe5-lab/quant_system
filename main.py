@@ -5,6 +5,9 @@ import sys
 import os
 from typing import cast
 from src.core.ports import IProvider
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # 强制将当前目录加入路径
 sys.path.append(os.getcwd())
