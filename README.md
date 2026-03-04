@@ -10,22 +10,22 @@ main.py: 未来的组装流水线。
 第一阶段：基础设施与内核骨架 (Core Foundation)
 目标：搭建项目根目录结构，定义核心契约，跑通内存事件总线。
 
-[*] 1.1 环境初始化：创建目录结构，初始化 requirements.txt (aiohttp, pydantic, pyyaml) 及 .env。
+[x] 1.1 环境初始化：创建目录结构，初始化 requirements.txt (aiohttp, pydantic, pyyaml) 及 .env。
 
-[ ] 1.2 内核实体定义：在 src/core/models.py 定义 TickEvent, SignalEvent, OrderEvent, FillEvent (基于 Pydantic)。
+[x] 1.2 内核实体定义：在 src/core/models.py 定义 TickEvent, SignalEvent, OrderEvent, FillEvent (基于 Pydantic)。
 
-[ ] 1.3 核心契约编写：在 src/core/ports.py 中定义各插件的 Protocol 接口（IProvider, IRisk, IBroker 等）。
+[x] 1.3 核心契约编写：在 src/core/ports.py 中定义各插件的 Protocol 接口（IProvider, IRisk, IBroker 等）。
 
-[ ] 1.4 异步总线实现：编写 src/core/event_bus.py，支持基于类型的异步发布/订阅。
+[x] 1.4 异步总线实现：编写 src/core/event_bus.py，支持基于类型的异步发布/订阅。
 
-[ ] 单测：编写 test_event_bus.py，验证事件能正确派发到多个订阅者。
+[x] 单测：编写 test_event_bus.py，验证事件能正确派发到多个订阅者。
 
-[ ] 1.5 插件加载器：实现 src/core/registry.py，支持根据 config.yaml 动态实例化插件并注入 context。
+[x] 1.5 插件加载器：实现 src/core/registry.py，支持根据 config.yaml 动态实例化插件并注入 context。
 
 第二阶段：数据上游与感知系统 (Upstream & Perception)
 目标：实现第一个 Provider，让系统拥有实时行情。
 
-[ ] 2.1 模拟行情插件：开发 src/plugins/providers/mock_provider.py 用于回测测试。
+[x] 2.1 模拟行情插件：开发 src/plugins/providers/mock_provider.py 用于回测测试。
 
 [ ] 2.2 雅虎数据源实现：开发 src/plugins/providers/yfinance_provider.py，集成 aiohttp 异步拉取行情。
 

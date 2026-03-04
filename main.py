@@ -1,63 +1,80 @@
-"""
-量化系统主入口 (Main Entrypoint)
-组装内核 -> 读取配置 -> 挂载插件 -> 启动生命周期
-"""
 import asyncio
-import logging
 import yaml
+import logging
 import sys
+import os
+from typing import cast
+from src.core.ports import IProvider
+
+# 强制将当前目录加入路径
+sys.path.append(os.getcwd())
 
 from src.core.event_bus import EventBus
+from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
+from src.core.models import TickEvent
 
-# 配置基础日志
+# 配置日志
 logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)]
+    level=logging.INFO, 
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
-logger = logging.getLogger(__name__)
-
-def load_config(path: str = "config.yaml") -> dict:
-    """加载 YAML 配置 (实盘中会配合 dotenv 替换密钥)"""
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            return yaml.safe_load(f)
-    except FileNotFoundError:
-        logger.warning(f"⚠️ 未找到 {path}，将使用默认空配置启动。")
-        return {"active_plugins": {}}
+logger = logging.getLogger("Main")
 
 async def main():
-    logger.info("=== 启动微内核智能量化中台 ===")
-    
-    # 1. 初始化系统内核心脏 (EventBus)
+    # 1. 初始化内核
     bus = EventBus()
-    
-    # 2. 读取配置图纸
-    config = load_config()
-    
-    # 3. 初始化注册中心并装配插件
-    registry = PluginRegistry(event_bus=bus)
-    registry.load_from_config(config)
-    
+    ctx = SystemContext()
+    reg = PluginRegistry(bus, ctx)
+
+    # 2. 注册控制台监听器
+    async def on_tick(event: TickEvent):
+        e = event.entity
+        logger.info(f"⚡ [行情] {e.symbol:6} | 价格: {e.price:8.2f} | 时间: {e.timestamp}")
+
+    bus.subscribe(TickEvent, on_tick)
+
+    # 3. 加载配置
     try:
-        # 4. 触发所有插件的生命周期启动 (例如连上富途行情 WebSocket)
-        await registry.startup_all()
-        
-        logger.info("🟢 系统已就绪，事件总线监听中... (按 Ctrl+C 退出)")
-        
-        # 5. 挂起主线程，保持系统永续运行
-        # 在实盘中，这里可能还会跑一个 Watchdog 监控协程
+        with open("config.yaml", "r", encoding='utf-8') as f:
+            config = yaml.safe_load(f)
+    except Exception as e:
+        logger.error(f"❌ 配置读取失败: {e}")
+        return
+
+    # 4. 装配并启动
+    reg.load_from_config(config)
+    await reg.start_all()
+    
+    # 5. 定位数据源
+    provider = next((p for p in reg.plugins.values() if hasattr(p, 'fetch_details')), None)
+
+    if not provider:
+        logger.error("❌ 未找到有效 Provider")
+        await reg.stop_all()
+        return
+    
+    provider = cast(IProvider, provider)
+
+    logger.info("🚀 系统点火成功！")
+
+    # 6. 主循环
+    watch_list = config.get("strategy_params", {}).get("watch_list", [])
+    interval = config.get("strategy_params", {}).get("poll_interval", 1)
+
+    try:
         while True:
-            await asyncio.sleep(1)
-            
-    except KeyboardInterrupt:
-        logger.info("\n⚠️ 收到退出信号，准备安全停机...")
+            if not ctx.is_halted():
+                await provider.fetch_details(watch_list)
+            await asyncio.sleep(interval)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        logger.info("接收到停止信号...")
     finally:
-        # 6. 优雅释放所有网络和数据库连接
-        await registry.shutdown_all()
-        logger.info("=== 系统已安全退出 ===")
+        await reg.stop_all()
+        logger.info("👋 系统已安全退出")
 
 if __name__ == "__main__":
-    # 使用 asyncio 运行主协程
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
