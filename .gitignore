@@ -1,0 +1,15 @@
+# 敏感配置文件
+.env
+config.yaml
+*.pyc
+__pycache__/
+
+# 数据与日志
+*.log
+*.sqlite
+data/
+cache/
+
+# 虚拟环境
+venv/
+.venv/

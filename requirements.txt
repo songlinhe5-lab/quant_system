@@ -1,0 +1,15 @@
+# 异步网络与并发
+aiohttp==3.9.3
+asyncio==3.4.3
+
+# 数据建模与防腐
+pydantic==2.6.1
+
+# 配置解析
+pyyaml==6.0.1
+
+# 环境变量管理
+python-dotenv==1.0.1
+
+# 调试与日志
+loguru==0.7.2
