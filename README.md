@@ -66,7 +66,7 @@ main.py: 未来的组装流水线。
 第五阶段：执行端与实盘打通 (Execution & Deployment)
 目标：对接真实券商 API，完成闭环。
 
-[ ] 5.1 模拟执行器：实现 src/plugins/brokers/sim_broker.py，模拟撮合滑点和佣金。
+[x] 5.1 模拟执行器：实现 src/plugins/brokers/sim_broker.py，模拟撮合滑点和佣金。
 
 [ ] 5.2 富途网关接入：开发 src/plugins/brokers/futu_broker.py，对接 FutuOpenD 接口。
 
