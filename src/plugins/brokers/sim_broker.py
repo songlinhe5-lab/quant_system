@@ -33,11 +33,11 @@ class SimBroker(IBroker):
         """维持最新的价格快照，用于模拟市价单成交"""
         self.latest_prices[event.entity.symbol] = event.entity.price
 
-    async def submit_order(self, order: OrderEvent) -> bool:
+    async def submit_order(self, order: OrderEvent) -> None:
         """核心逻辑：模拟撮合成交"""
         if self.context.is_halted():
             logger.warning(f"🚨 交易所已熔断，订单 {order.event_id} 被拒绝！")
-            return False
+            return
 
         logger.info(f"📤 [券商接收] 收到订单: {order.action.name} {order.quantity}股 {order.symbol}")
         
@@ -49,7 +49,7 @@ class SimBroker(IBroker):
         if not fill_price:
             logger.error(f"❌ 无法获取 {order.symbol} 最新市价，撮合失败。")
             order.state = OrderState.FAILED
-            return False
+            return
 
         # 计算手续费
         turnover = fill_price * order.quantity
@@ -73,7 +73,7 @@ class SimBroker(IBroker):
         order.state = OrderState.FILLED
         self.event_bus.publish(fill_event)
         
-        return True
+        return
 
     async def cancel_order(self, order_id: str) -> bool:
         """模拟撤单逻辑（暂不实现复杂的订单簿管理）"""

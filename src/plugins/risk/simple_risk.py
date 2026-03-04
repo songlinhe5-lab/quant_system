@@ -16,7 +16,9 @@ class SimpleRisk(IRisk):
     async def startup(self) -> None:
         """生命周期钩子：在系统启动时挂载监听器"""
         # 核心逻辑：风控引擎专门监听“交易意图”
-        self.event_bus.subscribe(SignalEvent, self.check)
+        async def handler(signal: SignalEvent) -> None:
+            await self.check(signal)
+        self.event_bus.subscribe(SignalEvent, handler)
         logger.info("🛡️ 基础风控防火墙已启动，单笔限额: 1000股。")
 
     async def shutdown(self) -> None:
