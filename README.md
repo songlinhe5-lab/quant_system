@@ -53,7 +53,7 @@ main.py: 未来的组装流水线。
 第四阶段：交易分析大脑 (AI & Strategy Brain)
 目标：实现逻辑决策层，将 Tick 转化为 Signal。
 
-[ ] 4.1 传统信号转换器：实现一个基于双均线或 RSI 的简单 Strategy 插件，验证整链路流转。
+[x] 4.1 传统信号转换器：实现一个基于双均线或 RSI 的简单 Strategy 插件，验证整链路流转。
 
 [ ] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，接入 Claude/GPT 的 API。
 
