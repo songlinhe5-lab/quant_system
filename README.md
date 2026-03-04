@@ -42,7 +42,7 @@ main.py: 未来的组装流水线。
 
 [ ] 3.2 全局熔断插件：实现 src/plugins/system/kill_switch.py，支持手动或异常自动停止交易。
 
-[ ] 3.3 基础风控插件：实现 src/plugins/risk/simple_risk.py。
+[x] 3.3 基础风控插件：实现 src/plugins/risk/simple_risk.py。
 
 [ ] 规则 A：单票仓位上限拦截。
 
