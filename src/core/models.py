@@ -8,43 +8,43 @@ from enum import Enum, auto
 from typing import Optional, Dict, Any
 
 # ==========================================
-# 1. 核心枚举 (Enums)
+# 核心枚举定义
 # ==========================================
+
 class ActionType(Enum):
+    """交易方向"""
     BUY = auto()
     SELL = auto()
 
 class OrderState(Enum):
-    PENDING = auto()    # 待风控审核
-    SUBMITTED = auto()  # 已提交券商
-    FILLED = auto()     # 已完全成交
-    CANCELED = auto()   # 已撤销/拒绝
-    FAILED = auto()     # 执行异常
+    """订单状态"""
+    PENDING = auto()   # 待处理
+    SUBMITTED = auto() # 已提交报单
+    FILLED = auto()    # 全部成交
+    PARTIAL = auto()   # 部分成交
+    CANCELLED = auto() # 已撤单
+    FAILED = auto()    # 失败
 
 # ==========================================
-# 2. 基础实体 (Entities)
+# 基础事件与实体定义 (kw_only=True 解决继承冲突)
 # ==========================================
+
 @dataclass(kw_only=True)
+class BaseEvent:
+    """所有事件的基类，强制血缘追踪"""
+    event_id: str 
+    timestamp: datetime = field(default_factory=datetime.now)
+    source_plugin: str = "unknown"
+
+@dataclass
 class StockEntity:
-    """标准化的股票标的信息"""
+    """标准股票数据实体"""
     symbol: str
     price: float
+    volume: Optional[int] = None
     pe_ratio: Optional[float] = None
     pb_ratio: Optional[float] = None
-    volume: Optional[int] = None
-    # 用于存放 AI 提取的情绪分数或其他非结构化指标
-    extended_metrics: Dict[str, Any] = field(default_factory=dict)
-    timestamp: datetime = field(default_factory=datetime.now)
-
-# ==========================================
-# 3. 事件载体 (Events) - EventBus 的流通物
-# ==========================================
-@dataclass
-class BaseEvent:
-    """所有事件的基类，强制溯源"""
-    event_id: str  # 推荐使用 UUIDv4
-    timestamp: datetime = field(default_factory=datetime.now)
-    source_plugin: str = "unknown" # 记录是哪个插件发出的事件
+    timestamp: Optional[datetime] = None
 
 @dataclass(kw_only=True)
 class TickEvent(BaseEvent):
@@ -53,18 +53,18 @@ class TickEvent(BaseEvent):
 
 @dataclass(kw_only=True)
 class SignalEvent(BaseEvent):
-    """交易信号事件 (由策略或 AI Agent 产生)"""
+    """交易信号事件 (由策略或 AI 产生)"""
     symbol: str
     action: ActionType
     suggested_quantity: int
-    target_price: Optional[float] = None  # 预期价格
-    confidence_score: float = 1.0         # AI 或策略的信心指数 (0-1)
-    rationale: str = ""                   # 必填：产生该信号的逻辑依据/AI的Prompt推导
+    target_price: Optional[float] = None  
+    confidence_score: float = 1.0         
+    rationale: str = ""                   
 
 @dataclass(kw_only=True)
 class OrderEvent(BaseEvent):
     """真实订单事件 (经风控审核后产生)"""
-    signal_id: str  # 对应触发此订单的 SignalEvent ID，保证血缘追溯
+    signal_id: str  
     symbol: str
     action: ActionType
     quantity: int
@@ -73,15 +73,9 @@ class OrderEvent(BaseEvent):
 @dataclass(kw_only=True)
 class FillEvent(BaseEvent):
     """成交回报事件 (由执行网关返回)"""
-    order_id: str   # 对应券商的真实订单ID
+    order_id: str   
     symbol: str
     action: ActionType
     filled_quantity: int
     filled_price: float
-    commission: float = 0.0 # 摩擦成本
-
-@dataclass(kw_only=True)
-class EmergencyHaltEvent(BaseEvent):
-    """最高优：系统物理熔断事件"""
-    reason: str
-    level: str = "CRITICAL"
+    commission: float = 0.0
