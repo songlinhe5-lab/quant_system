@@ -5,6 +5,7 @@ import asyncio
 import aiohttp
 import time
 from typing import List, Dict, Any, Optional
+import random
 
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
@@ -21,8 +22,8 @@ class AIAgentStrategy:
         params = self.context.config.get("strategy_params", {})
         self.watch_list: List[str] = params.get("watch_list", [])
         
-        # 🟢 保持为 3，以便极速验证防腐层
-        self.window_size = 3 
+        # 🟢 保持为 15
+        self.window_size = 15 
         
         self.market_data: Dict[str, List[StockEntity]] = {sym: [] for sym in self.watch_list}
         
@@ -49,6 +50,9 @@ class AIAgentStrategy:
         
         current_price = prices[-1]
         current_volume = volumes[-1]
+        
+        # 模拟 1% 到 3% 的价格波动
+        current_price = current_price * random.uniform(0.97, 1.03)
         
         sma = sum(prices) / len(prices)
         interval_return = (prices[-1] - prices[0]) / prices[0] if prices[0] > 0 else 0

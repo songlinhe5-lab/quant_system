@@ -176,9 +176,11 @@ python main.py
 
 [x] 2.5 数据防腐层 (ACL)：在 Provider 内部实现 Pydantic 校验，过滤异常 Tick 值（如 Volume=0 或 Price<=0 自动拦截丢弃）。
 
-[ ] 单测：验证数据源在网络断开时能正确抛出异常并触发重连机制。
+[x] 单测：验证数据源在网络断开时能正确抛出异常并触发重连机制。
 
 [ ] 2.6 全局时钟插件：实现 src/plugins/time_clocks/，区分“实时模式”与“回测快进模式”。
+
+[ ] 2.7 (NEW) 全局数据网关 (Data Gateway) 重构：基于 config.yaml 实现“二维路由矩阵”。将当前分散的 Provider 实例统一收拢至 Gateway 调度，支持根据资产类别 (US/CN/Crypto) 和场景 (Quote/Historical) 动态分发请求。
 
 ### 第三阶段：风控防火墙与记账本 (Defensive Systems)
 
@@ -219,10 +221,12 @@ python main.py
 [x] 5.1 模拟执行器：实现 src/plugins/brokers/sim_broker.py，模拟撮合滑点和佣金。
 
 [ ] 5.2 富途网关接入：开发 src/plugins/brokers/futu_broker.py，对接 FutuOpenD 接口。
+- TODO: 实现基于 WebSocket 的高频 Tick 推送订阅。
+- TODO: 开发额度管理模块，将核心 watch_list 注册至富途，超额标的交由 OpenBB 轮询兜底。
 
-[ ] 5.3 生产级系统守护：编写 Linux Systemd 守护进程 (futuopend.service)，实现底层网关的开机自启与崩溃自动拉起。
+[ ] 5.3 生产级系统守护：编写 Linux Systemd 守护进程 (futu.service)，实现底层网关的开机自启与崩溃自动拉起。
 
-[ ] 5.4 实盘点火与风控解锁：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁（等待 12:52 解封后执行）。
+[ ] 5.4 实盘点火与风控解锁：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁。
 
 [ ] 5.5 生产环境部署：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
 
