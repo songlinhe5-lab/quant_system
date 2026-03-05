@@ -36,22 +36,19 @@ class FeatureEngine:
         volatility = FactorLib.calc_volatility(prices, 5)
         vol_ratio = FactorLib.calc_volume_ratio(volumes, 5)
         
-        # 5. 组装 LLM 友好的特征包 (把数值转成带符号的直观字符串)
+        # 5. 纯净版 LLM 特征包 (迎合量化 AI 的强迫症)
         features = {
             "symbol": symbol,
-            "current_price": entity.price,
+            "current_price": round(entity.price, 2),
             "data_points_collected": len(prices),
             "indicators": {
                 "SMA_3": round(sma_3, 2),
                 "SMA_5": round(sma_5, 2),
-                # 强制带上正负号，如 "+3.86%" 或 "-1.20%"
-                "momentum_3_period": f"{mom_pct:+.2f}%", 
-                # 告诉 AI 这个波动率是大还是小
-                "volatility": f"{volatility:.4f} (High)" if volatility > 0.01 else f"{volatility:.4f} (Normal)",
-                # 告诉 AI 成交量放大了几倍
-                "volume_surge_ratio": f"{vol_ratio:.2f}x" 
+                "momentum_3_period": round(mom_pct / 100, 4), # 传纯小数，如 0.0386
+                "volatility": round(volatility, 4),           # 纯小数
+                "volume_surge_ratio": round(vol_ratio, 2)     # 纯小数，如 2.46
             },
-            "recent_prices": prices[-3:]
+            "recent_prices": [round(p, 2) for p in prices[-3:]]
         }
         
         return features

@@ -23,6 +23,9 @@ class AIAgentStrategy:
         # 🟢 AI 大脑专属的特征引擎，它会自己记住所有股票的历史窗口！
         self.feature_engine = FeatureEngine(max_window=20)
         
+        # 👇 新增一个真实的系统计步器
+        self.tick_counts: Dict[str, int] = {}
+        
         # ⚠️ 注意：这里彻底删除了 self.market_data 和 self.window_size
         
         self.api_key = os.getenv("DEEPSEEK_API_KEY", "")
@@ -48,7 +51,14 @@ class AIAgentStrategy:
         if self.session is None:
             return {"action": "HOLD", "reason": "Session error", "confidence": 0}
 
-        system_prompt = "你是一个冷酷的量化AI。如果数据异常请输出HOLD。必须输出合法JSON: {\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"...\", \"confidence\": 0-100}"
+        # 👇 给 AI 洗脑，禁止它抱怨数据少和波动大！
+        system_prompt = (
+            "你是一个冷酷的高频量化AI。注意以下规则：\n"
+            "1. 当前是5分钟级短线交易，20个数据点已完全足够，绝对不要抱怨数据量不足！\n"
+            "2. 美股开盘时成交量激增(volume_surge)几十倍是正常现象，代表主力资金活跃，绝不是数据异常！\n"
+            "3. 遇到上述情况请果断根据均线和动量顺势交易。\n"
+            "必须输出合法JSON: {\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"...\", \"confidence\": 0-100}"
+        )
         
         # 特征引擎吐出来的已经是极其漂亮的自然语言结构了，直接转 JSON 喂进去
         user_prompt = f"当前标的: {symbol}\n多维特征: {json.dumps(features, indent=2, ensure_ascii=False)}"
@@ -84,6 +94,11 @@ class AIAgentStrategy:
         if latest.price <= 0 or latest.volume is None or latest.volume <= 0:
             logger.error(f"❌ [防腐层拦截] 发现 {symbol} 数据异常！(价:{latest.price}, 量:{latest.volume})")
             return
+        
+        # 更新真实的全局计步器
+        if symbol not in self.tick_counts:
+            self.tick_counts[symbol] = 0
+        self.tick_counts[symbol] += 1
 
         # 🟢 极简核心流：塞入新数据，直接提取超级特征包！
         features = self.feature_engine.push_and_extract(latest)
@@ -92,7 +107,8 @@ class AIAgentStrategy:
         logger.info(f"⏳ [{symbol}] 引擎蓄水池进度: {current_points}/3")
         
         # 只有引擎里攒够了至少 3 条数据（能算出均线了），才允许唤醒 AI
-        if current_points >= 3:
+        # 🚨 终极降频：使用全局计步器来取模，真正实现每 5 根 K 线请求一次！
+        if current_points >= 3 and self.tick_counts[symbol] % 5 == 0:
             logger.info(f"🤔 [AI 思考中] 正在基于深度特征推理 {symbol} ...")
             decision = await self._call_llm(symbol, features)
             

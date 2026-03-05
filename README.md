@@ -206,7 +206,7 @@ python main.py
 
 [ ] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，成功唤醒 AI 量化大脑，并在收到指定数量 Tick 后触发深度推理。
 
-[ ] 4.3 深度特征工程 (Feature Engineering)：将原始价格序列升级为包含 SMA 均线多空状态、区间收益率、成交量异动 (Volume Spike) 的高密度特征图谱，大幅提升 AI 决策胜率。
+[x] 4.3 深度特征工程 (Feature Engineering)：将原始价格序列升级为包含 SMA 均线多空状态、区间收益率、成交量异动 (Volume Spike) 的高密度特征图谱，大幅提升 AI 决策胜率。
 
 [ ] 4.4 AI Skill 工具箱：实现 src/plugins/ai_skills/，为 AI 提供查行情、查持仓的原子化能力。
 
@@ -231,6 +231,18 @@ python main.py
 [ ] 5.5 生产环境部署：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
 
 [ ] 5.6 无人值守监控：对接 Telegram/微信通知插件，实时上报 FillEvent 和 Risk 拦截日志。
+
+### 第六阶段：高阶多因子引擎与截面分析 (WorldQuant 101 Alphas)
+
+目标：突破单资产时序分析的局限，构建全市场横截面数据流，并整合工业级量化因子库，实现“传统多因子+大模型”的终极融合。
+
+[ ] 6.1 全市场截面数据流 (Cross-Sectional Data Bus)：将数据总线从“单只股票的 Tick 推送”升级为“全市场多标的的截面 Bar 快照”，为截面排名提供数据基础。
+
+[ ] 6.2 矩阵级因子计算引擎 (Matrix Factor Library)：基于 Numpy/Pandas 实现论文中的 rank(), delay(), correlation() 等跨资产、跨时序的高阶矩阵算子。
+
+[ ] 6.3 101 Alphas 因子池整合 (WorldQuant 101 Integration)：将 Zura Kakushadze 论文《101 Formulaic Alphas》中的 101 个真实量化公式逐一硬编码为纯函数，结合基本面另类数据（市值、行业分类等）实现每日自动批量计算。
+
+[ ] 6.4 因子降维与大模型融合 (Factor-AI Fusion)：由于 LLM 无法直接理解海量微弱 Alpha 数值的物理意义，需将 101 个因子的输出通过主成分分析（PCA）等降维技术，提炼出“大盘情绪”、“行业轮动强度”等具备明确金融语义的高维特征，输入给 AI 基金经理做最终决策。
 
 -----------
 
