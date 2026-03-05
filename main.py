@@ -81,7 +81,8 @@ async def main():
             is_halted = getattr(ctx, 'is_halted', lambda: False)()
             if not is_halted:
                 await provider.fetch_details(watch_list)
-            await asyncio.sleep(interval)
+            # await asyncio.sleep(interval)
+            await ctx.clock.sleep(interval)
     except (asyncio.CancelledError, KeyboardInterrupt):
         logger.info("接收到停止信号...")
     finally:

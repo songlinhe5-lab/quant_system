@@ -22,8 +22,8 @@ class AIAgentStrategy:
         params = self.context.config.get("strategy_params", {})
         self.watch_list: List[str] = params.get("watch_list", [])
         
-        # 🟢 保持为 15
-        self.window_size = 15 
+        # 🟢 保持为 3
+        self.window_size = 3 
         
         self.market_data: Dict[str, List[StockEntity]] = {sym: [] for sym in self.watch_list}
         

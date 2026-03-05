@@ -58,7 +58,7 @@ class YFinanceProvider(IProvider):
                     symbol=symbol,
                     price=price,
                     volume=volume,
-                    timestamp=datetime.now()
+                    timestamp=self.context.clock.now
                 )
                 
                 # 打包成 TickEvent 抛入微内核总线

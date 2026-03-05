@@ -82,7 +82,10 @@ class OpenBBProvider(IProvider):
                     
                     # 临时保持当前的 OpenBB 获取逻辑...
                     entity = StockEntity(
-                        symbol=symbol, price=round(price, 2), volume=volume, timestamp=datetime.now()
+                        symbol=symbol, 
+                        price=round(price, 2), 
+                        volume=volume, 
+                        timestamp=self.context.clock.now
                     )
 
                     self.event_bus.publish(TickEvent(

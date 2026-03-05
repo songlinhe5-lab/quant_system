@@ -55,7 +55,7 @@ class MockProvider(IProvider):
                     symbol=symbol,
                     price=round(self._prices[symbol], 2),
                     volume=random.randint(100, 10000),
-                    timestamp=self.context.clock.now() # 使用时钟插件的时间
+                    timestamp=self.context.clock.now # 使用时钟插件的时间
                 )
                 entities.append(entity)
                 

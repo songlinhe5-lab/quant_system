@@ -2,6 +2,7 @@
 系统核心接口契约 (Core Ports / Interfaces)
 使用 Protocol 定义鸭子类型。所有插件必须遵守这些契约，内核仅通过这些契约与外部交互。
 """
+from datetime import datetime
 from typing import Protocol, List, Dict, Any, Optional
 from src.core.models import StockEntity, SignalEvent, OrderEvent
 
@@ -56,3 +57,17 @@ class IBroker(IPlugin, Protocol):
     """
     async def submit_order(self, order: OrderEvent) -> bool: ...
     async def cancel_order(self, order_id: str) -> bool: ...
+    
+class IClock(Protocol):
+    @property
+    def now(self) -> datetime:
+        """获取当前系统/回测时间"""
+        ...
+        
+    async def sleep(self, seconds: float):
+        """
+        休眠等待。
+        - 实时模式下：真正阻塞等待 N 秒。
+        - 回测模式下：瞬间跳过，仅出让协程控制权。
+        """
+        ...
