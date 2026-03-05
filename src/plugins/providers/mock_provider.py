@@ -41,6 +41,10 @@ class MockProvider(IProvider):
 
         entities = []
         for symbol in symbols:
+            if symbol not in self._prices:
+                self._prices[symbol] = random.uniform(100, 500)
+                logger.info(f"🆕 [MockProvider] 已为 {symbol} 初始化基准价: {self._prices[symbol]:.2f}")
+                
             if symbol in self._prices:
                 # 模拟随机波动 (-0.5% ~ +0.5%)
                 change = 1 + (random.random() - 0.5) * 0.01

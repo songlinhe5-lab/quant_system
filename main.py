@@ -25,25 +25,25 @@ logging.basicConfig(
 logger = logging.getLogger("Main")
 
 async def main():
-    # 1. 初始化内核
-    bus = EventBus()
-    ctx = SystemContext()
-    reg = PluginRegistry(bus, ctx)
-
-    # 2. 注册控制台监听器
-    async def on_tick(event: TickEvent):
-        e = event.entity
-        logger.info(f"⚡ [行情] {e.symbol:6} | 价格: {e.price:8.2f} | 时间: {e.timestamp}")
-
-    bus.subscribe(TickEvent, on_tick)
-
-    # 3. 加载配置
+    # 🚨 1. 优先读取配置文件 (必须最先执行！)
     try:
         with open("config.yaml", "r", encoding='utf-8') as f:
             config = yaml.safe_load(f)
     except Exception as e:
         logger.error(f"❌ 配置读取失败: {e}")
         return
+
+    # 🚨 2. 初始化内核，并把 config 注入到上下文中！(修复空字典的核心)
+    bus = EventBus()
+    ctx = SystemContext(config=config)  
+    reg = PluginRegistry(bus, ctx)
+
+    # 3. 注册控制台监听器
+    async def on_tick(event: TickEvent):
+        e = event.entity
+        logger.info(f"⚡ [行情] {e.symbol:6} | 价格: {e.price:8.2f} | 时间: {e.timestamp}")
+
+    bus.subscribe(TickEvent, on_tick)
 
     # 4. 装配并启动
     reg.load_from_config(config)
@@ -60,14 +60,26 @@ async def main():
     provider = cast(IProvider, provider)
 
     logger.info("🚀 系统点火成功！")
+    
+    raw_params = config.get("strategy_params", {})
+    logger.info(f"🔍 [诊断] 原始 strategy_params 内容: {raw_params}")
 
     # 6. 主循环
     watch_list = config.get("strategy_params", {}).get("watch_list", [])
     interval = config.get("strategy_params", {}).get("poll_interval", 1)
+    
+    # 🚨 增加强力诊断哨兵：一眼看穿 YAML 配置是否生效！
+    logger.info(f"🔍 [诊断] 当前解析到的 watch_list: {watch_list}")
+    if not watch_list:
+        logger.error("❌ 致命错误: watch_list 为空！请立刻检查 config.yaml 中 strategy_params 节点的缩进！")
+        await reg.stop_all()
+        return
 
     try:
         while True:
-            if not ctx.is_halted():
+            # 优雅防御：如果 context 还没实现 is_halted，默认不熔断
+            is_halted = getattr(ctx, 'is_halted', lambda: False)()
+            if not is_halted:
                 await provider.fetch_details(watch_list)
             await asyncio.sleep(interval)
     except (asyncio.CancelledError, KeyboardInterrupt):
