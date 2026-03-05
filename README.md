@@ -151,17 +151,28 @@ python main.py
 
 ### 第二阶段：数据上游与感知系统 (Upstream & Perception)
 
-目标：实现第一个 Provider，让系统拥有实时行情。
+目标：实现多维数据源，让系统拥有实时行情、历史回测与深度投研能力。
 
-[x] 2.1 模拟行情插件：开发 src/plugins/providers/mock_provider.py 用于回测测试。
+[x] 2.1 模拟行情数据源 (Mock)：开发 src/plugins/providers/mock_provider.py 用于基础沙盒测试与系统连通性验证。
 
-[ ] 2.2 雅虎数据源实现：开发 src/plugins/providers/yfinance_provider.py，集成 aiohttp 异步拉取行情。
+[x] 2.2 历史回测时光机 (CSV)：开发 src/plugins/providers/csv_provider.py，支持加载真实历史分时数据，用于检验 AI 在极端行情下的决策能力。
 
-[ ] 2.3 数据防腐层 (ACL)：在 Provider 内部实现 Pydantic 校验，过滤异常 Tick 值。
+[x] 2.3 雅虎实时数据源 (YFinance)：开发 src/plugins/providers/yfinance_provider.py，无缝接入全球股市，获取分钟级真实的实时/历史切片行情。
+
+**功能描述**：无缝接入全球股市，获取分钟级真实的实时/历史切片行情。
+
+**💡 架构设计核心亮点：异步总线与同步 I/O 的隔离**
+`yfinance` 库底层的网络请求是**同步阻塞**的。如果我们在微内核的异步 `async def` 函数里直接调用它，哪怕只有几百毫秒的网络延迟，也会直接卡死整个事件总线的运转，导致其他行情和交易指令排队堆积！
+
+因此，该数据源组件在实现上的最核心亮点是：利用了 `asyncio.to_thread`，完美地将同步的爬虫拉取操作“扔”进了后台线程池中执行。这种**线程池隔离机制**保证了无论外部网络如何卡顿，系统的主事件循环都绝不会受到阻塞，维持了系统的高并发与高可用性。
+
+[ ] 2.4 开源投研数据源 (OpenBB)：开发 src/plugins/providers/openbb_provider.py，接入 OpenBB 终端，为 AI 提供更深度的宏观、微观多维金融特征数据。
+
+[ ] 2.5 数据防腐层 (ACL)：在 Provider 内部实现 Pydantic 校验，过滤异常 Tick 值。
 
 [ ] 单测：验证数据源在网络断开时能正确抛出异常并触发重连机制。
 
-[ ] 2.4 全局时钟插件：实现 src/plugins/time_clocks/，区分“实时模式”与“回测快进模式”。
+[ ] 2.6 全局时钟插件：实现 src/plugins/time_clocks/，区分“实时模式”与“回测快进模式”。
 
 ### 第三阶段：风控防火墙与记账本 (Defensive Systems)
 
@@ -187,9 +198,11 @@ python main.py
 
 [x] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，接入 Claude/GPT 的 API。
 
-[ ] 4.3 AI Skill 工具箱：实现 src/plugins/ai_skills/，为 AI 提供查行情、查持仓的原子化能力。
+[ ] 4.3 深度特征工程 (Feature Engineering)：将原始价格序列升级为包含 SMA 均线多空状态、区间收益率、成交量异动 (Volume Spike) 的高密度特征图谱，大幅提升 AI 决策胜率。
 
-[ ] 4.4 决策血缘审计：实现 src/plugins/observers/auditor.py，将 AI 的推理过程（Prompt）与最终订单关联存储。
+[ ] 4.4 AI Skill 工具箱：实现 src/plugins/ai_skills/，为 AI 提供查行情、查持仓的原子化能力。
+
+[ ] 4.5 决策血缘审计：实现 src/plugins/observers/auditor.py，将 AI 的推理过程（Prompt）与最终订单关联存储。
 
 [ ] 集成测试：从 Mock Tick 开始，模拟 AI 思考 -> 产出信号 -> 通过风控 -> 生成订单的全流程。
 
@@ -201,9 +214,13 @@ python main.py
 
 [ ] 5.2 富途网关接入：开发 src/plugins/brokers/futu_broker.py，对接 FutuOpenD 接口。
 
-[ ] 5.3 生产环境部署：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
+[ ] 5.3 生产级系统守护：编写 Linux Systemd 守护进程 (futuopend.service)，实现底层网关的开机自启与崩溃自动拉起。
 
-[ ] 5.4 无人值守监控：对接 Telegram/微信通知插件，实时上报 FillEvent 和 Risk 拦截日志。
+[ ] 5.4 实盘点火与风控解锁：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁（等待 12:52 解封后执行）。
+
+[ ] 5.5 生产环境部署：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
+
+[ ] 5.6 无人值守监控：对接 Telegram/微信通知插件，实时上报 FillEvent 和 Risk 拦截日志。
 
 -----------
 
