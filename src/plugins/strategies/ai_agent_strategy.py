@@ -1,16 +1,14 @@
 import logging
 import json
 import os
-import asyncio
-import aiohttp
 import time
+import aiohttp
 from typing import List, Dict, Any, Optional
-import random
 
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-# 这里完美对齐了你原汁原味的底层契约
-from src.core.models import TickEvent, SignalEvent, ActionType, StockEntity
+from src.core.models import TickEvent, SignalEvent, ActionType
+from src.plugins.strategies.feature_engine import FeatureEngine
 
 logger = logging.getLogger("ai_agent_strategy")
 
@@ -22,10 +20,10 @@ class AIAgentStrategy:
         params = self.context.config.get("strategy_params", {})
         self.watch_list: List[str] = params.get("watch_list", [])
         
-        # 🟢 保持为 3
-        self.window_size = 3 
+        # 🟢 AI 大脑专属的特征引擎，它会自己记住所有股票的历史窗口！
+        self.feature_engine = FeatureEngine(max_window=20)
         
-        self.market_data: Dict[str, List[StockEntity]] = {sym: [] for sym in self.watch_list}
+        # ⚠️ 注意：这里彻底删除了 self.market_data 和 self.window_size
         
         self.api_key = os.getenv("DEEPSEEK_API_KEY", "")
         self.api_url = "https://api.deepseek.com/chat/completions"
@@ -37,46 +35,23 @@ class AIAgentStrategy:
             logger.warning("⚠️ 未配置 DEEPSEEK_API_KEY，AI 大脑调用可能会失败！")
         self.session = aiohttp.ClientSession()
         self.event_bus.subscribe(TickEvent, self.on_tick)
-        logger.info(f"🤖 AI 量化大脑已唤醒 (防腐层增强版) | 模型: {self.model_name}")
+        logger.info(f"🤖 AI 量化大脑已唤醒 (特征引擎驱动版) | 模型: {self.model_name}")
 
     async def shutdown(self) -> None:
         if self.session and not self.session.closed:
             await self.session.close()
         logger.info("🤖 AI 量化大脑已安全进入休眠。")
 
-    def _calculate_features(self, ticks: List[StockEntity]) -> Dict[str, Any]:
-        prices = [float(t.price) for t in ticks]
-        volumes = [int(t.volume or 0) for t in ticks] # 优雅防御 None
-        
-        current_price = prices[-1]
-        current_volume = volumes[-1]
-        
-        # 模拟 1% 到 3% 的价格波动
-        current_price = current_price * random.uniform(0.97, 1.03)
-        
-        sma = sum(prices) / len(prices)
-        interval_return = (prices[-1] - prices[0]) / prices[0] if prices[0] > 0 else 0
-        avg_volume = sum(volumes) / len(volumes)
-        volume_spike = current_volume / (avg_volume + 1e-5)
-        
-        return {
-            "window_size": len(ticks),
-            "current_price": round(current_price, 2),
-            "sma": round(sma, 2),
-            "price_to_sma_ratio": round(current_price / sma, 4) if sma > 0 else 1.0,
-            "interval_return_pct": round(interval_return * 100, 4),
-            "current_volume": current_volume,
-            "average_volume": int(avg_volume),
-            "volume_spike_ratio": round(volume_spike, 2),
-            "price_sequence": [round(p, 2) for p in prices],
-        }
+    # ⚠️ 注意：这里彻底删除了旧的 _calculate_features 方法，全部外包给 FeatureEngine
 
     async def _call_llm(self, symbol: str, features: Dict[str, Any]) -> Dict[str, Any]:
         if self.session is None:
             return {"action": "HOLD", "reason": "Session error", "confidence": 0}
 
         system_prompt = "你是一个冷酷的量化AI。如果数据异常请输出HOLD。必须输出合法JSON: {\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"...\", \"confidence\": 0-100}"
-        user_prompt = f"当前标的: {symbol}\n多维特征: {json.dumps(features)}"
+        
+        # 特征引擎吐出来的已经是极其漂亮的自然语言结构了，直接转 JSON 喂进去
+        user_prompt = f"当前标的: {symbol}\n多维特征: {json.dumps(features, indent=2, ensure_ascii=False)}"
 
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         payload = {
@@ -90,8 +65,6 @@ class AIAgentStrategy:
             async with self.session.post(self.api_url, headers=headers, json=payload, timeout=15) as response:
                 if response.status == 401:
                     logger.error("❌ [API 鉴权失败] 你的 DEEPSEEK_API_KEY 无效或已过期！请检查 .env 文件。")
-                    # 可选：触发系统熔断，停止无谓的请求
-                    # self.context.halt() 
                     return {"action": "HOLD", "reason": "Auth Failed", "confidence": 0}
                 elif response.status != 200:
                     return {"action": "HOLD", "reason": f"API Error {response.status}", "confidence": 0}
@@ -105,24 +78,22 @@ class AIAgentStrategy:
         if symbol not in self.watch_list:
             return
             
-        self.market_data[symbol].append(event.entity)
+        latest = event.entity
         
-        # 🟢 打印进度条
-        logger.info(f"⏳ [{symbol}] 数据收集进度: {len(self.market_data[symbol])}/{self.window_size}")
-        
-        if len(self.market_data[symbol]) >= self.window_size:
-            latest = self.market_data[symbol][-1]
-            
-            # 🚨 防腐层拦截
-            if latest.price <= 0 or latest.volume is None or latest.volume <= 0:
-                logger.error(
-                    f"❌ [防腐层拦截] 发现 {symbol} 数据异常！(价:{latest.price}, 量:{latest.volume}) 强制中断 AI 决策！"
-                )
-                self.market_data[symbol].pop(0)
-                return
+        # 🚨 防腐层前置拦截：烂数据连引擎的门都不让进
+        if latest.price <= 0 or latest.volume is None or latest.volume <= 0:
+            logger.error(f"❌ [防腐层拦截] 发现 {symbol} 数据异常！(价:{latest.price}, 量:{latest.volume})")
+            return
 
-            logger.info(f"🤔 [AI 思考中] 正在深度推理 {symbol} ...")
-            features = self._calculate_features(self.market_data[symbol])
+        # 🟢 极简核心流：塞入新数据，直接提取超级特征包！
+        features = self.feature_engine.push_and_extract(latest)
+        current_points = features["data_points_collected"]
+        
+        logger.info(f"⏳ [{symbol}] 引擎蓄水池进度: {current_points}/3")
+        
+        # 只有引擎里攒够了至少 3 条数据（能算出均线了），才允许唤醒 AI
+        if current_points >= 3:
+            logger.info(f"🤔 [AI 思考中] 正在基于深度特征推理 {symbol} ...")
             decision = await self._call_llm(symbol, features)
             
             action_str = decision.get("action", "HOLD").upper()
@@ -146,5 +117,3 @@ class AIAgentStrategy:
                     rationale=rationale_str
                 )
                 self.event_bus.publish(sig)
-            
-            self.market_data[symbol].pop(0)

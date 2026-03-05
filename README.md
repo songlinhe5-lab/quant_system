@@ -178,7 +178,7 @@ python main.py
 
 [x] 单测：验证数据源在网络断开时能正确抛出异常并触发重连机制。
 
-[ ] 2.6 全局时钟插件：实现 src/plugins/time_clocks/，区分“实时模式”与“回测快进模式”。
+[x] 2.6 全局时钟插件：实现 src/plugins/time_clocks/，区分“实时模式”与“回测快进模式”。
 
 [ ] 2.7 (NEW) 全局数据网关 (Data Gateway) 重构：基于 config.yaml 实现“二维路由矩阵”。将当前分散的 Provider 实例统一收拢至 Gateway 调度，支持根据资产类别 (US/CN/Crypto) 和场景 (Quote/Historical) 动态分发请求。
 
