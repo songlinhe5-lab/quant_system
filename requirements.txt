@@ -20,3 +20,14 @@ futu-api
 # yfinance数据源
 yfinance 
 pandas
+
+# OpenBB 数据源
+openbb
+openbb-equity 
+openbb-fmp
+openbb-polygon 
+openbb-alpha-vantage
+openbb-fred 
+openbb-nasdaq 
+openbb-akshare 
+openbb-yfinance

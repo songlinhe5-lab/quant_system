@@ -166,9 +166,15 @@ python main.py
 
 因此，该数据源组件在实现上的最核心亮点是：利用了 `asyncio.to_thread`，完美地将同步的爬虫拉取操作“扔”进了后台线程池中执行。这种**线程池隔离机制**保证了无论外部网络如何卡顿，系统的主事件循环都绝不会受到阻塞，维持了系统的高并发与高可用性。
 
-[ ] 2.4 开源投研数据源 (OpenBB)：开发 src/plugins/providers/openbb_provider.py，接入 OpenBB 终端，为 AI 提供更深度的宏观、微观多维金融特征数据。
+[x] 2.4 开源投研数据源 (OpenBB)：开发 src/plugins/providers/openbb_provider.py，接入 OpenBB 终端，为 AI 提供更深度的宏观、微观多维金融特征数据。
 
-[ ] 2.5 数据防腐层 (ACL)：在 Provider 内部实现 Pydantic 校验，过滤异常 Tick 值。
+💡 架构设计核心亮点：智能端点路由与持久化熔断
+
+智能多维路由 (Capability-Based Routing)：不同于盲目的错误重试，系统实现了基于“标的区域 (US/CN)”与“能力端点 (Quote/Historical)”的二维路由矩阵。当获取实时切片时，自动路由至 FMP/YFinance；当获取历史 K 线时，自动路由至 Polygon/AlphaVantage。这从根本上绕过了 OpenBB 底层的端点白名单限制。
+
+持久化熔断机制 (Stateful Circuit Breaker)：开发了独立的 openbb_router.py。当检测到 API 返回 402 (欠费)、429 (限流) 或 403 (无权限) 等致命错误时，系统不仅能瞬间无缝降级 (如从 FMP 降级至 YFinance 兜底)，还会将失效 Provider 存入本地 JSON 状态文件，执行强制的 24小时冷却期。即便系统重启，也能记忆失效节点，彻底杜绝了无效请求造成的资源浪费与主循环阻塞。
+
+[x] 2.5 数据防腐层 (ACL)：在 Provider 内部实现 Pydantic 校验，过滤异常 Tick 值（如 Volume=0 或 Price<=0 自动拦截丢弃）。
 
 [ ] 单测：验证数据源在网络断开时能正确抛出异常并触发重连机制。
 
@@ -196,7 +202,7 @@ python main.py
 
 [x] 4.1 传统信号转换器：实现一个基于双均线或 RSI 的简单 Strategy 插件，验证整链路流转。
 
-[x] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，接入 Claude/GPT 的 API。
+[ ] 4.2 AI Agent 引擎：开发 src/plugins/ai_agents/llm_decision.py，成功唤醒 AI 量化大脑，并在收到指定数量 Tick 后触发深度推理。
 
 [ ] 4.3 深度特征工程 (Feature Engineering)：将原始价格序列升级为包含 SMA 均线多空状态、区间收益率、成交量异动 (Volume Spike) 的高密度特征图谱，大幅提升 AI 决策胜率。
 
@@ -204,7 +210,7 @@ python main.py
 
 [ ] 4.5 决策血缘审计：实现 src/plugins/observers/auditor.py，将 AI 的推理过程（Prompt）与最终订单关联存储。
 
-[ ] 集成测试：从 Mock Tick 开始，模拟 AI 思考 -> 产出信号 -> 通过风控 -> 生成订单的全流程。
+[ ] 集成测试：从真实行情获取开始，模拟 AI 思考 -> 产出信号 -> 通过风控 -> 生成订单的全流程 (已通过 HOLD 逻辑验证)。
 
 ### 第五阶段：执行端与实盘打通 (Execution & Deployment)
 
