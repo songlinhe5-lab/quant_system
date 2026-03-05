@@ -92,7 +92,8 @@ class AIAgentStrategy:
         
         # 🚨 防腐层前置拦截：烂数据连引擎的门都不让进
         if latest.price <= 0 or latest.volume is None or latest.volume <= 0:
-            logger.error(f"❌ [防腐层拦截] 发现 {symbol} 数据异常！(价:{latest.price}, 量:{latest.volume})")
+            # 把 logger.error 换成 logger.warning 或者 logger.debug
+            logger.warning(f"⚠️ [防腐层过滤] 剔除 {symbol} 的无量空涨脏数据 (价:{latest.price}, 量:{latest.volume})")
             return
         
         # 更新真实的全局计步器
@@ -130,6 +131,7 @@ class AIAgentStrategy:
                     action=action_enum,
                     suggested_quantity=100,
                     confidence_score=confidence,
-                    rationale=rationale_str
+                    rationale=rationale_str,
+                    price=features["current_price"] # 👈 优雅地把当时做决定的价格传出去！
                 )
                 self.event_bus.publish(sig)

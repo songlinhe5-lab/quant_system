@@ -1,80 +1,56 @@
+# src/plugins/brokers/sim_broker.py
 import logging
-import asyncio
-from typing import Dict
+import time
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import OrderEvent, FillEvent, OrderState, TickEvent
-from src.core.ports import IBroker
+from src.core.models import OrderEvent, FillEvent, TickEvent, ActionType
 
 logger = logging.getLogger("sim_broker")
 
-class SimBroker(IBroker):
+class SimBroker:
     def __init__(self, event_bus: EventBus, context: SystemContext):
         self.event_bus = event_bus
         self.context = context
-        
-        # 券商需要知道最新价格才能撮合订单
-        self.latest_prices: Dict[str, float] = {}
-        # 模拟手续费率 (万分之五)
-        self.commission_rate = 0.0005
+        self.commission_rate = 0.0005  # 万分之五手续费
+        self.current_prices = {}       # 👈 记录最新真实价格
 
     async def startup(self) -> None:
-        """生命周期钩子：挂载监听器"""
-        # 1. 监听行情，更新本地撮合价格簿
+        # 订阅订单事件和行情事件
+        self.event_bus.subscribe(OrderEvent, self.on_order)
         self.event_bus.subscribe(TickEvent, self.on_tick)
-        # 2. 监听真实订单，执行撮合
-        self.event_bus.subscribe(OrderEvent, self.submit_order)
-        logger.info("🏦 模拟券商通道已就绪，当前手续费率: 0.05%")
+        logger.info(f"🏦 模拟券商通道已就绪，当前手续费率: {self.commission_rate * 100}%")
 
     async def shutdown(self) -> None:
-        logger.info("🏦 模拟券商通道已关闭。")
+        pass
 
     async def on_tick(self, event: TickEvent) -> None:
-        """维持最新的价格快照，用于模拟市价单成交"""
-        self.latest_prices[event.entity.symbol] = event.entity.price
+        # 👈 实时更新券商的内部报价牌
+        self.current_prices[event.entity.symbol] = event.entity.price
 
-    async def submit_order(self, order: OrderEvent) -> None:
-        """核心逻辑：模拟撮合成交"""
-        if self.context.is_halted():
-            logger.warning(f"🚨 交易所已熔断，订单 {order.event_id} 被拒绝！")
+    async def on_order(self, event: OrderEvent) -> None:
+        # 🌟 极简且纯正的事件驱动：直接用订单里传过来的价格！
+        # 如果是 0，再用券商自己记录的当前盘口兜底
+        execute_price = event.price if event.price > 0 else self.current_prices.get(event.symbol)
+               
+        if not execute_price:
+            logger.warning(f"⚠️ 券商没拿到 {event.symbol} 的最新报价，拒绝撮合！")
             return
-
-        logger.info(f"📤 [券商接收] 收到订单: {order.action.name} {order.quantity}股 {order.symbol}")
         
-        # 模拟网络延迟和撮合时间 (10-50毫秒)
-        await asyncio.sleep(0.02)
+        # 计算交易金额和手续费
+        trade_value = execute_price * event.quantity
+        commission = trade_value * self.commission_rate
         
-        # 获取最新价格，如果没有则默认失败
-        fill_price = self.latest_prices.get(order.symbol)
-        if not fill_price:
-            logger.error(f"❌ 无法获取 {order.symbol} 最新市价，撮合失败。")
-            order.state = OrderState.FAILED
-            return
-
-        # 计算手续费
-        turnover = fill_price * order.quantity
-        commission = turnover * self.commission_rate
-
-        # 生成成交回报
+        # 发送成交回报
         fill_event = FillEvent(
-            event_id=f"FILL_{order.event_id}",
+            event_id=f"FILL_{event.symbol}_{int(time.time()*1000)}",
             source_plugin="SimBroker",
-            order_id=order.event_id,
-            symbol=order.symbol,
-            action=order.action,
-            filled_quantity=order.quantity,
-            filled_price=fill_price,
+            order_id=event.event_id,
+            symbol=event.symbol,
+            action=event.action,
+            filled_quantity=event.quantity,
+            filled_price=execute_price,
             commission=commission
         )
         
-        logger.info(f"✅ [券商成交] {order.symbol} 以 {fill_price:.2f} 撮合成功，手续费: ${commission:.2f}")
-        
-        # 更新订单状态并抛出成交回报
-        order.state = OrderState.FILLED
+        logger.info(f"✅ [券商成交] {event.symbol} 以 {execute_price:.2f} 撮合成功，手续费: ${commission:.2f}")
         self.event_bus.publish(fill_event)
-        
-        return
-
-    async def cancel_order(self, order_id: str) -> bool:
-        """模拟撤单逻辑（暂不实现复杂的订单簿管理）"""
-        return True

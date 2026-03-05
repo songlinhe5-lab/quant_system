@@ -1,54 +1,70 @@
+# src/plugins/risk/simple_risk.py
 import logging
+import time
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import SignalEvent, OrderEvent, OrderState
-from src.core.ports import IRisk
+# 👈 注意这里引入了 FillEvent
+from src.core.models import SignalEvent, OrderEvent, FillEvent, ActionType
 
 logger = logging.getLogger("simple_risk")
 
-class SimpleRisk(IRisk):
+class SimpleRisk:
     def __init__(self, event_bus: EventBus, context: SystemContext):
         self.event_bus = event_bus
         self.context = context
-        # 设定单笔最大交易股数高压线
-        self.max_quantity_per_order = 1000
+        self.max_order_qty = 1000
+        
+        # 👈 核心重构：风控引擎的“影子账本”，彻底与其他插件解耦！
+        self.shadow_positions = {}
+        self.shadow_cash = 100000.0  # 假设初始资金为10万
 
     async def startup(self) -> None:
-        """生命周期钩子：在系统启动时挂载监听器"""
-        # 核心逻辑：风控引擎专门监听“交易意图”
-        async def handler(signal: SignalEvent) -> None:
-            await self.check(signal)
-        self.event_bus.subscribe(SignalEvent, handler)
-        logger.info("🛡️ 基础风控防火墙已启动，单笔限额: 1000股。")
+        self.event_bus.subscribe(SignalEvent, self.on_signal)
+        self.event_bus.subscribe(FillEvent, self.on_fill) # 👈 监听成交回报，自己记账
+        logger.info(f"🛡️ 基础风控防火墙已启动 (影子账本独立防线版)。")
 
     async def shutdown(self) -> None:
-        logger.info("🛡️ 基础风控防火墙已关闭。")
+        pass
 
-    async def check(self, signal: SignalEvent) -> bool:
-        """拦截器核心逻辑"""
-        logger.info(f"🔎 [风控审查] 收到交易意图: {signal.action.name} {signal.suggested_quantity}股 {signal.symbol}")
+    async def on_fill(self, event: FillEvent) -> None:
+        """同步更新风控的影子账本"""
+        trade_value = event.filled_price * event.filled_quantity
         
-        # 1. 拦截规则：系统熔断检查
-        if self.context.is_halted():
-            logger.warning(f"🚨 [风控拦截] 系统已熔断，意图 {signal.event_id} 已被丢弃！")
-            return False
+        if event.symbol not in self.shadow_positions:
+            self.shadow_positions[event.symbol] = 0
             
-        # 2. 拦截规则：防止乌龙指 (Fat Finger)
-        if signal.suggested_quantity <= 0 or signal.suggested_quantity > self.max_quantity_per_order:
-            logger.warning(f"🚨 [风控拦截] 数量违规 ({signal.suggested_quantity}股)。超过单笔上限或为负数！")
-            return False
-            
-        # 3. 审核通过：转化为真实订单 (OrderEvent)
-        logger.info("✅ [风控放行] 审查通过，签发真实订单。")
+        if event.action == ActionType.BUY:
+            self.shadow_cash -= (trade_value + event.commission)
+            self.shadow_positions[event.symbol] += event.filled_quantity
+        else: # SELL
+            self.shadow_cash += (trade_value - event.commission)
+            self.shadow_positions[event.symbol] -= event.filled_quantity
+
+    async def on_signal(self, event: SignalEvent) -> None:
+        """处理 AI 发来的交易信号"""
+        # 👈 直接从自己的影子账本里取数据，速度极快，不依赖任何人！
+        current_pos = self.shadow_positions.get(event.symbol, 0)
+        current_cash = self.shadow_cash
+
+        # 🚨 规则 1：禁止裸卖空 (没有持仓绝对不允许卖！)
+        if event.action == ActionType.SELL and current_pos < event.suggested_quantity:
+            logger.warning(f"🚫 [风控拦截] 拒绝卖空！当前 {event.symbol} 持仓为 {current_pos}，无法卖出 {event.suggested_quantity} 股！")
+            return
+
+        # 🚨 规则 2：防止资金爆仓 (极简判断，低于 5000 块不让买)
+        if event.action == ActionType.BUY and current_cash < 5000:
+            logger.warning(f"🚫 [风控拦截] 现金不足！当前影子现金: ${current_cash:,.2f}，拒绝买入！")
+            return
+
+        # 验证通过，签发真实订单
         order = OrderEvent(
-            event_id=f"ORD_{signal.event_id}",
-            signal_id=signal.event_id,
+            event_id=f"ORD_{event.symbol}_{int(time.time()*1000)}",
+            signal_id=event.event_id,  # 👈 补上这个关键的血缘追踪 ID，让订单认祖归宗！
             source_plugin="SimpleRisk",
-            symbol=signal.symbol,
-            action=signal.action,
-            quantity=signal.suggested_quantity,
-            state=OrderState.PENDING
+            symbol=event.symbol,
+            action=event.action,
+            quantity=event.suggested_quantity,
+            price=event.price  # 👈 接力传递给券商！
         )
-        # 抛入总线，交给后续的 Broker（券商插件）执行
+        logger.info(f"✅ [风控放行] {event.action.name} {event.suggested_quantity}股 {event.symbol}，签发真实订单。")
         self.event_bus.publish(order)
-        return True

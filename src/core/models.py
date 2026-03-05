@@ -59,7 +59,8 @@ class SignalEvent(BaseEvent):
     suggested_quantity: int
     target_price: Optional[float] = None  
     confidence_score: float = 1.0         
-    rationale: str = ""                   
+    rationale: str = ""                  
+    price: float = 0.0  # 👈 新增：记录发出信号时的当时的触发价格 
 
 @dataclass(kw_only=True)
 class OrderEvent(BaseEvent):
@@ -69,6 +70,7 @@ class OrderEvent(BaseEvent):
     action: ActionType
     quantity: int
     state: OrderState = OrderState.PENDING
+    price: float = 0.0  # 👈 新增：让订单携带这个价格去券商
 
 @dataclass(kw_only=True)
 class FillEvent(BaseEvent):
