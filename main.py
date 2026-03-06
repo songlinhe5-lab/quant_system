@@ -41,48 +41,54 @@ async def main():
     # 3. 注册控制台监听器
     async def on_tick(event: TickEvent):
         e = event.entity
-        logger.info(f"⚡ [行情] {e.symbol:6} | 价格: {e.price:8.2f} | 时间: {e.timestamp}")
+        # 加个特殊标识，让你一眼看出是哪个底层数据源推送的
+        source = event.source_plugin.split('_')[-1] if '_' in event.source_plugin else 'Unknown'
+        logger.info(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {source:10} | 时间: {e.timestamp}")
 
     bus.subscribe(TickEvent, on_tick)
 
     # 4. 装配并启动
     reg.load_from_config(config)
+    logger.info("🚀 正在点火实盘执行引擎...")
     await reg.start_all()
     
-    # 5. 定位数据源
-    provider = next((p for p in reg.plugins.values() if hasattr(p, 'fetch_details')), None)
-
-    if not provider:
-        logger.error("❌ 未找到有效 Provider")
-        await reg.stop_all()
-        return
+    logger.info("🟢 实盘交易总线已完全激活，系统进入无限监听状态 (按 Ctrl+C 退出)")
     
-    provider = cast(IProvider, provider)
+    # # 5. 定位数据源
+    # provider = next((p for p in reg.plugins.values() if hasattr(p, 'fetch_details')), None)
 
-    logger.info("🚀 系统点火成功！")
+    # if not provider:
+    #     logger.error("❌ 未找到有效 Provider")
+    #     await reg.stop_all()
+    #     return
     
-    raw_params = config.get("strategy_params", {})
-    logger.info(f"🔍 [诊断] 原始 strategy_params 内容: {raw_params}")
+    # provider = cast(IProvider, provider)
 
-    # 6. 主循环
-    watch_list = config.get("strategy_params", {}).get("watch_list", [])
-    interval = config.get("strategy_params", {}).get("poll_interval", 1)
+    # logger.info("🚀 系统点火成功！")
     
-    # 🚨 增加强力诊断哨兵：一眼看穿 YAML 配置是否生效！
-    logger.info(f"🔍 [诊断] 当前解析到的 watch_list: {watch_list}")
-    if not watch_list:
-        logger.error("❌ 致命错误: watch_list 为空！请立刻检查 config.yaml 中 strategy_params 节点的缩进！")
-        await reg.stop_all()
-        return
+    # raw_params = config.get("strategy_params", {})
+    # logger.info(f"🔍 [诊断] 原始 strategy_params 内容: {raw_params}")
+
+    # # 6. 主循环
+    # watch_list = config.get("strategy_params", {}).get("watch_list", [])
+    # interval = config.get("strategy_params", {}).get("poll_interval", 1)
+    
+    # # 🚨 增加强力诊断哨兵：一眼看穿 YAML 配置是否生效！
+    # logger.info(f"🔍 [诊断] 当前解析到的 watch_list: {watch_list}")
+    # if not watch_list:
+    #     logger.error("❌ 致命错误: watch_list 为空！请立刻检查 config.yaml 中 strategy_params 节点的缩进！")
+    #     await reg.stop_all()
+    #     return
 
     try:
         while True:
-            # 优雅防御：如果 context 还没实现 is_halted，默认不熔断
-            is_halted = getattr(ctx, 'is_halted', lambda: False)()
-            if not is_halted:
-                await provider.fetch_details(watch_list)
-            # await asyncio.sleep(interval)
-            await ctx.clock.sleep(interval)
+            # # 优雅防御：如果 context 还没实现 is_halted，默认不熔断
+            # is_halted = getattr(ctx, 'is_halted', lambda: False)()
+            # if not is_halted:
+            #     await provider.fetch_details(watch_list)
+            # # await asyncio.sleep(interval)
+            # await ctx.clock.sleep(interval)
+            await asyncio.sleep(1)
     except (asyncio.CancelledError, KeyboardInterrupt):
         logger.info("接收到停止信号...")
     finally:

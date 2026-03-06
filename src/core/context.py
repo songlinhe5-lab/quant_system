@@ -18,7 +18,7 @@ class SystemContext:
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         self.config: Dict[str, Any] = config if config is not None else {}
         self._is_halted = False  # 全局熔断开关
-        # 🔌 初始化为空，系统启动时 (Registry) 会把 RealtimeClock 或 SimulatedClock 挂载到这里
+        # 🔌 初始化为空，系统启动时 (Registry) 会把 RealTimeClock 或 SimulatedClock 挂载到这里
         self.clock = None
 
     def is_halted(self) -> bool:

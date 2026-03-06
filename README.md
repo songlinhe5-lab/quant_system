@@ -89,8 +89,11 @@ quant_system/
 推荐使用虚拟环境进行隔离部署。系统要求 Python 3.10 或更高版本。
 
 ```Bash
+# 创建虚拟环境
+python3 -m venv .venv
+
 # 激活你的虚拟环境
-source obb_env/bin/activate
+source .venv/bin/activate
 
 # 安装核心依赖
 pip install -r requirements.txt
@@ -105,7 +108,7 @@ active_plugins:
   providers:
     - "src.plugins.providers.mock_provider.MockProvider"
   time_clocks:
-    - "src.plugins.time_clocks.realtime_clock.RealtimeClock"
+    - "src.plugins.time_clocks.realtime_clock.RealTimeClock"
   portfolio:
     - "src.plugins.portfolio.mem_portfolio.MemoryPortfolio"
   risk:
@@ -178,9 +181,13 @@ python main.py
 
 [x] 单测：验证数据源在网络断开时能正确抛出异常并触发重连机制。
 
-[x] 2.6 全局时钟插件：实现 src/plugins/time_clocks/，区分“实时模式”与“回测快进模式”。
+[x] 2.6 全局时钟体系 (Time Clocks)：实现 src/plugins/time_clocks/，彻底解决“时空错配”问题。开发 simulated_clock.py 驱动历史回测快进，开发 realtime_clock.py 驱动物理世界实盘。
 
-[ ] 2.7 (NEW) 全局数据网关 (Data Gateway) 重构：基于 config.yaml 实现“二维路由矩阵”。将当前分散的 Provider 实例统一收拢至 Gateway 调度，支持根据资产类别 (US/CN/Crypto) 和场景 (Quote/Historical) 动态分发请求。
+[x] 2.7 高可用美股实盘网关 (US Market Gateway)：开发 src/plugins/providers/us_market_gateway.py，彻底贯彻“投研与执行物理隔离”的双轨制架构。
+💡 架构设计核心亮点：流式优先与瀑布降级 (Streaming & Fallback)
+抛弃沉重的同步框架，采用纯异步 aiohttp 构建双引擎。主引擎利用 Alpaca/Tiingo 建立 WebSocket 长连接，实现毫秒级 Tick 流推送；备用引擎利用 Finnhub (REST) 与 yfinance (Scraper) 形成责任链。当流式连接异常时，状态锁 ws_active 瞬间释放，无缝激活高频轮询兜底，实现真正的极客级高可用。
+
+[ ] 2.8 (NEW) 全局数据网关 (Data Gateway) 重构：基于 config.yaml 实现“二维路由矩阵”。将当前分散的 Provider 实例统一收拢至 Gateway 调度，支持根据资产类别 (US/CN/Crypto) 和场景 (Quote/Historical) 动态分发请求。
 
 ### 第三阶段：风控防火墙与记账本 (Defensive Systems)
 
@@ -224,11 +231,11 @@ python main.py
 - TODO: 实现基于 WebSocket 的高频 Tick 推送订阅。
 - TODO: 开发额度管理模块，将核心 watch_list 注册至富途，超额标的交由 OpenBB 轮询兜底。
 
-[ ] 5.3 生产级系统守护：编写 Linux Systemd 守护进程 (futu.service)，实现底层网关的开机自启与崩溃自动拉起。
+[x] 5.3 生产级系统守护：编写 Linux Systemd 守护进程 (futu.service)，实现底层网关的开机自启与崩溃自动拉起。
 
-[ ] 5.4 实盘点火与风控解锁：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁。
+[x] 5.4 实盘点火与风控解锁：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁。
 
-[ ] 5.5 生产环境部署：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
+[x] 5.5 生产环境部署：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
 
 [ ] 5.6 无人值守监控：对接 Telegram/微信通知插件，实时上报 FillEvent 和 Risk 拦截日志。
 

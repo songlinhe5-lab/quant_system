@@ -1,3 +1,6 @@
 {
-    "python-envs.defaultEnvManager": "ms-python.python:system"
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "chat.agent.maxRequests": 300,
+    "chat.tools.global.autoApprove": true,
+    "chat.tools.terminal.enableAutoApprove": true
 }

@@ -2,7 +2,7 @@
 
 ## 1. 架构核心痛点：为什么要接管时间？
 
-在实盘模式下，系统的驱动力是**“物理时间（Wall Clock）”**。RealtimeClock 会每隔 15 秒（asyncio.sleep(15)）唤醒数据源去拉取最新的 Tick。
+在实盘模式下，系统的驱动力是**“物理时间（Wall Clock）”**RealTimeClock 会每隔 15 秒（asyncio.sleep(15)）唤醒数据源去拉取最新的 Tick。
 但在回测历史数据（如 2025 年的 CSV 数据）时，如果系统依然依赖物理时间，会产生两个致命问题：
 1、未来函数 (Look-ahead Bias)：如果 AI 或风控插件内部调用了原生的 datetime.now()，它们会获取到 2026 年的当前时间，从而产生逻辑错乱。
 2、效率极低 (Low Efficiency)：我们不可能在回测时真的去等 15 秒才处理下一个 Tick，1 年的数据会跑整整 1 年。
@@ -30,7 +30,7 @@ class IClock(Protocol):
 
 系统通过 config.yaml 动态挂载不同的时钟引擎：
 
-特性RealtimeClock (实盘/模拟盘)SimulatedClock (历史回测)
+特性RealTimeClock (实盘/模拟盘)SimulatedClock (历史回测)
 时间来源 (now)原生 datetime.now()当前处理的 CSV 数据行的 Timestamp
 推进机制物理睡眠 asyncio.sleep(poll_interval)零等待 (Zero-wait)，上一个事件处理完毕后立刻推进
 驱动主体时钟驱动 Provider 去拉数据CSVProvider 读取数据后主动拨动时钟向前走
@@ -38,8 +38,8 @@ class IClock(Protocol):
 
 ## 4. 核心执行流转图 (Data Flow)
 
-### 模式 A：实盘流转 (RealtimeClock + OpenBBProvider)
-1、RealtimeClock 触发 wait_next_tick (真实等待 15s)。
+### 模式 A：实盘流转 (RealTimeClock + OpenBBProvider)
+1、RealTimeClock 触发 wait_next_tick (真实等待 15s)。
 2、Main 循环被唤醒，通知 OpenBBProvider 拉取最新 API 数据。
 3、OpenBBProvider 抓到数据，打上 clock.now 的时间戳，发布 TickEvent。
 

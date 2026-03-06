@@ -1,33 +1,13 @@
-# 异步网络与并发
-aiohttp==3.9.3
-asyncio==3.4.3
+# 核心通信与配置
+pydantic
+PyYAML
+python-dotenv
 
-# 数据建模与防腐
-pydantic==2.6.1
+# 异步网络与网关兜底
+aiohttp
+yfinance
 
-# 配置解析
-pyyaml==6.0.1
-
-# 环境变量管理
-python-dotenv==1.0.1
-
-# 调试与日志
-loguru==0.7.2
-
-# 实盘/模拟盘交易通道 SDK
+# 富途实盘网关SDK
 futu-api
 
-# yfinance数据源
-yfinance 
-pandas
-
-# OpenBB 数据源
-openbb
-openbb-equity 
-openbb-fmp
-openbb-polygon 
-openbb-alpha-vantage
-openbb-fred 
-openbb-nasdaq 
-openbb-akshare 
-openbb-yfinance
+websockets
