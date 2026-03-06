@@ -187,7 +187,13 @@ python main.py
 💡 架构设计核心亮点：流式优先与瀑布降级 (Streaming & Fallback)
 抛弃沉重的同步框架，采用纯异步 aiohttp 构建双引擎。主引擎利用 Alpaca/Tiingo 建立 WebSocket 长连接，实现毫秒级 Tick 流推送；备用引擎利用 Finnhub (REST) 与 yfinance (Scraper) 形成责任链。当流式连接异常时，状态锁 ws_active 瞬间释放，无缝激活高频轮询兜底，实现真正的极客级高可用。
 
-[ ] 2.8 (NEW) 全局数据网关 (Data Gateway) 重构：基于 config.yaml 实现“二维路由矩阵”。将当前分散的 Provider 实例统一收拢至 Gateway 调度，支持根据资产类别 (US/CN/Crypto) 和场景 (Quote/Historical) 动态分发请求。
+[x] 2.8 极速港股高可用网关 (HK Market Gateway)：开发 src/plugins/providers/hk_market_gateway.py，构建面向 LV2 深度行情的“全天候”数据泵。
+
+💡 架构设计核心亮点：跨界并发桥接与三级降落伞阵列 (Cross-Thread Bridging & Triple-Parachute Array)
+
+突破常规 Python 纯异步的局限，主引擎直连富途 OpenD (C++ 底层线程池)，通过 call_soon_threadsafe 构筑出教科书级别的跨线程安全投递桥梁，实现 LV2 毫秒级行情向主事件循环的“零阻塞穿透”。面对极端网络断流，系统内置“指数退避状态机 (Exponential Backoff)”，在动态拉长重连间隔以防封锁的同时，瞬间无缝降级至双重 REST 兜底防线——先触发 AKShare 的全市场切片快照进行高频压制，若遇全网阻断则触发 yfinance 进行终端刮削。配合底层隐式的异构标的自动翻译引擎 (如 HK.00700 ↔ 00700 ↔ 0700.HK 无感切换)，打造出真正意义上的工业级高并发与极客级容灾架构。
+
+[ ] 2.9 (NEW) 全局数据网关 (Data Gateway) 重构：基于 config.yaml 实现“二维路由矩阵”。将当前分散的 Provider 实例统一收拢至 Gateway 调度，支持根据资产类别 (US/CN/Crypto) 和场景 (Quote/Historical) 动态分发请求。
 
 ### 第三阶段：风控防火墙与记账本 (Defensive Systems)
 

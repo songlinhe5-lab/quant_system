@@ -10,7 +10,7 @@ class MemoryPortfolio:
     def __init__(self, event_bus: EventBus, context: SystemContext):
         self.event_bus = event_bus
         self.context = context
-        self.initial_cash = 100000.0
+        self.initial_cash = 1_000_000.0
         self.cash = self.initial_cash
         self.positions = {}      # 👈 持仓字典: {'AAPL': 100}
         self.current_prices = {} # 👈 最新价，用于计算市值

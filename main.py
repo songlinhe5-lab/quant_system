@@ -61,7 +61,7 @@ async def main():
         e = event.entity
         # 加个特殊标识，让你一眼看出是哪个底层数据源推送的
         source = event.source_plugin.split('_')[-1] if '_' in event.source_plugin else 'Unknown'
-        logger.info(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {source:10} | 时间: {e.timestamp}")
+        logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {source:10} | 时间: {e.timestamp}")
 
     bus.subscribe(TickEvent, on_tick)
 

@@ -23,8 +23,13 @@ class AIAgentStrategy:
         # 🟢 AI 大脑专属的特征引擎，它会自己记住所有股票的历史窗口！
         self.feature_engine = FeatureEngine(max_window=20)
         
+        # 🌟 终极起搏器状态管理
+        self.last_ai_call_time: Dict[str, float] = {}  # 记录上次唤醒 AI 的绝对时间戳
+        self.last_candle_window: Dict[str, int] = {}   # 记录当前处理的 5 分钟 K 线窗口 ID
+        self.last_price_map: Dict[str, float] = {}     # 用于计算瞬间爆发波动的基准价
+        
         # 👇 新增一个真实的系统计步器
-        self.tick_counts: Dict[str, int] = {}
+        # self.tick_counts: Dict[str, int] = {}
         
         # ⚠️ 注意：这里彻底删除了 self.market_data 和 self.window_size
         
@@ -86,7 +91,7 @@ class AIAgentStrategy:
 
     async def on_tick(self, event: TickEvent) -> None:
         symbol = event.entity.symbol
-        if symbol not in self.watch_list:
+        if self.watch_list and symbol not in self.watch_list:
             return
             
         latest = event.entity
@@ -97,21 +102,64 @@ class AIAgentStrategy:
             logger.warning(f"⚠️ [防腐层过滤] 剔除 {symbol} 的无量空涨脏数据 (价:{latest.price}, 量:{latest.volume})")
             return
         
-        # 更新真实的全局计步器
-        if symbol not in self.tick_counts:
-            self.tick_counts[symbol] = 0
-        self.tick_counts[symbol] += 1
-
-        # 🟢 极简核心流：塞入新数据，直接提取超级特征包！
+        # 1. 塞入数据并提取特征
         features = self.feature_engine.push_and_extract(latest)
         current_points = features["data_points_collected"]
+        current_price = latest.price
         
-        logger.info(f"⏳ [{symbol}] 引擎蓄水池进度: {current_points}/3")
+        if current_points < 3:
+            self.last_price_map[symbol] = current_price
+            return
+
+        # ==========================================
+        # 🛡️ 漏斗一层：10秒绝对冷却装甲 (Rate Limiting)
+        # ==========================================
+        current_ts = time.time()
+        last_call_time = self.last_ai_call_time.get(symbol, 0.0)
         
-        # 只有引擎里攒够了至少 3 条数据（能算出均线了），才允许唤醒 AI
-        # 🚨 终极降频：使用全局计步器来取模，真正实现每 5 根 K 线请求一次！
-        if current_points >= 3 and self.tick_counts[symbol] % 5 == 0:
-            logger.info(f"🤔 [AI 思考中] 正在基于深度特征推理 {symbol} ...")
+        if current_ts - last_call_time < 10.0:
+            # 还在冷却期内，即使天塌下来也得忍着，保护 API 和资金安全
+            self.last_price_map[symbol] = current_price
+            return
+
+        # ==========================================
+        # 🎯 漏斗二层：双轨触发器 (Time + Anomaly)
+        # ==========================================
+        trigger_reason = None
+        
+        # 轨 A：时间驱动 (5分钟收线检测)
+        # 将当前时间戳整除 300，得到唯一的 5 分钟窗口 ID
+        current_window_id = int(current_ts // 300)
+        last_window_id = self.last_candle_window.get(symbol, 0)
+        
+        if current_window_id > last_window_id:
+            trigger_reason = f"⏳ 5分钟K线收线 (Window: {current_window_id})"
+            self.last_candle_window[symbol] = current_window_id
+            
+        # 轨 B：异常驱动 (极端行情检测)
+        else:
+            last_price = self.last_price_map.get(symbol, current_price)
+            price_change_pct = abs(current_price - last_price) / last_price
+            
+            # 假设极度异动：单次 Tick 价格跳动超过 0.5%，或者特征引擎报告了 volume_surge
+            is_price_jump = price_change_pct > 0.005 
+            is_volume_surge = features.get("volume_surge", False) # 依赖你的特征引擎输出
+            
+            if is_price_jump or is_volume_surge:
+                trigger_reason = f"🚨 极端异动捕捉 (跳空: {price_change_pct*100:.2f}%, 放量: {is_volume_surge})"
+
+        # 更新基准价
+        self.last_price_map[symbol] = current_price
+        
+        # ==========================================
+        # 🧠 漏斗三层：满足触发条件，唤醒 AI！
+        # ==========================================
+        if trigger_reason:
+            logger.info(f"🤔 [{symbol}] 满足 AI 唤醒条件 | 原因: {trigger_reason}")
+            
+            # 💥 锁定冷却时间
+            self.last_ai_call_time[symbol] = current_ts
+            
             decision = await self._call_llm(symbol, features)
             
             action_str = decision.get("action", "HOLD").upper()

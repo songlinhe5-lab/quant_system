@@ -11,3 +11,5 @@ yfinance
 futu-api
 
 websockets
+
+akshare

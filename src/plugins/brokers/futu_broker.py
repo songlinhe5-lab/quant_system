@@ -128,8 +128,8 @@ class FutuBroker:
 
     def _place_futu_order(self, symbol: str, price: float, qty: int, side: str):
         """同步发单核心逻辑"""
-        # 注意富途的标的格式，美股需要加前缀 "US."
-        futu_symbol = f"US.{symbol}" if not symbol.startswith("US.") else symbol
+        # 🌟 核心修复：直接信任总线传来的 symbol (已经是 HK.03690 格式)，不要加任何前缀！
+        futu_symbol = symbol
 
         if self.trd_ctx is None:
             logger.error("❌ 发单失败: 富途交易上下文未初始化")
