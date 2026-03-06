@@ -72,7 +72,8 @@ class AIAgentStrategy:
         }
 
         try:
-            async with self.session.post(self.api_url, headers=headers, json=payload, timeout=15) as response:
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with self.session.post(self.api_url, headers=headers, json=payload, timeout=timeout) as response:
                 if response.status == 401:
                     logger.error("❌ [API 鉴权失败] 你的 DEEPSEEK_API_KEY 无效或已过期！请检查 .env 文件。")
                     return {"action": "HOLD", "reason": "Auth Failed", "confidence": 0}

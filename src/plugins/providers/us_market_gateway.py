@@ -58,6 +58,12 @@ class USMarketGatewayProvider:
             return
 
         ws_url = "wss://stream.data.alpaca.markets/v2/iex"
+        
+        # 🌟 进退策略状态机
+        retry_count = 0
+        base_delay = 5   # 基础冷却时间 5 秒
+        max_delay = 120  # 最大冷却时间 2 分钟
+        
         while self.running:
             try:
                 async with aiohttp.ClientSession() as session:
@@ -77,12 +83,16 @@ class USMarketGatewayProvider:
                                 
                                 if msg_type == 'error':
                                     logger.error(f"❌ Alpaca 服务端拒绝连接，原因: {item.get('msg')}")
+                                    # 如果是权限/连接超限问题，主动断开进入冷却
+                                    await ws.close()
+                                    break
                                     
                                 if item.get('T') == 'success' and item.get('msg') == 'authenticated':
                                     # 鉴权成功，发送订阅请求
                                     sub_msg = {"action": "subscribe", "trades": self.symbols}
                                     await ws.send_json(sub_msg)
                                     self.ws_active = True # 开启流式标志位，压制轮询引擎
+                                    retry_count = 0 # 🌟 连接成功，冷却器清零
                                     logger.info(f"🔓 Alpaca 鉴权成功！发送订阅指令: {self.symbols}")
                                 elif msg_type == 'success' and item.get('msg') == 'connected':
                                     logger.debug("🤝 Alpaca 握手确认。")
@@ -104,8 +114,11 @@ class USMarketGatewayProvider:
             
             # 断线重连前的冷静期
             if self.running:
-                logger.info("⏳ 5秒后尝试重建 WebSocket 流式连接...")
-                await asyncio.sleep(5)
+                # 冷却时间：5s -> 10s -> 20s -> 40s -> 80s -> 120s(封顶)
+                delay = min(base_delay * (2 ** retry_count), max_delay)
+                logger.warning(f"⏳ 触发进退防封锁策略，{delay} 秒后尝试第 {retry_count + 1} 次重连...")
+                await asyncio.sleep(delay)
+                retry_count += 1
 
     # ==========================================
     # 🛡️ 引擎二：REST 瀑布轮询兜底 (Finnhub -> yfinance)
