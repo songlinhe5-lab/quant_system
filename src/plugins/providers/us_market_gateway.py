@@ -72,12 +72,20 @@ class USMarketGatewayProvider:
                                 break
                             data = json.loads(msg.data)
                             for item in data:
+                                # 🚨 新增：捕获并打印 Alpaca 的所有系统级回复，查明死因！
+                                msg_type = item.get('T')
+                                
+                                if msg_type == 'error':
+                                    logger.error(f"❌ Alpaca 服务端拒绝连接，原因: {item.get('msg')}")
+                                    
                                 if item.get('T') == 'success' and item.get('msg') == 'authenticated':
                                     # 鉴权成功，发送订阅请求
                                     sub_msg = {"action": "subscribe", "trades": self.symbols}
                                     await ws.send_json(sub_msg)
                                     self.ws_active = True # 开启流式标志位，压制轮询引擎
-                                    logger.info(f"📡 已订阅实时流: {self.symbols}")
+                                    logger.info(f"🔓 Alpaca 鉴权成功！发送订阅指令: {self.symbols}")
+                                elif msg_type == 'success' and item.get('msg') == 'connected':
+                                    logger.debug("🤝 Alpaca 握手确认。")
                                 elif item.get('T') == 't': # 收到 't' (Trade成交) 事件
                                     self._publish_tick(
                                         symbol=item.get('S'),
@@ -85,9 +93,18 @@ class USMarketGatewayProvider:
                                         volume=int(item.get('s')),
                                         source="Alpaca_WS"
                                     )
+                                    
+                        # 🚨 如果代码执行到这里，说明 async for 被打破（服务器主动断开了连接）
+                        logger.warning("⚠️ Alpaca WebSocket 连接被服务端主动断开 (流式循环退出)。")
+                        self.ws_active = False
+                        
             except Exception as e:
                 self.ws_active = False # 流式中断，释放轮询引擎
-                logger.error(f"💥 WebSocket 连接异常: {e}，5秒后尝试重连...")
+                logger.error(f"💥 WebSocket 连接异常: {e}")
+            
+            # 断线重连前的冷静期
+            if self.running:
+                logger.info("⏳ 5秒后尝试重建 WebSocket 流式连接...")
                 await asyncio.sleep(5)
 
     # ==========================================
@@ -95,9 +112,20 @@ class USMarketGatewayProvider:
     # ==========================================
     async def _polling_engine(self):
         """备用引擎：当 WS 断开或未配置时，接管行情获取"""
+        last_state = self.ws_active  # 记录上一次的状态
+        
         while self.running:
+            # 🚨 状态切换播报
+            if last_state != self.ws_active:
+                if not self.ws_active:
+                    logger.warning("🔄 [架构降级] 流式引擎失效，已平滑切换为 REST 轮询兜底模式！")
+                else:
+                    logger.info("🌊 [架构升级] 流式引擎已恢复，REST 轮询自动进入休眠压制状态。")
+            
+            last_state = self.ws_active
+        
+            # 如果流式未激活，执行轮询
             if not self.ws_active:
-                logger.debug("⚠️ WebSocket 未激活，启动 REST 轮询兜底抓取...")
                 tasks = [self._fetch_fallback(sym) for sym in self.symbols]
                 await asyncio.gather(*tasks)
             

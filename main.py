@@ -54,6 +54,28 @@ async def main():
     
     logger.info("🟢 实盘交易总线已完全激活，系统进入无限监听状态 (按 Ctrl+C 退出)")
     
+    # === 🚀 新增测试发单代码 ===
+    logger.info("🧪 [系统自检] 准备在 5 秒后向总线发射一笔模拟订单...")
+    
+    async def fire_test_signal():
+        await asyncio.sleep(5) # 给系统 5 秒钟建连
+        from src.core.models import OrderEvent, ActionType
+        test_order = OrderEvent(
+            event_id="TEST-ORDER-001",
+            source_plugin="SystemStartupTest",
+            signal_id="TEST-SIG-001",
+            symbol="AAPL",
+            action=ActionType.BUY,
+            quantity=1,
+            price=150.0
+        )
+        logger.info("🚀 [系统自检] 正在向富途抛出买入指令！")
+        bus.publish(test_order)
+        
+    # 挂载这个 5 秒后的定时任务
+    asyncio.create_task(fire_test_signal())
+    # === 新增测试发单代码结束 ===
+    
     # # 5. 定位数据源
     # provider = next((p for p in reg.plugins.values() if hasattr(p, 'fetch_details')), None)
 

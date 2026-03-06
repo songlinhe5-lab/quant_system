@@ -1,172 +1,188 @@
+# src/plugins/brokers/futu_broker.py
+import os
 import logging
 import asyncio
-import threading
-from typing import Dict
-from futu import OpenUSTradeContext, OrderStatus, TrdEnv, TrdSide, OrderType, RET_OK, TradeOrderHandlerBase, ModifyOrderOp
 import time
+from typing import Optional
+from dotenv import load_dotenv
 
+# 导入 Futu SDK
+from futu import (
+    OpenUSTradeContext,     # 👈 美股专用上下文
+    OpenHKTradeContext,     # 👈 港股专用上下文
+    TrdEnv, 
+    TrdSide, 
+    OrderType, 
+    TradeOrderHandlerBase, 
+    RET_OK
+)
+import pandas as pd
+
+from src.core.models import ActionType, OrderEvent, FillEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import OrderEvent, FillEvent, OrderState, TickEvent
-from src.core.ports import IBroker
 
-logger = logging.getLogger("futu_broker")
+load_dotenv()
+logger = logging.getLogger("FutuBroker")
 
-# ==========================================
-# 【新增部分 1】全局字典与回调监听类
-# 放在 futu_broker.py 的顶部（import 语句下方）
-# ==========================================
-
-# 专门用于存放已提交但未成交的订单：{order_id: timestamp}
-PENDING_ORDERS = {}
-
-class OrderFeedbackHandler(TradeOrderHandlerBase):
-    def on_recv_rsp(self, rsp_pb):
-        ret_code, data = super(OrderFeedbackHandler, self).on_recv_rsp(rsp_pb)
-        if ret_code == RET_OK:
-            order_id = data['order_id'][0]
-            status = data['order_status'][0]
-            
-            # 如果订单全部成交
-            if status == OrderStatus.FILLED_ALL:
-                print(f"✅ [富途] 订单 {order_id} 已全部成交！")
-                if order_id in PENDING_ORDERS:
-                    del PENDING_ORDERS[order_id]
-                    # 未来扩展：在这里可以通知你的 mem_portfolio 更新真实余额
-                    
-            # 如果订单被撤销或提交失败
-            elif status in [OrderStatus.CANCELLED_ALL, OrderStatus.CANCELLED_PART, OrderStatus.SUBMIT_FAILED]:
-                print(f"🚫 [富途] 订单 {order_id} 已终止 (状态: {status})。")
-                if order_id in PENDING_ORDERS:
-                    del PENDING_ORDERS[order_id]
-                    
-        return RET_OK, data
-
-class FutuBroker(IBroker):
+class FutuBroker:
     def __init__(self, event_bus: EventBus, context: SystemContext):
         self.event_bus = event_bus
         self.context = context
+        self.config = self.context.config.get("plugin_configs", {}).get("FutuBroker", {})
         
-        # 富途 OpenD 的默认配置 (指向你 VPS 上运行的 OpenD 端口)
-        self.host = '127.0.0.1'
-        self.port = 11111
+        self.host = self.config.get("host", "127.0.0.1")
+        self.port = self.config.get("port", 11111)
+        self.market = self.config.get("market", "US")
         
-        # 🛡️ 核心安全配置：强制使用富途的模拟盘环境，防止误触实盘资金
-        self.trd_env = TrdEnv.SIMULATE 
+        # ⚠️ 强制安全校验：判断是模拟盘还是实盘
+        env_str = self.config.get("trd_env", "SIMULATE").upper()
+        self.trd_env = TrdEnv.REAL if env_str == "REAL" else TrdEnv.SIMULATE
         
+        self.unlock_pwd = os.getenv("FUTU_UNLOCK_PWD", "")
         self.trd_ctx = None
-        self.latest_prices: Dict[str, float] = {}
+        
+        # 获取当前 asyncio 的事件循环，用于将富途的子线程回调推送到主异步循环
+        self.loop = asyncio.get_event_loop()
 
     async def startup(self) -> None:
-        """生命周期钩子：连接富途网关"""
-        # 1. 初始化美股交易上下文
-        self.trd_ctx = OpenUSTradeContext(host=self.host, port=self.port)
-        # 监听器挂载到底层上下文中
-        self.order_handler = OrderFeedbackHandler()
-        self.trd_ctx.set_handler(self.order_handler)
-        # 新增：启动一个独立的后台守护线程，专门用来查超时
-        self._start_timeout_monitor()
+        """异步启动：将同步连接过程放入线程池，避免阻塞系统点火"""
+        logger.info(f"🔗 正在连接富途 FutuOpenD [{self.host}:{self.port}] | 模式: {self.trd_env}")
         
-        # 2. 挂载总线监听
-        self.event_bus.subscribe(TickEvent, self.on_tick)
-        async def submit_order_wrapper(order: OrderEvent):
-            await self.submit_order(order)
-        self.event_bus.subscribe(OrderEvent, submit_order_wrapper)
+        try:
+            # 在后台线程初始化富途连接
+            await asyncio.to_thread(self._init_futu_context)
+            
+            # 订阅内部的下单事件 (监听到 AI 发出的 OrderEvent，就执行物理发单)
+            self.event_bus.subscribe(OrderEvent, self._handle_order_event)
+            
+            logger.info("🟢 富途券商通道已打通！等待接收交易指令...")
+        except Exception as e:
+            logger.error(f"❌ 富途连接失败，请检查 FutuOpenD 是否启动: {e}")
+            raise
+
+    def _init_futu_context(self):
+        """同步方法：初始化上下文并解锁交易"""
+        # 🌟 修复：根据配置的市场，动态分配专用的交易通道
+        if self.market.upper() == "US":
+            self.trd_ctx = OpenUSTradeContext(host=self.host, port=self.port)
+            logger.info("🇺🇸 已挂载【美股】专属交易上下文")
+        elif self.market.upper() == "HK":
+            self.trd_ctx = OpenHKTradeContext(host=self.host, port=self.port)
+            logger.info("🇭🇰 已挂载【港股】专属交易上下文")
+        else:
+            raise ValueError(f"❌ 不支持的交易市场配置: {self.market}")
         
-        logger.info(f"🏦 富途券商网关已连接 -> {self.host}:{self.port} | 交易环境: {'模拟盘' if self.trd_env == TrdEnv.SIMULATE else '实盘'}")
+        # 注册订单状态推送回调（这是一个独立线程）
+        class OrderUpdateHandler(TradeOrderHandlerBase):
+            def __init__(self, broker_instance):
+                super().__init__()
+                self.broker = broker_instance
+
+            def on_recv_rsp(self, rsp_pb):
+                """富途底层线程的回调函数"""
+                ret_code, content = super().on_recv_rsp(rsp_pb)
+                if ret_code == RET_OK:
+                    # 使用 threadsafe 方法，把数据安全地扔回我们 asyncio 的事件总线
+                    self.broker.loop.call_soon_threadsafe(
+                        self.broker._process_futu_order_update, content
+                    )
+                return RET_OK, content
+
+        self.trd_ctx.set_handler(OrderUpdateHandler(self))
+        
+        # 解锁交易 (实盘必须解锁)
+        if self.trd_env == TrdEnv.REAL:
+            if not self.unlock_pwd:
+                raise ValueError("实盘模式下必须在 .env 中配置 FUTU_UNLOCK_PWD！")
+            ret, data = self.trd_ctx.unlock_trade(self.unlock_pwd)
+            if ret != RET_OK:
+                raise RuntimeError(f"交易解锁失败: {data}")
+            logger.info("🔓 真实账户交易已解锁，实盘防火墙降下！")
 
     async def shutdown(self) -> None:
         if self.trd_ctx:
             self.trd_ctx.close()
-        logger.info("🏦 富途券商网关已安全断开。")
+            logger.info("🛑 富途券商通道已安全关闭。")
 
-    async def on_tick(self, event: TickEvent) -> None:
-        """维持最新报价字典，用于构造限价单"""
-        self.latest_prices[event.entity.symbol] = event.entity.price
-
-    async def submit_order(self, order: OrderEvent) -> bool:
-        """核心逻辑：桥接异步总线与同步 SDK"""
-        if self.context.is_halted():
-            return False
+    # ==========================================
+    # 🎯 发单链路：AI(总线) -> 转化为Futu格式 -> 发送到交易所
+    # ==========================================
+    async def _handle_order_event(self, event: OrderEvent):
+        """处理从事件总线收到的系统订单"""
+        if not self.trd_ctx: return
         
-        if self.trd_ctx is None:
-            logger.error("❌ 富途交易上下文未初始化，无法提交订单！")
-            return False
-
-        price = self.latest_prices.get(order.symbol)
-        if not price:
-            logger.error(f"❌ 缺少 {order.symbol} 最新市价，无法向富途下单。")
-            return False
-
-        # 1. 转换系统标准模型为富途特定枚举
-        futu_symbol = f"US.{order.symbol}"
-        futu_side = TrdSide.BUY if order.action.name == "BUY" else TrdSide.SELL
+        logger.info(f"📤 收到发单请求: {event.action} {event.symbol} | 量: {event.quantity}")
         
-        logger.info(f"📤 [富途] 准备发送订单: {futu_side} {order.quantity}股 {futu_symbol} @ {price:.2f}")
-
-        # 2. 异步线程池隔离：防止富途 SDK 阻塞主事件循环
-        ret, data = await asyncio.to_thread(
-            self.trd_ctx.place_order,
-            price=price,
-            qty=order.quantity,
-            code=futu_symbol,
-            trd_side=futu_side,
-            order_type=OrderType.NORMAL, # 使用普通限价单
-            trd_env=self.trd_env
+        # 映射交易方向
+        futu_side = TrdSide.BUY if event.action == ActionType.BUY else TrdSide.SELL
+        
+        # 将同步的网络发单请求，扔进线程池执行
+        await asyncio.to_thread(
+            self._place_futu_order, 
+            event.symbol, 
+            event.price, 
+            event.quantity, 
+            futu_side
         )
 
-        # 3. 处理富途返回结果
-        if ret == RET_OK:
-            futu_order_id = data['order_id'][0] # type: ignore
-            PENDING_ORDERS[futu_order_id] = time.time()
-            logger.info(f"✅ [富途] 真实订单 {futu_order_id} 提交成功，等待交易所撮合...")
-            
-            # (简化的成交假定) 真实生产中应监听富途的 OrderUpdate 状态推送，这里我们假定下单即成交
-            # fill_event = FillEvent(
-            #     event_id=f"FILL_{order.event_id}",
-            #     source_plugin="FutuBroker",
-            #     order_id=order.event_id,
-            #     symbol=order.symbol,
-            #     action=order.action,
-            #     filled_quantity=order.quantity,
-            #     filled_price=price,
-            #     commission=2.00 # 估算 2 美元手续费
-            # )
-            # self.event_bus.publish(fill_event)
-            # PENDING_ORDERS 是我们之前在文件顶部定义的全局字典
-            PENDING_ORDERS[futu_order_id] = {
-                'timestamp': time.time(),
-                'origin_event_id': order.event_id,
-                'symbol': order.symbol,
-                'action': order.action
-            }           
-            return True
-        else:
-            logger.error(f"❌ [富途] 下单失败: {data}")
-            return False
-        
-    # 👇 新增：添加一个专门查超时的工具方法
-    def check_timeouts(self, timeout_seconds=60):
+    def _place_futu_order(self, symbol: str, price: float, qty: int, side: str):
+        """同步发单核心逻辑"""
+        # 注意富途的标的格式，美股需要加前缀 "US."
+        futu_symbol = f"US.{symbol}" if not symbol.startswith("US.") else symbol
+
         if self.trd_ctx is None:
+            logger.error("❌ 发单失败: 富途交易上下文未初始化")
             return
-        current_time = time.time()
-        # 注意：这里必须用 list() 包裹，防止在遍历字典时发生字典大小改变而报错
-        for oid, start_time in list(PENDING_ORDERS.items()):
-            if current_time - start_time > timeout_seconds:
-                print(f"⏳ [富途] 订单 {oid} 挂单超过 {timeout_seconds} 秒未成交，执行自动撤单！")
-                # 向富途发送撤单指令
-                self.trd_ctx.modify_order(ModifyOrderOp.CANCEL, oid, 0, 0)
-                # 撤单指令发出后，不用在这里 del PENDING_ORDERS[oid]。
-                # 因为撤单成功后，富途会推送 CANCELLED_ALL 状态给上面的 OrderFeedbackHandler，在那里会自动清理。
+        
+        ret, data = self.trd_ctx.place_order(
+            price=price,
+            qty=qty,
+            code=futu_symbol,
+            trd_side=side,
+            order_type=OrderType.NORMAL, # 普通限价单
+            trd_env=self.trd_env
+        )
+        
+        if ret == RET_OK:
+            # 防御性编程：显式判断 data 是否为 DataFrame，既安全又安抚了 IDE
+            if isinstance(data, pd.DataFrame) and not data.empty:
+                order_id = data.iloc[0]['order_id']
+                logger.info(f"✅ 富途发单成功 | 订单号: {order_id}")
+            else:
+                logger.warning(f"⚠️ 发单成功，但富途返回了非预期的格式: {data}")
+        else:
+            logger.error(f"❌ 富途发单被拒: {data}")
+
+    # ==========================================
+    # 📥 回报链路：交易所 -> Futu底层线程 -> 转化为FillEvent -> 上总线
+    # ==========================================
+    def _process_futu_order_update(self, futu_order_data):
+        """处理富途推回来的订单状态变更 (运行在 asyncio 主循环中)"""
+        if not isinstance(futu_order_data, pd.DataFrame):
+            return
+        
+        for _, row in futu_order_data.iterrows():
+            status = row['order_status']
+            # FILLED_ALL 表示全部成交
+            if status == 'FILLED_ALL':
+                # 剥离 "US." 前缀
+                symbol = row['code'].replace("US.", "")
+                fill_price = float(row['dealt_avg_price'])
+                fill_qty = int(row['dealt_qty'])
+                direction = ActionType.BUY if row['trd_side'] == 'BUY' else ActionType.SELL
                 
-    # 👇 新增：后台监控线程的具体实现
-    def _start_timeout_monitor(self):
-        def monitor_loop():
-            print("👁️ [富途] 订单超时监控线程已启动...")
-            while True:
-                time.sleep(5)  # 每 5 秒钟醒来检查一次
-                self.check_timeouts(timeout_seconds=60)
+                logger.info(f"💰 订单成交回报! {direction} {symbol} @ {fill_price} 数量: {fill_qty}")
                 
-        # daemon=True 意味着主程序退出时，这个线程也会自动干净地退出
-        monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
-        monitor_thread.start()
+                # 发布成交事件，通知风控和记账本更新
+                fill_event = FillEvent(
+                    event_id=f"FILL_{symbol}_{int(time.time()*1000)}",
+                    source_plugin="FutuBroker",
+                    order_id=row['order_id'],
+                    symbol=symbol,
+                    filled_price=fill_price,
+                    filled_quantity=fill_qty,
+                    action=direction,
+                    commission=float(row['dealt_avg_price']) * fill_qty * 0.0005 # 暂估手续费
+                )
+                self.event_bus.publish(fill_event)
