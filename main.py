@@ -85,7 +85,7 @@ async def main():
     #         symbol="AAPL",
     #         action=ActionType.BUY,
     #         quantity=1,
-    #         price=150.0
+    #         price=260.0,
     #     )
     #     logger.info("🚀 [系统自检] 正在向富途抛出买入指令！")
     #     bus.publish(test_order)

@@ -141,16 +141,17 @@ class FutuBroker:
             code=futu_symbol,
             trd_side=side,
             order_type=OrderType.NORMAL, # 普通限价单
-            trd_env=self.trd_env
+            trd_env=self.trd_env, 
+            fill_outside_rth=False,
         )
-        
         if ret == RET_OK:
             # 防御性编程：显式判断 data 是否为 DataFrame，既安全又安抚了 IDE
             if isinstance(data, pd.DataFrame) and not data.empty:
                 order_id = data.iloc[0]['order_id']
                 logger.info(f"✅ 富途发单成功 | 订单号: {order_id}")
             else:
-                logger.warning(f"⚠️ 发单成功，但富途返回了非预期的格式: {data}")
+                # 这种情况通常是业务报错（比如账号不支持、钱不够）
+                logger.error(f"❌ 富途业务拒绝 | 原因: {data}")
         else:
             logger.error(f"❌ 富途发单被拒: {data}")
 
