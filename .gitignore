@@ -19,3 +19,4 @@ mutagen.yml
 mutagen.yml.lock
 
 .vscode/
+.reports/

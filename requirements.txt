@@ -13,3 +13,7 @@ futu-api
 websockets
 
 akshare
+
+# 可视化
+matplotlib 
+pandas

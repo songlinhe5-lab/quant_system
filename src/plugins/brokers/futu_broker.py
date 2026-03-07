@@ -32,6 +32,7 @@ logger = logging.getLogger("FutuBroker")
 class FutuDealHandler(TradeDealHandlerBase):
     """拦截富途底层的真实成交明细，并安全投递到主总线"""
     def __init__(self, broker):
+        super().__init__()
         self.broker = broker
 
     def on_recv_rsp(self, rsp_pb):

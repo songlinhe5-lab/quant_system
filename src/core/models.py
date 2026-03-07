@@ -83,11 +83,16 @@ class FillEvent(BaseEvent):
     commission: float = 0.0
     
 @dataclass
-class AccountSyncEvent:
+class AccountSyncEvent(BaseEvent):
     """账户绝对同步事件：携带券商端的真实资金与持仓"""
-    event_id: str
-    source_plugin: str
     cash: float              # 真实可用现金
     market_val: float        # 真实持仓市值
     total_assets: float      # 真实总资产
     positions: Dict[str, int] # 真实持仓字典，格式: {"HK.00700": 100, "HK.03690": 200}
+    
+@dataclass
+class PortfolioSnapshotEvent(BaseEvent):
+    """资产净值快照事件：用于生成资金曲线"""    # 截屏时间戳
+    total_assets: float      # 此时的总资产(现金+股票市值)
+    cash: float              # 此时的可用现金
+    positions_value: float   # 此时的股票持仓总市值

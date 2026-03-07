@@ -1,9 +1,12 @@
 # src/plugins/portfolio/mem_portfolio.py
+import asyncio
 import logging
-from plugins.portfolio.fee_models import FeeEngine
+import time
+from src.plugins.portfolio.fee_models import FeeEngine
+
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import FillEvent, TickEvent, ActionType
+from src.core.models import FillEvent, PortfolioSnapshotEvent, TickEvent, ActionType
 
 logger = logging.getLogger("mem_portfolio")
 
@@ -21,10 +24,14 @@ class MemoryPortfolio:
     async def startup(self) -> None:
         self.event_bus.subscribe(FillEvent, self.on_fill)
         self.event_bus.subscribe(TickEvent, self.on_tick)
-        logger.info(f"💼 内存账本已启动，初始资金: ${self.initial_cash:,.2f}")
+        # logger.info(f"💼 内存账本已启动，初始资金: ${self.initial_cash:,.2f}")
+        self._snapshot_task = asyncio.create_task(self._snapshot_loop())
+        logger.info("💼 内存账本已启动，心跳快照引擎运行中 (60s/次)")
 
     async def shutdown(self) -> None:
-        self._print_status()
+        if self._snapshot_task:
+            self._snapshot_task.cancel()
+        logger.info("💼 内存账本已保存并关闭。")
 
     async def on_tick(self, event: TickEvent) -> None:
         self.current_prices[event.entity.symbol] = event.entity.price
@@ -79,6 +86,30 @@ class MemoryPortfolio:
         # logger.info(f"💰 [账本更新] {action_str} {event.filled_quantity}股 {event.symbol} | 现金变动: ${self.cash:,.2f} | 当前持仓: {self.positions[event.symbol]}")
         # self._print_status()
 
+    # 新增心跳引擎方法：
+    async def _snapshot_loop(self):
+        """每隔 60 秒计算一次总资产，并发布快照事件"""
+        while True:
+            await asyncio.sleep(60.0)
+            
+            # 计算当前持仓总市值
+            positions_value = 0.0
+            for symbol, qty in self.positions.items():
+                # 取最新价，如果没有则默认 0
+                current_price = self.current_prices.get(symbol, 0.0)
+                positions_value += current_price * qty
+                
+            total_assets = self.cash + positions_value
+            
+            snapshot = PortfolioSnapshotEvent(
+                event_id=f"SNAP_{int(time.time()*1000)}",
+                source_plugin="MemoryPortfolio",
+                timestamp=self.context.clock.now,
+                total_assets=total_assets,
+                cash=self.cash,
+                positions_value=positions_value
+            )
+            self.event_bus.publish(snapshot)
     def _print_status(self):
         # 👈 实时计算真实总资产！
         market_value = sum(qty * self.current_prices.get(sym, 0) for sym, qty in self.positions.items())

@@ -1,5 +1,7 @@
 import argparse
 import asyncio
+import signal
+from matplotlib.units import registry
 import yaml
 import logging
 import sys
@@ -120,20 +122,62 @@ async def main():
     #     await reg.stop_all()
     #     return
 
+    # try:
+    #     while True:
+    #         # # 优雅防御：如果 context 还没实现 is_halted，默认不熔断
+    #         # is_halted = getattr(ctx, 'is_halted', lambda: False)()
+    #         # if not is_halted:
+    #         #     await provider.fetch_details(watch_list)
+    #         # # await asyncio.sleep(interval)
+    #         # await ctx.clock.sleep(interval)
+    #         await asyncio.sleep(1)
+    # except (asyncio.CancelledError, KeyboardInterrupt):
+    #     logger.info("接收到停止信号...")
+    # finally:
+    #     await reg.stop_all()
+    #     logger.info("👋 系统已安全退出")
+    
+    # 获取当前运行的事件循环
+    loop = asyncio.get_running_loop()
+    
+    # 创建一个事件，用于控制主程序的退出
+    stop_event = asyncio.Event()
+
+    # 定义关机回调函数
+    def ask_exit(signame):
+        logger.warning(f"🛑 收到系统信号 {signame}，正在启动平滑关机序列(Graceful Shutdown)...")
+        stop_event.set()
+
+    # 注册系统信号 (适配 Mac/Linux)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, ask_exit, sig.name)
+
     try:
-        while True:
-            # # 优雅防御：如果 context 还没实现 is_halted，默认不熔断
-            # is_halted = getattr(ctx, 'is_halted', lambda: False)()
-            # if not is_halted:
-            #     await provider.fetch_details(watch_list)
-            # # await asyncio.sleep(interval)
-            # await ctx.clock.sleep(interval)
-            await asyncio.sleep(1)
-    except (asyncio.CancelledError, KeyboardInterrupt):
-        logger.info("接收到停止信号...")
+        # 系统进入无限挂起，直到收到 Ctrl+C (SIGINT)
+        await stop_event.wait()
+        
     finally:
-        await reg.stop_all()
-        logger.info("👋 系统已安全退出")
+        # ==========================================
+        # 🔻 终极防弹级：平滑关机序列 (Graceful Shutdown)
+        # ==========================================
+        logger.info("🔻 系统主脑下线，开始触发各级子模块的收尾协议 (shutdown)...")
+        shutdown_coros = []
+        
+        # 🌟 修复：使用你真实的 registry.plugin_instances 结构
+        # 🌟 修复：使用你真实的 registry.plugins 结构
+        if hasattr(reg, 'plugins'):
+            for plugin_name, plugin_instance in reg.plugins.items():
+                if hasattr(plugin_instance, 'shutdown') and callable(plugin_instance.shutdown):
+                    shutdown_coros.append(plugin_instance.shutdown())
+                        
+        # 执行所有收集到的 shutdown 协程
+        if shutdown_coros:
+            logger.info(f"⏳ 正在通知 {len(shutdown_coros)} 个核心模块完成收尾 (含生成资金曲线)...")
+            # 兼容高版本 Python (3.11+)：必须将协程包装为 Task 才能传给 asyncio.wait
+            tasks = [asyncio.create_task(coro) for coro in shutdown_coros]
+            await asyncio.wait(tasks, timeout=10.0)
+            
+        logger.info("👋 物理隔离完成，所有进程已安全切断。Quant System Out.")
 
 if __name__ == "__main__":
     try:

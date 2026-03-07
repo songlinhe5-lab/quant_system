@@ -50,17 +50,26 @@
   - **目标**：解决“只发单不确认”的开环问题，精准捕获交易结果与磨损。
   - **任务**：在 `FutuBroker` 中继承并实现富途的 `TradeOrderHandler` 和 `TradeDealHandler` 回调类。跨线程安全地拦截来自富途 C++ 底层的订单状态更新与成交明细（包含精确的成交均价、成交数量）。
   - **总线对接**：将底层的成交回执转换为系统标准的 `FillEvent`，并推入 `EventBus`。
-- [ ] **3.4 包含费率模型的动态账本处理 (Portfolio Fee Processing)**
+- [*] **3.4 包含费率模型的动态账本处理 (Portfolio Fee Processing)**
   - **目标**：精确记录滑点和交易摩擦成本（印花税、平台费、佣金）。
   - **任务**：升级 `MemoryPortfolio`。当其接收到 `FillEvent` 时，不仅要处理头寸的增减，还要内置一套基础的费率估算模型（或直接提取富途返回的费率字段），在虚拟资金池中精准扣除摩擦成本，打印极其详尽的“单笔交易结算单 (Trade Settlement Statement)”日志。
 
-## 第四阶段：风控防火墙 (Defensive Systems)
+## 第四阶段：风控防火墙、高阶风控、容灾与可视化体系 (Defensive Systems & Advanced Risk & Analytics)
 
 - [ ] **4.1 全局熔断插件**：实现 `src/plugins/system/kill_switch.py`，支持手动或异常自动停止交易。
 - [x] **4.2 基础风控插件**：实现 `src/plugins/risk/simple_risk.py`。
 - [ ] **规则 A**：单票仓位上限拦截。
 - [ ] **规则 B**：账户总回撤阈值拦截。
 - [ ] **单测**：构造超额买入信号，验证 Risk 插件能否正确拦截并阻止 OrderEvent 生成。
+- [ ] **4.3 盘后结算与资产可视化引擎 (Performance Tracker & Equity Curve)**
+  - **目标**：为冰冷的日志赋予直观的视觉反馈，计算系统核心策略指标。
+  - **任务**：开发 `PerformanceTracker` 插件。基于系统总线定时采集资产净值 (NAV) 快照，支持异步持久化到 CSV。在每日收盘或系统安全退出时，利用 `matplotlib` (通过线程池防阻塞) 绘制赛博朋克风的资产曲线，并计算夏普比率、最大回撤等核心数据。
+- [ ] **4.4 进阶风控防火墙 (Advanced Risk Engine)**
+  - **目标**：在基础的“防裸卖空”之上，建立防弹级的资金保护壳。
+  - **任务**：升级 `SimpleRisk`，实现“单日最大回撤强制拔网线锁”、“单一标的极值仓位锁 (Position Sizing)”以及“防高频发单冷却锁”，防止大模型因极端行情产生“抽风式”连续下单。
+- [ ] **4.5 孤儿挂单回收系统 (Orphan Orders Recovery)**
+  - **目标**：彻底消除由于断电、网络崩溃导致的本地状态与券商挂单不同步。
+  - **任务**：在 `FutuBroker` 启动阶段，通过 API 全量拉取当前活跃的未成交订单 (`order_list_query`)，重新构建本地的资金/持仓冻结状态，并在总线中恢复这些订单的生命周期追踪。
 
 ## 第五阶段：交易分析大脑 (AI & Strategy Brain)
 
