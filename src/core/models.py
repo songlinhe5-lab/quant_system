@@ -81,3 +81,13 @@ class FillEvent(BaseEvent):
     filled_quantity: int
     filled_price: float
     commission: float = 0.0
+    
+@dataclass
+class AccountSyncEvent:
+    """账户绝对同步事件：携带券商端的真实资金与持仓"""
+    event_id: str
+    source_plugin: str
+    cash: float              # 真实可用现金
+    market_val: float        # 真实持仓市值
+    total_assets: float      # 真实总资产
+    positions: Dict[str, int] # 真实持仓字典，格式: {"HK.00700": 100, "HK.03690": 200}

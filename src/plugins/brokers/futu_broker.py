@@ -18,7 +18,7 @@ from futu import (
 )
 import pandas as pd
 
-from src.core.models import ActionType, OrderEvent, FillEvent
+from src.core.models import AccountSyncEvent, ActionType, OrderEvent, FillEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
@@ -34,6 +34,7 @@ class FutuBroker:
         self.host = self.config.get("host", "127.0.0.1")
         self.port = self.config.get("port", 11111)
         self.market = self.config.get("market", "US")
+        self.acc_id = self.config.get("acc_id", 0)
         
         # ⚠️ 强制安全校验：判断是模拟盘还是实盘
         env_str = self.config.get("trd_env", "SIMULATE").upper()
@@ -57,6 +58,9 @@ class FutuBroker:
             self.event_bus.subscribe(OrderEvent, self._handle_order_event)
             
             logger.info("🟢 富途券商通道已打通！等待接收交易指令...")
+            
+            # 🌟 系统启动时的第一次绝对对账！
+            self._sync_account_and_positions()
         except Exception as e:
             logger.error(f"❌ 富途连接失败，请检查 FutuOpenD 是否启动: {e}")
             raise
@@ -187,3 +191,53 @@ class FutuBroker:
                     commission=float(row['dealt_avg_price']) * fill_qty * 0.0005 # 暂估手续费
                 )
                 self.event_bus.publish(fill_event)
+                
+    def _sync_account_and_positions(self):
+        """向富途服务器请求绝对真实的资金与持仓，并广播给全系统"""
+        if not hasattr(self, 'trd_ctx') or self.trd_ctx is None:
+            return
+
+        logger.info("🔄 [账本同步] 正在向富途底层发起绝对账本拉取请求...")
+        
+        # 1. 💰 查询真实资金 (Cash & Assets)
+        ret_acc, data_acc = self.trd_ctx.accinfo_query(trd_env=self.trd_env, acc_id=self.acc_id)
+        # 修复：判断 data_acc 是否为 DataFrame，避免 str 类型访问 empty 属性报错
+        if ret_acc != 0 or not (isinstance(data_acc, pd.DataFrame) and not data_acc.empty):
+            logger.error(f"❌ [账本同步] 资金查询失败: {data_acc}")
+            return
+            
+        cash = float(data_acc.iloc[0]['cash'])
+        market_val = float(data_acc.iloc[0]['market_val'])
+        total_assets = float(data_acc.iloc[0]['total_assets'])
+        
+        # 2. 📦 查询真实持仓 (Positions)
+        ret_pos, data_pos = self.trd_ctx.position_list_query(trd_env=self.trd_env, acc_id=self.acc_id)
+        positions = {}
+        # 修复：判断 data_pos 是否为 DataFrame，避免 str 类型访问 empty 属性报错
+        if ret_pos == 0 and isinstance(data_pos, pd.DataFrame) and not data_pos.empty:
+            for _, row in data_pos.iterrows():
+                symbol = row['code']
+                qty = int(row['qty'])
+                if qty > 0: # 过滤掉数量为 0 的废弃仓位
+                    positions[symbol] = qty
+        elif ret_pos != 0:
+            logger.error(f"❌ [账本同步] 持仓查询失败: {data_pos}")
+            
+        # 3. 🖨️ 打印震撼的真实账本信息
+        logger.info(f"💼 [券商真实账本] 总资产: ${total_assets:,.2f} | 可用现金: ${cash:,.2f} | 持仓市值: ${market_val:,.2f}")
+        if positions:
+            logger.info(f"📦 [券商真实持仓] {positions}")
+        else:
+            logger.info("📦 [券商真实持仓] 当前空仓，资金极度安全。")
+            
+        # 4. 📢 组装并发布同步事件，强行覆盖本地产生幻觉的账本
+        sync_event = AccountSyncEvent(
+            event_id=f"SYNC_{int(time.time()*1000)}",
+            source_plugin="FutuBroker",
+            cash=cash,
+            market_val=market_val,
+            total_assets=total_assets,
+            positions=positions
+        )
+        # 类型修正：强制转换为 BaseEvent 以适配 publish 方法的类型要求
+        self.event_bus.publish(sync_event)  # type: ignore

@@ -42,7 +42,7 @@
 ## 第三阶段：账本闭环与执行结果跟踪 (Ledger & Execution Closed-loops)
 
 - [x] **3.1 记账本实现**：开发 `src/plugins/portfolio/mem_portfolio.py`，记录持仓与可用资金。
-- [ ] **3.2 账户状态绝对同步 (Account & Position Sync)**
+- [x] **3.2 账户状态绝对同步 (Account & Position Sync)**
   - **目标**：消除“本地幻觉账本”，实现系统状态与券商后端的强制对齐。
   - **任务**：在 `FutuBroker` 启动阶段，增加主动查询逻辑。通过富途 API (`accinfo_query`, `position_list_query`) 拉取模拟账户的真实可用资金 (Cash) 和真实持仓明细 (Positions)。
   - **总线对接**：构造 `SyncEvent`，将富途的真实账本数据广播给 `MemoryPortfolio` 和 `SimpleRisk`，作为风控和资金管理的“绝对真理锚点”。重启系统再也不怕状态丢失。
