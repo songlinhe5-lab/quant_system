@@ -46,7 +46,7 @@
   - **目标**：消除“本地幻觉账本”，实现系统状态与券商后端的强制对齐。
   - **任务**：在 `FutuBroker` 启动阶段，增加主动查询逻辑。通过富途 API (`accinfo_query`, `position_list_query`) 拉取模拟账户的真实可用资金 (Cash) 和真实持仓明细 (Positions)。
   - **总线对接**：构造 `SyncEvent`，将富途的真实账本数据广播给 `MemoryPortfolio` 和 `SimpleRisk`，作为风控和资金管理的“绝对真理锚点”。重启系统再也不怕状态丢失。
-- [ ] **3.3 异步成交回报解析与推送 (Order Fill & Deal Listener)**
+- [*] **3.3 异步成交回报解析与推送 (Order Fill & Deal Listener)**
   - **目标**：解决“只发单不确认”的开环问题，精准捕获交易结果与磨损。
   - **任务**：在 `FutuBroker` 中继承并实现富途的 `TradeOrderHandler` 和 `TradeDealHandler` 回调类。跨线程安全地拦截来自富途 C++ 底层的订单状态更新与成交明细（包含精确的成交均价、成交数量）。
   - **总线对接**：将底层的成交回执转换为系统标准的 `FillEvent`，并推入 `EventBus`。

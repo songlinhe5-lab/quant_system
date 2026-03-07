@@ -48,7 +48,7 @@ class SimpleRisk:
 
         # 🚨 规则 1：禁止裸卖空 (没有持仓绝对不允许卖！)
         if event.action == ActionType.SELL and current_pos < event.suggested_quantity:
-            logger.warning(f"🚫 [风控拦截] 拒绝卖空！当前 {event.symbol} 持仓为 {current_pos}，无法卖出 {event.suggested_quantity} 股！")
+            logger.warning(f"🛡️ [ 协议终止 ] 违反 <禁止裸卖空> 法则。目标 {event.symbol} 仓位为 {current_pos}，无法卖出 {event.suggested_quantity} 股，已强制切断输出神经！")
             return
 
         # 🚨 规则 2：防止资金爆仓 (极简判断，低于 5000 块不让买)

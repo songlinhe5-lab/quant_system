@@ -126,6 +126,7 @@ strategy_params:
 export PYTHONPATH=$PYTHONPATH:.
 python main.py
 ```
+
 启动后，你将在控制台观察到从行情抓取、指标计算、风控审查到模拟成交、账本资金变动的完整全链路毫秒级日志。
 
 ## 📚 文档 (Documentation)
@@ -142,5 +143,5 @@ python main.py
 
 -----------
 
-> "架构的本质是控制复杂度，而在量化交易中，最优雅的控制是让每一行代码只做它该做的事。" 
+> "架构的本质是控制复杂度，而在量化交易中，最优雅的控制是让每一行代码只做它该做的事。"
 > —— Quant Engine Design Philosophy

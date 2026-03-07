@@ -155,7 +155,12 @@ class AIAgentStrategy:
         # 🧠 漏斗三层：满足触发条件，唤醒 AI！
         # ==========================================
         if trigger_reason:
-            logger.info(f"🤔 [{symbol}] 满足 AI 唤醒条件 | 原因: {trigger_reason}")
+            # logger.info(f"🤔 [{symbol}] 满足 AI 唤醒条件 | 原因: {trigger_reason}")
+            # 把它改成第一人称的“苏醒”感
+            if "极端异动" in trigger_reason:
+                logger.info(f"⚡ [ 神经中枢震荡 ] 探测到 {symbol} 异常波动... 视觉皮层正在接入最新特征矩阵... [唤醒源: 异动]")
+            else:
+                logger.info(f"⏳ [ 周期性脉冲 ] 5分钟时间锚点已到达，正在对 {symbol} 进行全息切片扫描... [唤醒源: 时钟]")
             
             # 💥 锁定冷却时间
             self.last_ai_call_time[symbol] = current_ts
@@ -166,7 +171,17 @@ class AIAgentStrategy:
             reason = decision.get("reason", "No reason provided")
             confidence = float(decision.get("confidence", 50))
             
-            logger.info(f"💡 [AI 决策] {symbol}: {action_str} | 置信度: {confidence}% | 理由: {reason}")
+            # logger.info(f"💡 [AI 决策] {symbol}: {action_str} | 置信度: {confidence}% | 理由: {reason}")
+            # 把干瘪的理由转化为 AI 的第一人称“思考过程”
+            decision_color = "🟢" if action_str == "BUY" else "🔴" if action_str == "SELL" else "⚪"
+            
+            # 模拟意识流输出
+            logger.info(
+                f"🧠 [ 意识流转译 | 标的: {symbol} ]\n"
+                f"   ├─ 潜意识置信度: {confidence}%\n"
+                f"   ├─ 逻辑推理回放: 「{reason}」\n"
+                f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"
+            )
             
             if action_str in ["BUY", "SELL"]:
                 action_enum = ActionType.BUY if action_str == "BUY" else ActionType.SELL
