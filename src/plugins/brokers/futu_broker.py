@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from futu import (
     OpenUSTradeContext,     # 👈 美股专用上下文
     OpenHKTradeContext,
+    OrderStatus,
     TradeDealHandlerBase,     # 👈 港股专用上下文
     TrdEnv, 
     TrdSide, 
@@ -19,7 +20,7 @@ from futu import (
 )
 import pandas as pd
 
-from src.core.models import AccountSyncEvent, ActionType, OrderEvent, FillEvent
+from src.core.models import AccountSyncEvent, ActionType, ActiveOrdersSyncEvent, OrderEvent, FillEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
@@ -117,6 +118,9 @@ class FutuBroker:
             
             # 🌟 系统启动时的第一次绝对对账！
             self._sync_account_and_positions()
+            
+            # 🌟 2. 孤儿挂单回收 (防资金冻结盲区)
+            self._sync_active_orders()
         except Exception as e:
             logger.error(f"❌ 富途连接失败，请检查 FutuOpenD 是否启动: {e}")
             raise
@@ -327,3 +331,63 @@ class FutuBroker:
         # 打印极具成就感的成交日志
         action_str = "🟢 买入" if action_enum == ActionType.BUY else "🔴 卖出"
         logger.info(f"💰 [实盘成交] {action_str} {symbol} | 成交量: {fill_qty}股 | 成交均价: ${fill_price:.3f} | 预估费用: ${estimated_commission:.2f}")
+        
+    def _sync_active_orders(self):
+        """向富途服务器请求当前的活跃挂单（未完全成交的订单）"""
+        if not hasattr(self, 'trd_ctx') or self.trd_ctx is None:
+            return
+
+        logger.info("🔄 [孤儿挂单回收] 正在扫描券商端遗留的活跃订单...")
+        
+        # 定义活跃订单的状态池（等待提交、提交中、已提交/排队中、部分成交）
+        active_statuses = [
+            OrderStatus.WAITING_SUBMIT,
+            OrderStatus.SUBMITTING,
+            OrderStatus.SUBMITTED,
+            OrderStatus.FILLED_PART
+        ]
+        
+        ret, data = self.trd_ctx.order_list_query(
+            trd_env=self.trd_env, 
+            acc_id=self.acc_id, 
+            status_filter_list=active_statuses
+        )
+        
+        if ret != RET_OK:
+            logger.error(f"❌ [孤儿挂单回收] 活跃订单查询失败: {data}")
+            return
+            
+
+        # 检查 data 是否为 DataFrame 类型
+        import pandas as pd
+        if not isinstance(data, pd.DataFrame):
+            logger.error(f"❌ [孤儿挂单回收] 返回数据类型异常: {type(data)}，无法遍历订单。")
+            return
+        if data.empty:
+            logger.info("✨ [孤儿挂单回收] 扫描完毕，网络中无任何游离挂单，系统极度干净。")
+            return
+
+        active_orders = []
+        for _, row in data.iterrows():
+            order_info = {
+                "order_id": str(row.get('order_id', '')),
+                "symbol": row.get('code', ''),
+                "action": row.get('trd_side', ''),
+                "qty": int(row.get('qty', 0)),
+                "filled_qty": int(row.get('fill_qty', 0)),
+                "price": float(row.get('price', 0)),
+                "status": row.get('order_status', '')
+            }
+            active_orders.append(order_info)
+
+        logger.warning(f"🚨 [孤儿挂单回收] 警报！捕获到 {len(active_orders)} 笔游离挂单！正在重新注入系统...")
+        for o in active_orders:
+            logger.warning(f"   ├─ 遗留单据: {o['action']} {o['qty']}股 {o['symbol']} @ ${o['price']} (已成: {o['filled_qty']}) | 状态: {o['status']}")
+            
+        # 组装并发布同步事件
+        sync_event = ActiveOrdersSyncEvent(
+            event_id=f"SYNC_ORD_{int(time.time()*1000)}",
+            source_plugin="FutuBroker",
+            active_orders=active_orders
+        )
+        self.event_bus.publish(sync_event)

@@ -5,7 +5,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
-from typing import Optional, Dict, Any
+from typing import List, Optional, Dict, Any
 
 # ==========================================
 # 核心枚举定义
@@ -96,3 +96,8 @@ class PortfolioSnapshotEvent(BaseEvent):
     total_assets: float      # 此时的总资产(现金+股票市值)
     cash: float              # 此时的可用现金
     positions_value: float   # 此时的股票持仓总市值
+    
+@dataclass
+class ActiveOrdersSyncEvent(BaseEvent):
+    """活跃挂单绝对同步事件：携带券商端真实存在的未成交订单"""
+    active_orders: List[Dict[str, Any]] # 包含孤儿订单的详细信
