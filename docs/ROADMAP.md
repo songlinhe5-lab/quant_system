@@ -46,11 +46,11 @@
   - **目标**：消除“本地幻觉账本”，实现系统状态与券商后端的强制对齐。
   - **任务**：在 `FutuBroker` 启动阶段，增加主动查询逻辑。通过富途 API (`accinfo_query`, `position_list_query`) 拉取模拟账户的真实可用资金 (Cash) 和真实持仓明细 (Positions)。
   - **总线对接**：构造 `SyncEvent`，将富途的真实账本数据广播给 `MemoryPortfolio` 和 `SimpleRisk`，作为风控和资金管理的“绝对真理锚点”。重启系统再也不怕状态丢失。
-- [*] **3.3 异步成交回报解析与推送 (Order Fill & Deal Listener)**
+- [x] **3.3 异步成交回报解析与推送 (Order Fill & Deal Listener)**
   - **目标**：解决“只发单不确认”的开环问题，精准捕获交易结果与磨损。
   - **任务**：在 `FutuBroker` 中继承并实现富途的 `TradeOrderHandler` 和 `TradeDealHandler` 回调类。跨线程安全地拦截来自富途 C++ 底层的订单状态更新与成交明细（包含精确的成交均价、成交数量）。
   - **总线对接**：将底层的成交回执转换为系统标准的 `FillEvent`，并推入 `EventBus`。
-- [*] **3.4 包含费率模型的动态账本处理 (Portfolio Fee Processing)**
+- [x] **3.4 包含费率模型的动态账本处理 (Portfolio Fee Processing)**
   - **目标**：精确记录滑点和交易摩擦成本（印花税、平台费、佣金）。
   - **任务**：升级 `MemoryPortfolio`。当其接收到 `FillEvent` 时，不仅要处理头寸的增减，还要内置一套基础的费率估算模型（或直接提取富途返回的费率字段），在虚拟资金池中精准扣除摩擦成本，打印极其详尽的“单笔交易结算单 (Trade Settlement Statement)”日志。
 
@@ -61,10 +61,10 @@
 - [ ] **规则 A**：单票仓位上限拦截。
 - [ ] **规则 B**：账户总回撤阈值拦截。
 - [ ] **单测**：构造超额买入信号，验证 Risk 插件能否正确拦截并阻止 OrderEvent 生成。
-- [ ] **4.3 盘后结算与资产可视化引擎 (Performance Tracker & Equity Curve)**
+- [x] **4.3 盘后结算与资产可视化引擎 (Performance Tracker & Equity Curve)**
   - **目标**：为冰冷的日志赋予直观的视觉反馈，计算系统核心策略指标。
   - **任务**：开发 `PerformanceTracker` 插件。基于系统总线定时采集资产净值 (NAV) 快照，支持异步持久化到 CSV。在每日收盘或系统安全退出时，利用 `matplotlib` (通过线程池防阻塞) 绘制赛博朋克风的资产曲线，并计算夏普比率、最大回撤等核心数据。
-- [ ] **4.4 进阶风控防火墙 (Advanced Risk Engine)**
+- [x] **4.4 进阶风控防火墙 (Advanced Risk Engine)**
   - **目标**：在基础的“防裸卖空”之上，建立防弹级的资金保护壳。
   - **任务**：升级 `SimpleRisk`，实现“单日最大回撤强制拔网线锁”、“单一标的极值仓位锁 (Position Sizing)”以及“防高频发单冷却锁”，防止大模型因极端行情产生“抽风式”连续下单。
 - [ ] **4.5 孤儿挂单回收系统 (Orphan Orders Recovery)**

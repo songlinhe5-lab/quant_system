@@ -1,62 +1,121 @@
-# src/plugins/risk/simple_risk.py
-import logging
 import time
+import logging
+from typing import Dict, List
 from src.core.event_bus import EventBus
-from src.core.context import SystemContext
-# 👈 注意这里引入了 FillEvent
-from src.core.models import SignalEvent, OrderEvent, FillEvent, ActionType
+from src.core.models import SignalEvent, OrderEvent, FillEvent, TickEvent, AccountSyncEvent, PortfolioSnapshotEvent, ActionType
 
 logger = logging.getLogger("simple_risk")
 
 class SimpleRisk:
-    def __init__(self, event_bus: EventBus, context: SystemContext):
+    """高阶风控防火墙 (多重装甲门版)"""
+    def __init__(self, event_bus: EventBus, context):
         self.event_bus = event_bus
-        self.context = context
-        self.max_order_qty = 1000
+        self.config = context.config.get("plugin_configs", {}).get("SimpleRisk", {})
         
-        # 👈 核心重构：风控引擎的“影子账本”，彻底与其他插件解耦！
-        self.shadow_positions = {}
-        self.shadow_cash = 100000.0  # 假设初始资金为10万
+        # 1. 影子状态机 (Shadow State)
+        self.positions: Dict[str, int] = {}
+        self.current_prices: Dict[str, float] = {}
+        self.total_assets: float = 1000000.0  # 初始假设，会被 Sync 覆盖
+        self.peak_assets: float = 1000000.0   # 历史最高资产，用于算回撤
+        
+        # 2. 频率锁状态记录：symbol -> list of timestamps
+        self.order_history: Dict[str, List[float]] = {}
+        
+        # 3. 风控阈值配置 (可抽离到 config.yaml)
+        self.MAX_DRAWDOWN_LIMIT = 0.05        # 最大允许回撤 5%
+        self.MAX_CONCENTRATION = 0.30         # 单一标的最高仓位 30%
+        self.COOLDOWN_WINDOW_SEC = 60.0       # 冷却时间 60 秒
+        self.MAX_ORDERS_PER_WINDOW = 1        # 冷却时间内最多发 1 单
 
-    async def startup(self) -> None:
+    async def startup(self):
+        # 订阅各种维度的事件，维持上帝视角
         self.event_bus.subscribe(SignalEvent, self.on_signal)
-        self.event_bus.subscribe(FillEvent, self.on_fill) # 👈 监听成交回报，自己记账
-        logger.info(f"🛡️ 基础风控防火墙已启动 (影子账本独立防线版)。")
+        self.event_bus.subscribe(FillEvent, self.on_fill)
+        self.event_bus.subscribe(TickEvent, self.on_tick)
+        self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
+        self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_snapshot)
+        logger.info("🛡️ 高阶风控防火墙已启动 (已加载: 高频锁/回撤锁/仓位锁/裸空锁)。")
 
-    async def shutdown(self) -> None:
-        pass
+    async def shutdown(self):
+        logger.info("🛡️ 风控防火墙已安全关闭。")
 
-    async def on_fill(self, event: FillEvent) -> None:
-        """同步更新风控的影子账本"""
-        trade_value = event.filled_price * event.filled_quantity
+    # ==========================================
+    # 状态同步区：维持风控视角的绝对正确
+    # ==========================================
+    async def on_tick(self, event: TickEvent):
+        self.current_prices[event.entity.symbol] = event.entity.price
+
+    async def on_account_sync(self, event: AccountSyncEvent):
+        self.positions = event.positions.copy()
+        self.total_assets = event.total_assets
+        self.peak_assets = max(self.peak_assets, self.total_assets)
         
-        if event.symbol not in self.shadow_positions:
-            self.shadow_positions[event.symbol] = 0
-            
+    async def on_snapshot(self, event: PortfolioSnapshotEvent):
+        self.total_assets = event.total_assets
+        self.peak_assets = max(self.peak_assets, self.total_assets)
+
+    async def on_fill(self, event: FillEvent):
+        symbol = event.symbol
         if event.action == ActionType.BUY:
-            self.shadow_cash -= (trade_value + event.commission)
-            self.shadow_positions[event.symbol] += event.filled_quantity
-        else: # SELL
-            self.shadow_cash += (trade_value - event.commission)
-            self.shadow_positions[event.symbol] -= event.filled_quantity
+            self.positions[symbol] = self.positions.get(symbol, 0) + event.filled_quantity
+        elif event.action == ActionType.SELL:
+            self.positions[symbol] = self.positions.get(symbol, 0) - event.filled_quantity
+            if self.positions[symbol] <= 0:
+                del self.positions[symbol]
 
-    async def on_signal(self, event: SignalEvent) -> None:
-        """处理 AI 发来的交易信号"""
-        # 👈 直接从自己的影子账本里取数据，速度极快，不依赖任何人！
-        current_pos = self.shadow_positions.get(event.symbol, 0)
-        current_cash = self.shadow_cash
-
-        # 🚨 规则 1：禁止裸卖空 (没有持仓绝对不允许卖！)
-        if event.action == ActionType.SELL and current_pos < event.suggested_quantity:
-            logger.warning(f"🛡️ [ 协议终止 ] 违反 <禁止裸卖空> 法则。目标 {event.symbol} 仓位为 {current_pos}，无法卖出 {event.suggested_quantity} 股，已强制切断输出神经！")
+    # ==========================================
+    # 核心拦截区：漏斗式责任链
+    # ==========================================
+    async def on_signal(self, event: SignalEvent):
+        symbol = event.symbol
+        action = event.action
+        
+        # 假设风控默认每次允许交易 100 股，这里可以后续接入专门的 OrderSizer
+        proposed_qty = 100 
+        
+        # --- 🛡️ 锁 1：防高频机枪锁 ---
+        now = time.time()
+        timestamps = self.order_history.get(symbol, [])
+        # 清理过期的记录
+        timestamps = [t for t in timestamps if now - t <= self.COOLDOWN_WINDOW_SEC]
+        self.order_history[symbol] = timestamps
+        
+        if len(timestamps) >= self.MAX_ORDERS_PER_WINDOW:
+            logger.warning(f"🛡️ [ 风控拦截 - 高频锁 ] 目标 {symbol} 在 {self.COOLDOWN_WINDOW_SEC}s 内发单已达上限，熔断执行！")
             return
 
-        # 🚨 规则 2：防止资金爆仓 (极简判断，低于 5000 块不让买)
-        if event.action == ActionType.BUY and current_cash < 5000:
-            logger.warning(f"🚫 [风控拦截] 现金不足！当前影子现金: ${current_cash:,.2f}，拒绝买入！")
-            return
+        # --- 🛡️ 锁 2：单日最大回撤锁 ---
+        if action == ActionType.BUY:
+            current_drawdown = (self.peak_assets - self.total_assets) / self.peak_assets
+            if current_drawdown >= self.MAX_DRAWDOWN_LIMIT:
+                logger.warning(f"🛡️ [ 风控拦截 - 止损锁 ] 账户回撤已达 {current_drawdown*100:.2f}% (红线: {self.MAX_DRAWDOWN_LIMIT*100:.2f}%)，禁止开新仓！")
+                return
 
-        # 验证通过，签发真实订单
+        # --- 🛡️ 锁 3：极值仓位集中度锁 ---
+        if action == ActionType.BUY:
+            current_price = self.current_prices.get(symbol, 0)
+            if current_price > 0 and self.total_assets > 0:
+                current_qty = self.positions.get(symbol, 0)
+                future_value = (current_qty + proposed_qty) * current_price
+                concentration = future_value / self.total_assets
+                
+                if concentration > self.MAX_CONCENTRATION:
+                    logger.warning(f"🛡️ [ 风控拦截 - 仓位锁 ] 买入后 {symbol} 集中度将达 {concentration*100:.1f}%，超限 ({self.MAX_CONCENTRATION*100:.1f}%)！")
+                    return
+
+        # --- 🛡️ 锁 4：裸卖空逻辑锁 ---
+        if action == ActionType.SELL:
+            current_pos = self.positions.get(symbol, 0)
+            if current_pos < proposed_qty:
+                logger.warning(f"🛡️ [ 风控拦截 - 协议终止 ] 违反 <禁止裸卖空> 法则。目标 {symbol} 仅有 {current_pos} 股，无法卖出！")
+                return
+
+        # ==========================================
+        # 全部穿透，放行订单
+        # ==========================================
+        # 记录这次的发单时间
+        self.order_history[symbol].append(now)
+        
         order = OrderEvent(
             event_id=f"ORD_{event.symbol}_{int(time.time()*1000)}",
             signal_id=event.event_id,  # 👈 补上这个关键的血缘追踪 ID，让订单认祖归宗！
@@ -66,5 +125,5 @@ class SimpleRisk:
             quantity=event.suggested_quantity,
             price=event.price  # 👈 接力传递给券商！
         )
-        logger.info(f"✅ [风控放行] {event.action.name} {event.suggested_quantity}股 {event.symbol}，签发真实订单。")
         self.event_bus.publish(order)
+        logger.info(f"🛡️ [ 防火墙穿透 ] 目标 {symbol} 四重核验合法。{action.name} {proposed_qty} 股指令已授权下发。")
