@@ -9,7 +9,8 @@ from dotenv import load_dotenv
 # 导入 Futu SDK
 from futu import (
     OpenUSTradeContext,     # 👈 美股专用上下文
-    OpenHKTradeContext,     # 👈 港股专用上下文
+    OpenHKTradeContext,
+    TradeDealHandlerBase,     # 👈 港股专用上下文
     TrdEnv, 
     TrdSide, 
     OrderType, 
@@ -24,6 +25,44 @@ from src.core.context import SystemContext
 
 load_dotenv()
 logger = logging.getLogger("FutuBroker")
+
+# ==========================================
+# 🔌 富途底层成交回报拦截器 (运行在独立 C++ 线程)
+# ==========================================
+class FutuDealHandler(TradeDealHandlerBase):
+    """拦截富途底层的真实成交明细，并安全投递到主总线"""
+    def __init__(self, broker):
+        self.broker = broker
+
+    def on_recv_rsp(self, rsp_pb):
+        ret_code, data = super().on_recv_rsp(rsp_pb)
+        
+        if ret_code == RET_OK:
+            # 防御性编程：兼容 DataFrame 和 List 格式
+            if isinstance(data, pd.DataFrame):
+                for _, row in data.iterrows():
+                    self._dispatch_fill(row)
+            elif isinstance(data, list):
+                for row in data:
+                    self._dispatch_fill(row)
+                    
+        return RET_OK, data
+
+    def _dispatch_fill(self, row):
+        # 提取核心成交字段
+        symbol = row['code']
+        fill_price = float(row['price'])
+        fill_qty = int(row['qty'])
+        order_id = str(row['order_id'])
+        deal_id = str(row['deal_id'])
+        direction = row['trd_side']  # 通常为 'BUY' 或 'SELL'
+        
+        # 🌟 核心修复：跨线程安全投递！绝不能在这里直接 publish
+        if hasattr(self.broker, 'loop') and not self.broker.loop.is_closed():
+            self.broker.loop.call_soon_threadsafe(
+                self.broker._publish_fill_event,
+                symbol, fill_price, fill_qty, direction, order_id, deal_id
+            )
 
 class FutuBroker:
     def __init__(self, event_bus: EventBus, context: SystemContext):
@@ -50,6 +89,9 @@ class FutuBroker:
         """异步启动：将同步连接过程放入线程池，避免阻塞系统点火"""
         logger.info(f"🔗 正在连接富途 FutuOpenD [{self.host}:{self.port}] | 模式: {self.trd_env}")
         
+        # 捕获主事件循环，为跨线程通信做准备
+        self.loop = asyncio.get_running_loop()
+        
         try:
             # 在后台线程初始化富途连接
             await asyncio.to_thread(self._init_futu_context)
@@ -57,7 +99,20 @@ class FutuBroker:
             # 订阅内部的下单事件 (监听到 AI 发出的 OrderEvent，就执行物理发单)
             self.event_bus.subscribe(OrderEvent, self._handle_order_event)
             
-            logger.info("🟢 富途券商通道已打通！等待接收交易指令...")
+            if self.trd_ctx is None:
+                raise ValueError("❌ 获取交易上下文失败，请检查配置")
+            
+            # 🌟 新增 1：注册成交回报拦截器
+            self.trd_ctx.set_handler(FutuDealHandler(self))
+            
+            # 模拟盘通常可以传空字符串，实盘请传入真实的交易密码 MD5
+            unlock_ret, unlock_data = self.trd_ctx.unlock_trade(is_unlock=True, password_md5="")
+            if unlock_ret == RET_OK:
+                logger.info(f"🔓 [交易解锁] 成功 (或已处于解锁状态: {unlock_data})")
+            else:
+                logger.warning(f"⚠️ [交易解锁] 失败或异常: {unlock_data}")
+            
+            logger.info("🟢 富途券商通道已打通！成交监听器已挂载...")
             
             # 🌟 系统启动时的第一次绝对对账！
             self._sync_account_and_positions()
@@ -241,3 +296,33 @@ class FutuBroker:
         )
         # 类型修正：强制转换为 BaseEvent 以适配 publish 方法的类型要求
         self.event_bus.publish(sync_event)  # type: ignore
+        
+    # ==========================================
+    # 以下方法新增到 FutuBroker 类中
+    # ==========================================
+    def _publish_fill_event(self, symbol: str, fill_price: float, fill_qty: int, direction: str, order_id: str, deal_id: str):
+        """运行在主线程：将底层参数封装为标准的 FillEvent 并广播"""
+        action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL
+        
+        # 💡 费用估算模型：
+        # 港股通常包含印花税 (0.1%)、平台费、佣金等。这里暂时简化为单边 0.15% (0.0015) 的综合摩擦成本。
+        # 后续你可以拓展 Task 3.3，将这里的费用计算做成独立模块。
+        estimated_commission = fill_price * fill_qty * 0.0015 
+        
+        fill_event = FillEvent(
+            event_id=f"FILL_{deal_id}_{int(time.time()*1000)}",
+            source_plugin="FutuBroker",
+            symbol=symbol,
+            action=action_enum,
+            filled_quantity=fill_qty,
+            filled_price=fill_price,
+            commission=estimated_commission,
+            order_id=order_id
+        )
+        
+        # 将成交回报推入事件总线
+        self.event_bus.publish(fill_event)
+        
+        # 打印极具成就感的成交日志
+        action_str = "🟢 买入" if action_enum == ActionType.BUY else "🔴 卖出"
+        logger.info(f"💰 [实盘成交] {action_str} {symbol} | 成交量: {fill_qty}股 | 成交均价: ${fill_price:.3f} | 预估费用: ${estimated_commission:.2f}")
