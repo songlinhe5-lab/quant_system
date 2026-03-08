@@ -3,6 +3,8 @@ import asyncio
 import signal
 import yaml
 import logging
+import time
+
 # 强行把画图库和字体的嘴巴堵上，只允许它报警告或错误
 logging.getLogger('matplotlib').setLevel(logging.WARNING)
 import sys
@@ -19,7 +21,7 @@ sys.path.append(os.getcwd())
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
-from src.core.models import TickEvent
+from src.core.models import TickEvent, NotificationEvent
 from src.core.database import DatabaseManager
 
 # 1. 解析命令行参数
@@ -81,68 +83,37 @@ async def main():
     
     logger.info("🟢 实盘交易总线已完全激活，系统进入无限监听状态 (按 Ctrl+C 退出)")
     
-    # # === 🚀 新增测试发单代码 ===
-    # logger.info("🧪 [系统自检] 准备在 5 秒后向总线发射一笔模拟订单...")
-    
-    # async def fire_test_signal():
-    #     await asyncio.sleep(5) # 给系统 5 秒钟建连
-    #     from src.core.models import OrderEvent, ActionType
-    #     test_order = OrderEvent(
-    #         event_id="TEST-ORDER-001",
-    #         source_plugin="SystemStartupTest",
-    #         signal_id="TEST-SIG-001",
-    #         symbol="AAPL",
-    #         action=ActionType.BUY,
-    #         quantity=1,
-    #         price=260.0,
-    #     )
-    #     logger.info("🚀 [系统自检] 正在向富途抛出买入指令！")
-    #     bus.publish(test_order)
+    # ==========================================
+    # 🌟 极客新增：全系统点火广播 (带全息大屏入口)
+    # ==========================================
+    try:
+        dashboard_url = "http://154.23.243.83:8501/"
+        startup_notice = NotificationEvent(
+            event_id=f"STARTUP_{int(time.time())}",
+            source_plugin="Main",
+            msg_type="INFO",
+            title="🚀  Quant Empire 引擎点火成功",
+            content=f"[战报]核心交易总线与风控防火墙已全面挂载。\n\n📊 实时监控指挥舱入口：\n{dashboard_url}"
+        )
+        # msg_content = (
+        #     f"### 📈 盘后结算战报\n"
+        #     f"- **总收益率**: {1*100:.3f}%\n"
+        #     f"- **最大回撤**: {1*100:.3f}%\n"
+        #     f"- **曲线图存档**: `{"abc"}`\n"
+        #     f"> *Quant System Out.*"
+        # )
         
-    # # 挂载这个 5 秒后的定时任务
-    # asyncio.create_task(fire_test_signal())
-    # # === 新增测试发单代码结束 ===
-    
-    # # 5. 定位数据源
-    # provider = next((p for p in reg.plugins.values() if hasattr(p, 'fetch_details')), None)
-
-    # if not provider:
-    #     logger.error("❌ 未找到有效 Provider")
-    #     await reg.stop_all()
-    #     return
-    
-    # provider = cast(IProvider, provider)
-
-    # logger.info("🚀 系统点火成功！")
-    
-    # raw_params = config.get("strategy_params", {})
-    # logger.info(f"🔍 [诊断] 原始 strategy_params 内容: {raw_params}")
-
-    # # 6. 主循环
-    # watch_list = config.get("strategy_params", {}).get("watch_list", [])
-    # interval = config.get("strategy_params", {}).get("poll_interval", 1)
-    
-    # # 🚨 增加强力诊断哨兵：一眼看穿 YAML 配置是否生效！
-    # logger.info(f"🔍 [诊断] 当前解析到的 watch_list: {watch_list}")
-    # if not watch_list:
-    #     logger.error("❌ 致命错误: watch_list 为空！请立刻检查 config.yaml 中 strategy_params 节点的缩进！")
-    #     await reg.stop_all()
-    #     return
-
-    # try:
-    #     while True:
-    #         # # 优雅防御：如果 context 还没实现 is_halted，默认不熔断
-    #         # is_halted = getattr(ctx, 'is_halted', lambda: False)()
-    #         # if not is_halted:
-    #         #     await provider.fetch_details(watch_list)
-    #         # # await asyncio.sleep(interval)
-    #         # await ctx.clock.sleep(interval)
-    #         await asyncio.sleep(1)
-    # except (asyncio.CancelledError, KeyboardInterrupt):
-    #     logger.info("接收到停止信号...")
-    # finally:
-    #     await reg.stop_all()
-    #     logger.info("👋 系统已安全退出")
+        # startup_notice = NotificationEvent(
+        #     event_id=f"MSG_{int(time.time())}",
+        #     source_plugin="PerformanceTracker",
+        #     msg_type="markdown",
+        #     title="📈 盘后资金曲线分析",
+        #     content=msg_content
+        # )
+        bus.publish(startup_notice)
+    except Exception as e:
+        logger.error(f"❌ 点火通知广播失败: {e}")
+    # ==========================================
     
     # 获取当前运行的事件循环
     loop = asyncio.get_running_loop()
