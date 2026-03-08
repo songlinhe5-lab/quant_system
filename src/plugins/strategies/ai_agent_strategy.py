@@ -2,6 +2,7 @@ import logging
 import json
 import os
 import time
+from datetime import datetime, timezone, timedelta
 import aiohttp
 from typing import List, Dict, Any, Optional
 
@@ -186,6 +187,11 @@ class AIAgentStrategy:
             # 💥 锁定冷却时间
             self.last_ai_call_time[symbol] = current_ts
             
+            # 🛡️ 新增：防吸费生物钟拦截
+            if not self._is_market_open():
+                logger.debug(f"💤 [休眠锁] 当前处于休市期，AI 拒绝消耗 Token 唤醒，保持缄默。")
+                return
+            
             # 🌟 极其重要：把海马体里那 20 根 K 线和现价，一起打包给大模型！
             features["recent_prices"] = self.data_window[symbol]
             features["current_price"] = current_price
@@ -231,3 +237,22 @@ class AIAgentStrategy:
         # 将接收到的历史价格直接塞入数据窗口
         self.data_window[event.symbol] = event.closes
         logger.info(f"🔋 [记忆重载] 纯粹大脑已接收 {event.symbol} 的 {len(event.closes)} 个历史切片！")
+        
+    def _is_market_open(self) -> bool:
+        """智能生物钟：判断当前是否处于真实交易时间 (以港股为例)"""
+        # 强制使用 UTC+8 时区，防止云服务器时区错乱导致判断失误
+        tz_utc_8 = timezone(timedelta(hours=8))
+        now = datetime.now(tz_utc_8)
+        
+        # 1. 拦截周末 (0是周一，5是周六，6是周日)
+        if now.weekday() >= 5:
+            return False
+            
+        # 2. 转换当前时间为 HHMM 整数格式 (如 14:30 变成 1430)
+        current_time_int = now.hour * 100 + now.minute
+        
+        # 3. 港股交易时间：早盘 09:30-12:00，午盘 13:00-16:00
+        is_morning = 930 <= current_time_int <= 1200
+        is_afternoon = 1300 <= current_time_int <= 1600
+        
+        return is_morning or is_afternoon
