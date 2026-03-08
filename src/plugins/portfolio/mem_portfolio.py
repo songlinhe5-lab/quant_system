@@ -47,6 +47,10 @@ class MemoryPortfolio:
         gross_value = price * qty
         fee_result = self.fee_engine.compute(symbol, price, qty, action.name)
         
+        # 🌟 [极其优雅的解耦]：将会计精算出的手续费，悄悄挂载到事件对象上
+        # 这样在总线另一端监听的 DataRecorder 就能直接拿到 commission 存入数据库
+        event.commission = fee_result.total_fee
+        
         # 2. 执行物理账本加减法
         old_cash = self.cash
         net_cash_flow = 0.0
@@ -110,6 +114,7 @@ class MemoryPortfolio:
                 positions_value=positions_value
             )
             self.event_bus.publish(snapshot)
+            
     def _print_status(self):
         # 👈 实时计算真实总资产！
         market_value = sum(qty * self.current_prices.get(sym, 0) for sym, qty in self.positions.items())

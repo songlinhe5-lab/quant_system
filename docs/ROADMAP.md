@@ -67,7 +67,7 @@
 - [x] **4.4 进阶风控防火墙 (Advanced Risk Engine)**
   - **目标**：在基础的“防裸卖空”之上，建立防弹级的资金保护壳。
   - **任务**：升级 `SimpleRisk`，实现“单日最大回撤强制拔网线锁”、“单一标的极值仓位锁 (Position Sizing)”以及“防高频发单冷却锁”，防止大模型因极端行情产生“抽风式”连续下单。
-- [ ] **4.5 孤儿挂单回收系统 (Orphan Orders Recovery)**
+- [x] **4.5 孤儿挂单回收系统 (Orphan Orders Recovery)**
   - **目标**：彻底消除由于断电、网络崩溃导致的本地状态与券商挂单不同步。
   - **任务**：在 `FutuBroker` 启动阶段，通过 API 全量拉取当前活跃的未成交订单 (`order_list_query`)，重新构建本地的资金/持仓冻结状态，并在总线中恢复这些订单的生命周期追踪。
 
@@ -93,7 +93,15 @@
 - [x] **6.3 生产级系统守护**：编写 Linux Systemd 守护进程 (futu.service)，实现底层网关的开机自启与崩溃自动拉起。
 - [x] **6.4 实盘点火与风控解锁**：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁。
 - [x] **6.5 生产环境部署**：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
-- [ ] **6.6 无人值守监控**：对接 Telegram/微信通知插件，实时上报 FillEvent 和 Risk 拦截日志。
+- [ ] **6.6 移动端战略指挥室 (Notification Gateway)**
+目标：打破物理屏幕限制，实现关键交易动作和系统状态的移动端实时触达。
+任务：开发 NotificationProvider 插件，基于 aiohttp 实现全异步的 Webhook 推送引擎。接入钉钉/飞书/企业微信或 Telegram Bot。当系统发生真实成交 (Fill)、风控致命拦截、或盘后生成资产曲线图时，将精美的战报直接推送到手机终端。
+- [ ] **6.7 账本与行情持久化 (Database Persistence)**
+目标：解决系统重启后的状态断层，积累属于自己的 AI 交易大数据集。
+任务：引入 SQLite (或 PostgreSQL)，将 Tick 行情切片、AI 决策逻辑链、订单流与资金流水全部结构化落盘。
+- [ ] **6.8 美股时区拓展 (US Market Expansion)**
+目标：打造 24 小时无休止的全球化交易引擎。
+任务：激活 US_MARKET_GATEWAY_ARCH.md 预留架构，为系统注入时区感知逻辑，对接富途美股交易上下文，实现夜间自动切换纳斯达克交易员模式。
 
 ## 第七阶段：高阶多因子引擎与截面分析 (WorldQuant 101 Alphas)
 

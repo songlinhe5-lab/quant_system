@@ -1,9 +1,10 @@
 import argparse
 import asyncio
 import signal
-from matplotlib.units import registry
 import yaml
 import logging
+# 强行把画图库和字体的嘴巴堵上，只允许它报警告或错误
+logging.getLogger('matplotlib').setLevel(logging.WARNING)
 import sys
 import os
 from typing import cast
@@ -19,6 +20,7 @@ from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
 from src.core.models import TickEvent
+from src.core.database import DatabaseManager
 
 # 1. 解析命令行参数
 parser = argparse.ArgumentParser(description="AI Quant Trading System")
@@ -56,6 +58,11 @@ async def main():
     # 🚨 2. 初始化内核，并把 config 注入到上下文中！(修复空字典的核心)
     bus = EventBus()
     ctx = SystemContext(config=config)  
+    # 🌟 初始化并启动底层数据库引擎
+    db_manager = DatabaseManager()
+    await db_manager.startup()
+    # 将 db_manager 挂载到全局 context 上，让所有插件都能拿到
+    ctx.db = db_manager
     reg = PluginRegistry(bus, ctx)
 
     # 3. 注册控制台监听器
@@ -157,27 +164,46 @@ async def main():
         await stop_event.wait()
         
     finally:
-        # ==========================================
-        # 🔻 终极防弹级：平滑关机序列 (Graceful Shutdown)
-        # ==========================================
-        logger.info("🔻 系统主脑下线，开始触发各级子模块的收尾协议 (shutdown)...")
-        shutdown_coros = []
+        logger.info("🔻 系统主脑下线，启动分层平滑关机序列...")
         
-        # 🌟 修复：使用你真实的 registry.plugin_instances 结构
-        # 🌟 修复：使用你真实的 registry.plugins 结构
-        if hasattr(reg, 'plugins'):
-            for plugin_name, plugin_instance in reg.plugins.items():
-                if hasattr(plugin_instance, 'shutdown') and callable(plugin_instance.shutdown):
-                    shutdown_coros.append(plugin_instance.shutdown())
-                        
-        # 执行所有收集到的 shutdown 协程
-        if shutdown_coros:
-            logger.info(f"⏳ 正在通知 {len(shutdown_coros)} 个核心模块完成收尾 (含生成资金曲线)...")
-            # 兼容高版本 Python (3.11+)：必须将协程包装为 Task 才能传给 asyncio.wait
-            tasks = [asyncio.create_task(coro) for coro in shutdown_coros]
-            await asyncio.wait(tasks, timeout=10.0)
+        # 1. 提取所有插件
+        all_plugins = []
+        if 'reg' in locals() and hasattr(reg, 'plugins'):
+            all_plugins = list(reg.plugins.values())
+
+        # 2. 第一阶段：关闭业务逻辑插件 (策略、模拟器、画图引擎等)
+        # 我们先让这些会产生消息的插件先完成收尾
+        business_tasks = []
+        gateways = [] # 留待最后关闭的网关类插件
+        
+        for p in all_plugins:
+            # 识别哪些是通知网关或核心服务
+            name = p.__class__.__name__
+            if name in ["NotificationProvider", "EventBus"]:
+                gateways.append(p)
+            elif hasattr(p, 'shutdown'):
+                business_tasks.append(asyncio.create_task(p.shutdown()))
+
+        if business_tasks:
+            logger.info(f"⏳ 正在同步业务模块状态 ({len(business_tasks)}个)...")
+            await asyncio.wait(business_tasks, timeout=5.0)
+
+        # 🌟 核心：给事件总线一点缓冲时间，确保所有已发布的事件处理完
+        # 假设你的 bus 实例在 main 作用域内可见
+        if 'bus' in locals():
+            logger.info("🕒 等待事件总线清空待处理队列...")
+            await bus.wait_until_complete()
+
+        # 3. 第二阶段：最后关闭通知网关和底层连接
+        gateway_tasks = [asyncio.create_task(p.shutdown()) for p in gateways if hasattr(p, 'shutdown')]
+        if gateway_tasks:
+            logger.info(f"📱 正在切断移动端战略指挥室连接...")
+            await asyncio.wait(gateway_tasks, timeout=3.0)
             
-        logger.info("👋 物理隔离完成，所有进程已安全切断。Quant System Out.")
+        if 'db_manager' in locals():
+            await db_manager.shutdown()
+            
+        logger.info("👋 所有层级已安全脱钩。Quant System Out.")
 
 if __name__ == "__main__":
     try:

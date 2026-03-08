@@ -19,4 +19,5 @@ mutagen.yml
 mutagen.yml.lock
 
 .vscode/
-.reports/
+reports/
+.DS_Store

@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from typing import Any, List, Dict
 
 from src.core.event_bus import EventBus
-from src.core.models import PortfolioSnapshotEvent
+from src.core.models import NotificationEvent, PortfolioSnapshotEvent
 
 logger = logging.getLogger("performance_tracker")
 
@@ -88,6 +88,24 @@ class PerformanceTracker:
             
             logger.info(f"📊 [ 战报生成 ] 资金曲线图已成功保存至: {file_name}")
             logger.info(f"🏆 [ 战绩结算 ] 总收益率: {total_return*100:.3f}% | 最大回撤: {max_drawdown*100:.3f}%")
+            
+            # 🌟 新增：通过跨线程安全投递，呼叫移动端网关
+            msg_content = (
+                f"### 📈 盘后结算战报\n"
+                f"- **总收益率**: {total_return*100:.3f}%\n"
+                f"- **最大回撤**: {max_drawdown*100:.3f}%\n"
+                f"- **曲线图存档**: `{file_name}`\n"
+                f"> *Quant System Out.*"
+            )
+            
+            notice_event = NotificationEvent(
+                event_id=f"MSG_{int(time.time())}",
+                source_plugin="PerformanceTracker",
+                msg_type="markdown",
+                title="📈 盘后资金曲线分析",
+                content=msg_content
+            )
+            self.event_bus.publish_threadsafe(notice_event)
             
         except Exception as e:
             logger.error(f"❌ 画图引擎崩溃: {str(e)}", exc_info=True)

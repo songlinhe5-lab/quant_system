@@ -107,12 +107,21 @@ class FutuBroker:
             # 🌟 新增 1：注册成交回报拦截器
             self.trd_ctx.set_handler(FutuDealHandler(self))
             
-            # 模拟盘通常可以传空字符串，实盘请传入真实的交易密码 MD5
-            unlock_ret, unlock_data = self.trd_ctx.unlock_trade(is_unlock=True, password_md5="")
-            if unlock_ret == RET_OK:
-                logger.info(f"🔓 [交易解锁] 成功 (或已处于解锁状态: {unlock_data})")
+            # 🌟 修复：智能环境感知解锁
+            if self.trd_env == TrdEnv.REAL:
+                # 如果是实盘，必须从配置中读取真实的 MD5 密码
+                trade_pwd_md5 = self.config.get("trade_password_md5", "")
+                if not trade_pwd_md5:
+                    logger.error("❌ [安全警报] 实盘模式下未配置 trade_password_md5，系统将无法交易！")
+                else:
+                    unlock_ret, unlock_data = self.trd_ctx.unlock_trade(is_unlock=True, password_md5=trade_pwd_md5)
+                    if unlock_ret == RET_OK:
+                        logger.info(f"🔓 [交易解锁] 实盘防线已解除 (或已处于解锁状态: {unlock_data})")
+                    else:
+                        logger.error(f"⛔ [交易解锁] 致命拦截: {unlock_data}")
             else:
-                logger.warning(f"⚠️ [交易解锁] 失败或异常: {unlock_data}")
+                # 模拟盘直接跳过解锁，防止触发防暴力破解锁定
+                logger.info("🔓 [交易解锁] 当前为模拟盘环境，安全协议已自动豁免，跳过密码校验。")
             
             logger.info("🟢 富途券商通道已打通！成交监听器已挂载...")
             

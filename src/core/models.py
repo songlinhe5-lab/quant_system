@@ -101,3 +101,11 @@ class PortfolioSnapshotEvent(BaseEvent):
 class ActiveOrdersSyncEvent(BaseEvent):
     """活跃挂单绝对同步事件：携带券商端真实存在的未成交订单"""
     active_orders: List[Dict[str, Any]] # 包含孤儿订单的详细信
+    
+@dataclass
+class NotificationEvent(BaseEvent):
+    """全局移动端推送事件"""
+    msg_type: str            # 'text' 或 'markdown'
+    title: str               # 消息标题
+    content: str             # 消息正文
+    image_path: str = ""   # 可选：需要推送的本地图片路

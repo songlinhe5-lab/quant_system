@@ -6,15 +6,15 @@
 如果直接将原始的 Tick 价格流（如 [150.0, 152.5, 155.8]）喂给 AI，会导致其产生计算幻觉并拒绝做出交易决策。
 核心理念：让 Python 负责枯燥的数学计算与状态记忆，让 AI 专门负责模糊推理与决策拍板。
 
-## 2. 核心模块解耦设计本系统采用**“状态与计算彻底分离（State-Logic Separation）”**的设计模式，分为两个核心组件：
+## 2. 核心模块解耦设计本系统采用**“状态与计算彻底分离（State-Logic Separation）”**的设计模式，分为两个核心组件
 
 ### 2.1 因子公式库 (FactorLib - 炼金炉)
 
-#### 定位：一个绝对纯净的、无状态的（Stateless）数学公式集合。
+#### 定位：一个绝对纯净的、无状态的（Stateless）数学公式集合
 
-#### 特性：全部使用 @staticmethod，输入 List[float]，输出 float。内部没有任何副作用，非常容易进行单元测试。
+#### 特性：全部使用 @staticmethod，输入 List[float]，输出 float。内部没有任何副作用，非常容易进行单元测试
 
-#### 主要因子族：
+#### 主要因子族
 
 趋势因子 (Trend)：SMA (简单移动平均)、EMA (指数移动平均)。
 动量因子 (Momentum)：ROC (价格变化率/涨跌幅)。
@@ -23,8 +23,10 @@
 
 ### 2.2 特征状态机 (FeatureEngine - 记忆库)
 
-#### 定位：维护系统运行时的时序状态，为每个监控标的（Symbol）管理独立的滑动窗口。
-#### 特性：
+#### 定位：维护系统运行时的时序状态，为每个监控标的（Symbol）管理独立的滑动窗口
+
+#### 特性
+
 使用高性能的 collections.deque 实现定长队列（如 maxlen=20），确保入队出队的 $O(1)$ 极速性能。
 接收实时的 StockEntity（Tick 或 Bar）。
 驱动 FactorLib 进行计算，并将结果组装成对 LLM 友好的上下文大礼包（Dict / JSON）。
@@ -66,6 +68,7 @@
 ### FactorLib 规范
 
 所有的因子计算函数必须处理异常值（如除数为零、数据长度不足），确保系统不会因为极端行情崩溃。
+
 ```Python
 @staticmethod
 def calc_something(data: List[float], period: int) -> float:

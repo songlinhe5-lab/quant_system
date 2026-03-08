@@ -17,3 +17,6 @@ akshare
 # 可视化
 matplotlib 
 pandas
+
+# 持久化
+aiosqlite
