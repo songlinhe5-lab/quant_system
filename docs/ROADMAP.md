@@ -87,30 +87,45 @@
 目标：对接真实券商 API，完成闭环。
 
 - [x] **6.1 模拟执行器**：实现 `src/plugins/brokers/sim_broker.py`，模拟撮合滑点和佣金。
-- [ ] **6.2 富途网关接入**：开发 `src/plugins/brokers/futu_broker.py`，对接 FutuOpenD 接口。
+- [x] **6.2 富途网关接入**：开发 `src/plugins/brokers/futu_broker.py`，对接 FutuOpenD 接口。
   - TODO: 实现基于 WebSocket 的高频 Tick 推送订阅。
-  - TODO: 开发额度管理模块，将核心 watch_list 注册至富途，超额标的交由 OpenBB 轮询兜底。
+  - TODO: 开发额度管理模块，将核心 watch_list 注册至富途，超额标的交由 OpenBB 轮询兜底。(暂不用OpenBB，超重度)
 - [x] **6.3 生产级系统守护**：编写 Linux Systemd 守护进程 (futu.service)，实现底层网关的开机自启与崩溃自动拉起。
 - [x] **6.4 实盘点火与风控解锁**：修正 FutuOpenD.xml 的 login_pwd_md5，前台裸跑验证以解除富途新设备锁。
 - [x] **6.5 生产环境部署**：编写 main.py 启动脚本，配置系统服务 (Systemd) 实现故障自启动。
-- [ ] **6.6 移动端战略指挥室 (Notification Gateway)**
+- [x] **6.6 移动端战略指挥室 (Notification Gateway)**
 目标：打破物理屏幕限制，实现关键交易动作和系统状态的移动端实时触达。
 任务：开发 NotificationProvider 插件，基于 aiohttp 实现全异步的 Webhook 推送引擎。接入钉钉/飞书/企业微信或 Telegram Bot。当系统发生真实成交 (Fill)、风控致命拦截、或盘后生成资产曲线图时，将精美的战报直接推送到手机终端。
-- [ ] **6.7 账本与行情持久化 (Database Persistence)**
+- [x] **6.7 账本与行情持久化 (Database Persistence)**
 目标：解决系统重启后的状态断层，积累属于自己的 AI 交易大数据集。
 任务：引入 SQLite (或 PostgreSQL)，将 Tick 行情切片、AI 决策逻辑链、订单流与资金流水全部结构化落盘。
 - [ ] **6.8 美股时区拓展 (US Market Expansion)**
 目标：打造 24 小时无休止的全球化交易引擎。
 任务：激活 US_MARKET_GATEWAY_ARCH.md 预留架构，为系统注入时区感知逻辑，对接富途美股交易上下文，实现夜间自动切换纳斯达克交易员模式。
 
-## 第七阶段：高阶多因子引擎与截面分析 (WorldQuant 101 Alphas)
+## 第七阶段：实盘演习与云端登月 (Live Simulation & Cloud Deployment)
+
+- [x] **7.1 (NEW) 物理记忆热机引擎 (Memory Warm-up)**
+  - **状态**：✅ 完成。开机瞬间自动拉取底层历史 K 线，完美消除盘中重启后的 AI 认知盲区。
+- [x] **7.2 真实行情源接管 (Real Quote Subscription)**
+  - **状态**：✅ 完成。已开发 `FutuQuoteProvider`，通过底层 C++ 隧道实现毫秒级真实 Tick 监听，并完美融入事件总线。
+- [ ] **7.3 防吸费智能生物钟引擎 (Smart Market Scheduler)** *(当前可选路线 B)*
+  - **目标**：防止 AI 在休市期间产生无效推理，保护 API 余额。
+  - **任务**：向 `RealTimeClock` 注入港股 (09:30-16:00) 与美股的真实作息表，休市期强制切断推理引擎的唤醒脉冲。
+- [ ] **7.4 云端不乱不死部署 (Daemon & Resilience)** *(当前可选路线 A)*
+  - **目标**：实现 24 小时无人值守的印钞机模式。
+  - **任务**：在 Linux VPS 上编写 `systemd` 或 `pm2` 守护进程，实现进程崩溃秒级拉起，并确保底层日志静默切割。
+- [-] **7.5 纳斯达克双轨引擎 (US Market Expansion)**
+  - **状态**：⏸️ 挂起。受限于富途 OpenAPI 美股权限壁垒，目前单点突破港股，后续视权限解锁情况重启。
+
+## 第八阶段：高阶多因子引擎与截面分析 (WorldQuant 101 Alphas)
 
 目标：突破单资产时序分析的局限，构建全市场横截面数据流，并整合工业级量化因子库，实现“传统多因子+大模型”的终极融合。
 
-- [ ] **7.1 全市场截面数据流 (Cross-Sectional Data Bus)**：将数据总线从“单只股票的 Tick 推送”升级为“全市场多标的的截面 Bar 快照”，为截面排名提供数据基础。
-- [ ] **7.2 矩阵级因子计算引擎 (Matrix Factor Library)**：基于 Numpy/Pandas 实现论文中的 rank(), delay(), correlation() 等跨资产、跨时序的高阶矩阵算子。
-- [ ] **7.3 101 Alphas 因子池整合 (WorldQuant 101 Integration)**：将 Zura Kakushadze 论文《101 Formulaic Alphas》中的 101 个真实量化公式逐一硬编码为纯函数，结合基本面另类数据（市值、行业分类等）实现每日自动批量计算。
-- [ ] **7.4 因子降维与大模型融合 (Factor-AI Fusion)**：由于 LLM 无法直接理解海量微弱 Alpha 数值的物理意义，需将 101 个因子的输出通过主成分分析（PCA）等降维技术，提炼出“大盘情绪”、“行业轮动强度”等具备明确金融语义的高维特征，输入给 AI 基金经理做最终决策。
+- [ ] **8.1 全市场截面数据流 (Cross-Sectional Data Bus)**：将数据总线从“单只股票的 Tick 推送”升级为“全市场多标的的截面 Bar 快照”，为截面排名提供数据基础。
+- [ ] **8.2 矩阵级因子计算引擎 (Matrix Factor Library)**：基于 Numpy/Pandas 实现论文中的 rank(), delay(), correlation() 等跨资产、跨时序的高阶矩阵算子。
+- [ ] **8.3 101 Alphas 因子池整合 (WorldQuant 101 Integration)**：将 Zura Kakushadze 论文《101 Formulaic Alphas》中的 101 个真实量化公式逐一硬编码为纯函数，结合基本面另类数据（市值、行业分类等）实现每日自动批量计算。
+- [ ] **8.4 因子降维与大模型融合 (Factor-AI Fusion)**：由于 LLM 无法直接理解海量微弱 Alpha 数值的物理意义，需将 101 个因子的输出通过主成分分析（PCA）等降维技术，提炼出“大盘情绪”、“行业轮动强度”等具备明确金融语义的高维特征，输入给 AI 基金经理做最终决策。
 
 -----------
 

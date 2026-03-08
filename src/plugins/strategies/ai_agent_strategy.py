@@ -7,7 +7,7 @@ from typing import List, Dict, Any, Optional
 
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import TickEvent, SignalEvent, ActionType
+from src.core.models import MarketHistoryEvent, TickEvent, SignalEvent, ActionType
 from src.plugins.strategies.feature_engine import FeatureEngine
 
 logger = logging.getLogger("ai_agent_strategy")
@@ -37,12 +37,20 @@ class AIAgentStrategy:
         self.api_url = "https://api.deepseek.com/chat/completions"
         self.model_name = "deepseek-chat"
         self.session: Optional[aiohttp.ClientSession] = None
+        
+        # 🌟 新增：AI 的短期工作记忆区 (滑动窗口)
+        self.data_window: dict[str, list[float]] = {}
+        
+        # 之前的持仓和 buffer 记录
+        self.positions = {}
+        self._tick_buffer = {}  # 用于暂存 5 分钟内的 Tick
 
     async def startup(self) -> None:
         if not self.api_key:
             logger.warning("⚠️ 未配置 DEEPSEEK_API_KEY，AI 大脑调用可能会失败！")
         self.session = aiohttp.ClientSession()
         self.event_bus.subscribe(TickEvent, self.on_tick)
+        self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history) # 🌟 监听记忆重载事件
         logger.info(f"🤖 AI 量化大脑已唤醒 (特征引擎驱动版) | 模型: {self.model_name}")
 
     async def shutdown(self) -> None:
@@ -95,21 +103,22 @@ class AIAgentStrategy:
             return
             
         latest = event.entity
+        # 最好使用富途底层推过来的真实交易时间戳
+        current_ts = latest.timestamp 
+        current_price = latest.price
         
         # 🚨 防腐层前置拦截：烂数据连引擎的门都不让进
-        if latest.price <= 0 or latest.volume is None or latest.volume <= 0:
-            # 把 logger.error 换成 logger.warning 或者 logger.debug
-            logger.warning(f"⚠️ [防腐层过滤] 剔除 {symbol} 的无量空涨脏数据 (价:{latest.price}, 量:{latest.volume})")
+        if current_price <= 0 or latest.volume is None or latest.volume <= 0:
+            # 换成 debug，防止日志刷屏
+            logger.debug(f"⚠️ [防腐层过滤] 剔除 {symbol} 的无量空涨脏数据 (价:{current_price}, 量:{latest.volume})")
             return
+        
+        # 🌟 0. 初始化该标的的海马体记忆区
+        if symbol not in self.data_window:
+            self.data_window[symbol] = []
         
         # 1. 塞入数据并提取特征
         features = self.feature_engine.push_and_extract(latest)
-        current_points = features["data_points_collected"]
-        current_price = latest.price
-        
-        if current_points < 3:
-            self.last_price_map[symbol] = current_price
-            return
 
         # ==========================================
         # 🛡️ 漏斗一层：10秒绝对冷却装甲 (Rate Limiting)
@@ -132,18 +141,25 @@ class AIAgentStrategy:
         current_window_id = int(current_ts // 300)
         last_window_id = self.last_candle_window.get(symbol, 0)
         
-        if current_window_id > last_window_id:
+        # 💡 核心改造：当时间跨越 5 分钟边界时，进行 K 线收盘并更新记忆！
+        if last_window_id > 0 and current_window_id > last_window_id:
             trigger_reason = f"⏳ 5分钟K线收线 (Window: {current_window_id})"
-            self.last_candle_window[symbol] = current_window_id
+            
+            # 将收盘价推入滑动记忆窗口
+            self.data_window[symbol].append(current_price)
+            # 永远维持最新的 20 根 K 线
+            if len(self.data_window[symbol]) > 20:
+                self.data_window[symbol].pop(0)
+                
+        self.last_candle_window[symbol] = current_window_id
             
         # 轨 B：异常驱动 (极端行情检测)
-        else:
+        if not trigger_reason:
             last_price = self.last_price_map.get(symbol, current_price)
-            price_change_pct = abs(current_price - last_price) / last_price
+            price_change_pct = abs(current_price - last_price) / last_price if last_price > 0 else 0.0
             
-            # 假设极度异动：单次 Tick 价格跳动超过 0.5%，或者特征引擎报告了 volume_surge
             is_price_jump = price_change_pct > 0.005 
-            is_volume_surge = features.get("volume_surge", False) # 依赖你的特征引擎输出
+            is_volume_surge = features.get("volume_surge", False) 
             
             if is_price_jump or is_volume_surge:
                 trigger_reason = f"🚨 极端异动捕捉 (跳空: {price_change_pct*100:.2f}%, 放量: {is_volume_surge})"
@@ -152,8 +168,13 @@ class AIAgentStrategy:
         self.last_price_map[symbol] = current_price
         
         # ==========================================
-        # 🧠 漏斗三层：满足触发条件，唤醒 AI！
+        # 🧠 漏斗三层：记忆校验，满足条件唤醒 AI！
         # ==========================================
+        # 💡 核心改造：如果海马体里连 3 根 K 线的记忆都没有，强行挂起，继续收集
+        # 因为我们有热机代码，正常启动时这里会瞬间 >= 20，直接放行！
+        if len(self.data_window[symbol]) < 3:
+            return
+        
         if trigger_reason:
             # logger.info(f"🤔 [{symbol}] 满足 AI 唤醒条件 | 原因: {trigger_reason}")
             # 把它改成第一人称的“苏醒”感
@@ -164,6 +185,10 @@ class AIAgentStrategy:
             
             # 💥 锁定冷却时间
             self.last_ai_call_time[symbol] = current_ts
+            
+            # 🌟 极其重要：把海马体里那 20 根 K 线和现价，一起打包给大模型！
+            features["recent_prices"] = self.data_window[symbol]
+            features["current_price"] = current_price
             
             decision = await self._call_llm(symbol, features)
             
@@ -196,6 +221,13 @@ class AIAgentStrategy:
                     suggested_quantity=100,
                     confidence_score=confidence,
                     rationale=rationale_str,
-                    price=features["current_price"] # 👈 优雅地把当时做决定的价格传出去！
+                    price=current_price
                 )
                 self.event_bus.publish(sig)
+                
+    # 新增一个极其干净的回调函数
+    async def on_market_history(self, event: MarketHistoryEvent):
+        """接收到外部提供的数据切片，直接注入海马体"""
+        # 将接收到的历史价格直接塞入数据窗口
+        self.data_window[event.symbol] = event.closes
+        logger.info(f"🔋 [记忆重载] 纯粹大脑已接收 {event.symbol} 的 {len(event.closes)} 个历史切片！")

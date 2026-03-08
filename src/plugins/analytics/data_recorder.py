@@ -71,7 +71,7 @@ class DataRecorder:
             
             await self.context.db.execute(insert_sql, (
                 order_id, event.symbol, event.action.name, 
-                event.fill_price, event.fill_quantity, 
+                event.filled_price, event.filled_quantity, 
                 commission, event.timestamp
             ))
             logger.debug(f"💾 [凭证落盘] 捕获到成交总线事件，{event.symbol} 的发票已存底。")

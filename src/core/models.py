@@ -109,3 +109,10 @@ class NotificationEvent(BaseEvent):
     title: str               # 消息标题
     content: str             # 消息正文
     image_path: str = ""   # 可选：需要推送的本地图片路
+    
+@dataclass
+class MarketHistoryEvent(BaseEvent):
+    """历史切片记忆恢复事件 (用于系统热机)"""
+    symbol: str
+    timeframe: str       # 例如: "5M", "1D"
+    closes: List[float]  # 纯净的收盘价数组
