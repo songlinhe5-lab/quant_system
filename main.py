@@ -10,7 +10,6 @@ logging.getLogger('matplotlib').setLevel(logging.WARNING)
 import sys
 import os
 from typing import cast
-from src.core.ports import IProvider
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -95,21 +94,6 @@ async def main():
             title="🚀  Quant Empire 引擎点火成功",
             content=f"[战报]核心交易总线与风控防火墙已全面挂载。\n\n📊 实时监控指挥舱入口：\n{dashboard_url}"
         )
-        # msg_content = (
-        #     f"### 📈 盘后结算战报\n"
-        #     f"- **总收益率**: {1*100:.3f}%\n"
-        #     f"- **最大回撤**: {1*100:.3f}%\n"
-        #     f"- **曲线图存档**: `{"abc"}`\n"
-        #     f"> *Quant System Out.*"
-        # )
-        
-        # startup_notice = NotificationEvent(
-        #     event_id=f"MSG_{int(time.time())}",
-        #     source_plugin="PerformanceTracker",
-        #     msg_type="markdown",
-        #     title="📈 盘后资金曲线分析",
-        #     content=msg_content
-        # )
         bus.publish(startup_notice)
     except Exception as e:
         logger.error(f"❌ 点火通知广播失败: {e}")

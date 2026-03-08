@@ -1,5 +1,6 @@
 import logging
 import time
+from typing import Any, Dict, List, cast
 from futu import KLType, OpenQuoteContext, StockQuoteHandlerBase, SubType, RET_OK
 import pandas as pd
 
@@ -108,13 +109,18 @@ class FutuQuoteProvider:
             # 修复 data 不是 DataFrame 时访问 empty 属性报错
             if ret == RET_OK and isinstance(data, pd.DataFrame) and not data.empty:
                 closes = data['close'].tolist()
+                # 1. 先拿到 Pandas 返回的原始列表
+                raw_records = data.to_dict('records')
+                
+                # 🌟 2. 架构师魔法：向 Pylance 发誓，这里的 Key 绝对是纯字符串！
+                historical_records = cast(List[Dict[str, Any]], raw_records)
                 # 组装纯净的事件，发射给所有需要它的组件（比如 AI 大脑）
                 hist_event = MarketHistoryEvent(
                     event_id=f"HIST_{symbol}_{int(time.time()*1000)}",
                     source_plugin="FutuQuoteProvider",
                     symbol=symbol,
                     timeframe="5M",
-                    closes=closes
+                    data=historical_records
                 )
                 # 因为 startup 是在主线程同步执行的，这里直接 publish 即可
                 self.event_bus.publish(hist_event)

@@ -7,7 +7,8 @@ import logging
 from typing import Dict, List, Any
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.ports import IPlugin
+from src.core.ports import IPlugin, IStreamingProvider, IHistoricalProvider, INewsProvider  # 🌟 引入协议
+from src.plugins.gateway.market_data_gateway import MarketDataGateway
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +43,9 @@ class PluginRegistry:
                         self.context.clock = instance
                         logger.info(f"⚙️ [内核装配] 成功将时钟引擎 [{class_name}] 接入系统总线。")
                     # ---------------------------------------------------------
-
-                    # 3. 统一注册到生命周期管理器
+                                        # 3. 统一注册到生命周期管理器
                     self.plugins[path] = instance
+                    self.context.plugins = self.plugins
                     logger.info(f"✅ 成功加载插件: [{category}] {class_name}")
                     
                 except Exception as e:

@@ -5,7 +5,10 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
+from time import time
 from typing import List, Optional, Dict, Any
+from functools import cached_property
+import pandas as pd
 
 # ==========================================
 # 核心枚举定义
@@ -33,8 +36,22 @@ class OrderState(Enum):
 class BaseEvent:
     """所有事件的基类，强制血缘追踪"""
     event_id: str 
-    timestamp: datetime = field(default_factory=datetime.now)
+    timestamp: str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     source_plugin: str = "unknown"
+    
+    @property
+    def dt(self) -> datetime:
+        """
+        🌟 架构师魔法：业务计算层视图。
+        当策略需要算时间差 (如: news.dt - current_time > timedelta(hours=1)) 时调用。
+        """
+        try:
+            # 假设 AKShare 返回的时间字符串比较规整
+            return datetime.strptime(self.timestamp, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            # 兼容其他可能的日期格式或退化处理
+            from dateutil.parser import parse
+            return parse(self.timestamp)
 
 @dataclass
 class StockEntity:
@@ -44,7 +61,7 @@ class StockEntity:
     volume: Optional[int] = None
     pe_ratio: Optional[float] = None
     pb_ratio: Optional[float] = None
-    timestamp: Optional[datetime] = None
+    timestamp: Optional[str] = None
 
 @dataclass(kw_only=True)
 class TickEvent(BaseEvent):
@@ -110,9 +127,90 @@ class NotificationEvent(BaseEvent):
     content: str             # 消息正文
     image_path: str = ""   # 可选：需要推送的本地图片路
     
+# @dataclass
+# class MarketHistoryEvent(BaseEvent):
+#     """历史切片记忆恢复事件 (用于系统热机)"""
+#     symbol: str
+#     timeframe: str       # 例如: "5M", "1D"
+#     closes: List[float]  # 纯净的收盘价数组
+    
+# ==========================================
+# 🔌 状态机与生命周期事件
+# ==========================================
+class ConnectionStatus(Enum):
+    CONNECTING = "CONNECTING"
+    CONNECTED = "CONNECTED"
+    DISCONNECTED = "DISCONNECTED"
+    ERROR = "ERROR"
+
+@dataclass
+class ProviderStatusEvent(BaseEvent):
+    """防盲飞机制：底层 Provider 状态广播"""
+    provider_name: str
+    status: ConnectionStatus
+    message: str = ""
+
+# ==========================================
+# 📡 路由网关驱动事件 (策略向网关发出的请求)
+# ==========================================
+@dataclass
+class SubscribeRequestEvent(BaseEvent):
+    """策略请求订阅实时行情"""
+    symbols: List[str]
+
+@dataclass
+class HistoryDataRequestEvent(BaseEvent):
+    """策略冷启动请求拉取历史 K 线"""
+    symbol: str
+    timeframe: str = "1m"
+    limit: int = 100
+
+# ==========================================
+# 📊 标准化数据载体事件 (Provider 向总线推送的数据)
+# ==========================================
 @dataclass
 class MarketHistoryEvent(BaseEvent):
-    """历史切片记忆恢复事件 (用于系统热机)"""
+    """历史数据回拨事件"""
     symbol: str
-    timeframe: str       # 例如: "5M", "1D"
-    closes: List[float]  # 纯净的收盘价数组
+    timeframe: str  # 🌟 必须加回来：标识这是 "1M", "5M" 还是 "1D"
+    data: List[Dict[str, Any]]  # 或者使用 pd.DataFrame，视你底层特征引擎的喜好而定
+    
+    # ----------------------------------------------------
+    # 🌟 魔法接口：专供 FeatureEngine 和策略使用的向量化视图
+    # ----------------------------------------------------
+    @cached_property
+    def df(self) -> pd.DataFrame:
+        """
+        延迟计算 (Lazy Evaluation) 的 DataFrame 视图。
+        只有当你的策略调用 event.df 时，它才会瞬间将字典转化为 DataFrame。
+        @cached_property 保证了哪怕你调用 100 次，底层也只转换 1 次，极其节省性能。
+        """
+        df = pd.DataFrame(self.data)
+        # 顺手做一下时间序列的标准化
+        if 'timestamp' in df.columns:
+            df['timestamp'] = pd.to_datetime(df['timestamp'])
+            # df.set_index('timestamp', inplace=True) # 根据你底层引擎的习惯决定是否设为索引
+        return df
+    
+    @property
+    def closes(self) -> List[float]:
+        """
+        🌟 架构师魔法：向下兼容的原生收盘价提取器。
+        当你的旧策略调用 event.closes 时，它会实时从 data 中把 close 字段抽出来变成 List[float]。
+        """
+        # 假设底层 Parser 塞入字典时的键名是 'close'
+        return [float(bar.get("close", 0.0)) for bar in self.data]
+        
+    @property
+    def volumes(self) -> List[float]:
+        """顺手给未来的 v0.2 特征引擎准备好成交量接口"""
+        return [float(bar.get("volume", 0.0)) for bar in self.data]
+
+@dataclass
+class NewsEvent(BaseEvent):
+    """非结构化新闻与情绪事件"""
+    symbol: str
+    title: str
+    content: str
+    source: str  # e.g., "FUTU", "AKSHARE"
+    impact_level: str = "NORMAL"  # URGENT, NORMAL, LOW

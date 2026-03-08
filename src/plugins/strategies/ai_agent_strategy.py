@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Optional
 
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import MarketHistoryEvent, TickEvent, SignalEvent, ActionType
+from src.core.models import HistoryDataRequestEvent, MarketHistoryEvent, SubscribeRequestEvent, TickEvent, SignalEvent, ActionType
 from src.plugins.strategies.feature_engine import FeatureEngine
 
 logger = logging.getLogger("ai_agent_strategy")
@@ -18,33 +18,44 @@ class AIAgentStrategy:
         self.event_bus = event_bus
         self.context = context
         
-        params = self.context.config.get("strategy_params", {})
-        self.watch_list: List[str] = params.get("watch_list", [])
+        # ==========================================
+        # 🌟 1. 配置寻址：抛弃旧参数，拥抱单点真理
+        # ==========================================
+        # [全局统御] 从系统层获取唯一的观察标的池
+        self.watch_list: List[str] = self.context.config.get("system", {}).get("watch_list", [])
         
-        # 🟢 AI 大脑专属的特征引擎，它会自己记住所有股票的历史窗口！
-        self.feature_engine = FeatureEngine(max_window=20)
+        # [私有结界] 从插件专属配置获取 AI 运行参数
+        strategy_config = self.context.config.get("plugin_configs", {}).get("AIAgentStrategy", {})
+        self.poll_interval = strategy_config.get("poll_interval", 3)
+        self.model_name = strategy_config.get("model_name", "deepseek-chat")
         
-        # 🌟 终极起搏器状态管理
-        self.last_ai_call_time: Dict[str, float] = {}  # 记录上次唤醒 AI 的绝对时间戳
-        self.last_candle_window: Dict[str, int] = {}   # 记录当前处理的 5 分钟 K 线窗口 ID
-        self.last_price_map: Dict[str, float] = {}     # 用于计算瞬间爆发波动的基准价
-        
-        # 👇 新增一个真实的系统计步器
-        # self.tick_counts: Dict[str, int] = {}
-        
-        # ⚠️ 注意：这里彻底删除了 self.market_data 和 self.window_size
-        
+        # 敏感信息优先从环境变量读取
         self.api_key = os.getenv("DEEPSEEK_API_KEY", "")
         self.api_url = "https://api.deepseek.com/chat/completions"
-        self.model_name = "deepseek-chat"
         self.session: Optional[aiohttp.ClientSession] = None
         
-        # 🌟 新增：AI 的短期工作记忆区 (滑动窗口)
-        self.data_window: dict[str, list[float]] = {}
+        # ==========================================
+        # 🧠 2. 核心特征与时序引擎
+        # ==========================================
+        # AI 大脑专属的特征引擎，它会自己记住所有股票的历史窗口
+        self.feature_engine = FeatureEngine(max_window=20)
         
-        # 之前的持仓和 buffer 记录
-        self.positions = {}
-        self._tick_buffer = {}  # 用于暂存 5 分钟内的 Tick
+        # ==========================================
+        # ⏱️ 3. 运行时状态管理 (预分配内存槽位)
+        # ==========================================
+        # 💡 架构师魔法：既然已知 watch_list，直接用字典推导式初始化所有标的，彻底消灭 KeyError！
+        
+        # 终极起搏器状态
+        self.last_ai_call_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        self.last_candle_window: Dict[str, int] = {sym: 0 for sym in self.watch_list}
+        self.last_price_map: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        
+        # 缓存与记忆区
+        self._tick_buffer: Dict[str, list] = {sym: [] for sym in self.watch_list}      # 暂存 5 分钟内的 Tick
+        self.data_window: Dict[str, list[float]] = {sym: [] for sym in self.watch_list} # 短期工作记忆区
+        
+        # 内部虚拟账本记录（如果系统有全局 Portfolio，此处的独立记录可视作策略级别的冗余账本）
+        self.positions: Dict[str, int] = {sym: 0 for sym in self.watch_list}
 
     async def startup(self) -> None:
         if not self.api_key:
@@ -52,7 +63,37 @@ class AIAgentStrategy:
         self.session = aiohttp.ClientSession()
         self.event_bus.subscribe(TickEvent, self.on_tick)
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history) # 🌟 监听记忆重载事件
+        
+        # ==========================================
+        # 🌟 核心寻址：从全局配置字典中精准读取标的池
+        # ==========================================
+        target_symbols = self.context.config.get("system", {}).get("watch_list", [])
+        
+        if not target_symbols:
+            logger.error("❌ 致命缺陷：系统未配置 system.watch_list！AI 策略将无所事事。")
+            return
+            
         logger.info(f"🤖 AI 量化大脑已唤醒 (特征引擎驱动版) | 模型: {self.model_name}")
+        logger.info(f"🎯 AI 锁定目标池: {target_symbols}，准备下达侦察指令...")
+        
+        # 🌟 架构师保险：等待 1 秒，确保所有网关、路由、底层 Provider 都已完成总线监听器的挂载
+        import asyncio
+        await asyncio.sleep(1.0)
+        
+        # 1. 下达“冷启动历史 K 线拉取”指令 (FeatureEngine 预热)
+        for sym in target_symbols:
+            self.event_bus.publish(HistoryDataRequestEvent(
+                event_id=f"history_req_{sym}_{int(time.time())}",
+                symbol=sym,
+                timeframe="5M",  # 看 5 分钟线
+                limit=100        # 要 100 根
+            ))
+            
+        # 2. 下达“实盘数据流监听”指令 (让 Futu 吐 Tick，让 AKShare 吐新闻)
+        self.event_bus.publish(SubscribeRequestEvent(
+            event_id="subscribe_req_1",
+            symbols=target_symbols
+        ))
 
     async def shutdown(self) -> None:
         if self.session and not self.session.closed:
