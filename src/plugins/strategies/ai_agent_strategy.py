@@ -7,6 +7,8 @@ from datetime import datetime, timezone, timedelta
 import aiohttp
 from typing import List, Dict, Any, Optional
 
+import numpy as np
+
 from src.core.component import BaseComponent
 from src.core.models import (
     HistoryDataRequestEvent, MarketHistoryEvent, StockEntity, SubscribeRequestEvent, 
@@ -55,6 +57,12 @@ class AIAgentStrategy(BaseComponent):
         
         self.is_running = False
         self._pulse_task: Optional[asyncio.Task] = None
+        
+        # 🌟 跨域窃取 Gemini 的配置，用于生成查询向量
+        auditor_cfg = self.context.config.get("plugin_configs", {}).get("AIAuditor", {})
+        self.gemini_api_key = auditor_cfg.get("api_key", "")
+        embed_model = auditor_cfg.get("embedding_model", "gemini-embedding-001")
+        self.clean_embed_model = embed_model.replace("models/", "")
 
     async def startup(self) -> None:
         if not self.api_key:
@@ -183,15 +191,30 @@ class AIAgentStrategy(BaseComponent):
     async def _call_llm(self, symbol: str, features: Dict[str, Any]) -> Dict[str, Any]:
         if not self.session: 
             return {"action": "HOLD", "reason": "No Session", "confidence": 0}
+        
+        # 1. 将当前特征转为字符串
+        current_context_str = json.dumps(features, ensure_ascii=False)
+        
+        # 🌟 2. 呼叫 REST 接口检索历史记忆 (耗时约 1-2 秒)
+        memory_prompt = await self._retrieve_past_lessons(current_context_str)
 
+        # 3. 组装发给 DeepSeek 的终极 Prompt
         system_prompt = (
             "You are an elite quantitative trading AI operating on a 5-minute timeframe. "
-            "1. You have sufficient data; NEVER complain about lack of data points. "
-            "2. Volume surges at market open are normal institutional behaviors, not anomalies. "
-            "3. Analyze MA, MACD, and Momentum strictly to decide the trend. "
-            "You MUST output your response purely as a valid JSON object. "
-            "The structure must be exactly: {\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"<your logic>\", \"confidence\": <0-100>}"
+            "1. Analyze MA, MACD, and Momentum strictly to decide the trend. "
+            f"{memory_prompt}\n"  # 👈 记忆碎片完美潜入！如果为空则不影响原逻辑
+            "You MUST output your response purely as a valid JSON object: "
+            "{\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"<your logic>\", \"confidence\": <0-100>}"
         )
+
+        # system_prompt = (
+        #     "You are an elite quantitative trading AI operating on a 5-minute timeframe. "
+        #     "1. You have sufficient data; NEVER complain about lack of data points. "
+        #     "2. Volume surges at market open are normal institutional behaviors, not anomalies. "
+        #     "3. Analyze MA, MACD, and Momentum strictly to decide the trend. "
+        #     "You MUST output your response purely as a valid JSON object. "
+        #     "The structure must be exactly: {\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"<your logic>\", \"confidence\": <0-100>}"
+        # )
         
         user_prompt = f"Target Asset: {symbol}\nCurrent Market Features: {json.dumps(features, indent=2)}"
 
@@ -300,7 +323,7 @@ class AIAgentStrategy(BaseComponent):
                 source_plugin="AIAgentStrategy",
                 symbol=symbol,
                 action=ActionType.BUY if action_str == "BUY" else ActionType.SELL,
-                suggested_quantity=self.max_position_limit, 
+                suggested_quantity=aligned_quantity,
                 confidence_score=confidence,
                 rationale=json.dumps({"reason": reason, "features": features}, ensure_ascii=False),
                 price=current_price
@@ -315,3 +338,104 @@ class AIAgentStrategy(BaseComponent):
             return False
         current_time_int = now.hour * 100 + now.minute
         return (930 <= current_time_int <= 1200) or (1300 <= current_time_int <= 1600)
+    
+    async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
+        """底层封装：纯 REST 呼叫 Gemini 获取查询向量"""
+        if not self.gemini_api_key:
+            return None
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.clean_embed_model}:embedContent?key={self.gemini_api_key}"
+        payload = {
+            "model": f"models/{self.clean_embed_model}",
+            "content": {"parts": [{"text": text}]}
+        }
+
+        async with aiohttp.ClientSession() as session:
+            try:
+                # 盘中高频检索，要求极速响应，超时设短一点 (5秒)
+                timeout = aiohttp.ClientTimeout(total=5)
+                async with session.post(url, json=payload, timeout=timeout) as resp:
+                    data = await resp.json()
+                    if 'embedding' in data and 'values' in data['embedding']:
+                        vector = data['embedding']['values']
+                        # 返回 Numpy 数组供后续计算
+                        return np.array(vector, dtype=np.float32)
+                    else:
+                        logger.warning(f"⚠️ Gemini 向量查询异常: {data}")
+                        return None
+            except Exception as e:
+                logger.warning(f"⚠️ RAG 向量化网络请求失败: {e}")
+                return None
+
+    async def _retrieve_past_lessons(self, current_context_str: str) -> str:
+        """
+        🧠 海马体检索 (纯 REST 版)：将当前市场切片转化为向量，寻找最相似的历史教训。
+        """
+        if not self.context.db or not self.gemini_api_key:
+            return ""
+
+        try:
+            # 1. 把当前的行情切片编码为 3072 维向量
+            current_vector = await self._get_embedding_rest(current_context_str)
+            if current_vector is None:
+                return ""
+
+            # 2. 从数据库拉取所有包含向量的历史教训
+            query = "SELECT lesson_extracted, lesson_embedding, pnl_percentage FROM ai_decision_memory WHERE lesson_embedding IS NOT NULL"
+            rows = await self.context.db.fetch_all(query)
+            
+            if not rows:
+                return ""
+
+            best_similarity = -1.0
+            best_lesson = ""
+            best_pnl = 0.0
+
+            # 3. 寻找余弦相似度最高的那条教训
+            for row in rows:
+                lesson, blob, pnl = row
+                # 过滤掉偷懒的数据
+                if not blob or lesson == "No lesson": 
+                    continue
+                
+                past_vector = np.frombuffer(blob, dtype=np.float32)
+                
+                # 🛡️ 绝对安全防线：维度对齐检查！
+                # 过滤掉旧时代 768 维的脏数据，只和 3072 维的数据比对，防止 NumPy 崩溃
+                if current_vector.shape != past_vector.shape:
+                    continue
+                
+                norm_curr = np.linalg.norm(current_vector)
+                norm_past = np.linalg.norm(past_vector)
+                
+                if norm_curr == 0 or norm_past == 0:
+                    continue
+                    
+                # 计算余弦相似度
+                similarity = np.dot(current_vector, past_vector) / (norm_curr * norm_past)
+                
+                # 🎯 设定阈值：只有相似度 > 0.82 才能触发记忆唤醒
+                if similarity > best_similarity and similarity > 0.82:
+                    best_similarity = similarity
+                    best_lesson = lesson
+                    best_pnl = pnl
+
+            # 4. 组装 RAG 提示词
+            if best_lesson:
+                outcome = "PROFITABLE" if best_pnl > 0 else "LOSS-MAKING"
+                logger.info(f"🧠 [海马体唤醒] 发现相似度 {best_similarity:.2f} 的高危/绝佳情境！历史战绩: {outcome} ({best_pnl:+.2f}%)")
+                
+                rag_prompt = f"""
+                [SYSTEM MEMORY ALERT - PRIORITY HIGHEST]
+                You have faced a highly similar market condition in the past. 
+                The financial outcome of your decision then was {outcome} ({best_pnl:+.2f}%).
+                Your self-reflection rule from that experience is strictly: "{best_lesson}"
+                
+                You MUST evaluate the current market using this lesson. If the current momentum matches the lesson's warning, AVOID making the same mistake.
+                """
+                return rag_prompt
+                
+        except Exception as e:
+            logger.error(f"⚠️ RAG 记忆检索系统熔断: {e}", exc_info=True)
+        
+        return ""
