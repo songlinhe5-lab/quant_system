@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime
+import time
 from typing import Any, Dict, Optional
 
 from src.core.ports import IPlugin
@@ -17,7 +18,9 @@ class SystemContext:
     # 🚨 给 Pylance 看的类型声明：告诉它 clock 存在，并且是一个对象（满足 IClock 协议）
     clock: Any
     db: Any
+    plugins: Dict[str, Any] # 如果有 IPlugin 协议，可写 Dict[str, IPlugin]
     lot_sizes: Dict[str, int]
+    current_prices: Dict[str, float]
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         self.config: Dict[str, Any] = config if config is not None else {}
@@ -28,7 +31,11 @@ class SystemContext:
         self.lot_sizes = {}
         # 🌟 终极寻址花名册：存放所有被实例化的插件，供 Gateway 等高级组件查阅
         # 格式: {"FutuStreamProvider": <Instance>, "MarketDataGateway": <Instance>}
-        self.plugins: Dict[str, IPlugin] = {}
+        self.plugins = {}
+        
+        # 📊 3. 业务状态缓存池 (运行时由各 Provider 动态填充)
+        self.lot_sizes = {}         # 静态合约规则 (如：{"HK.00772": 200})
+        self.current_prices = {}    # 动态实时价格 (如：{"HK.00700": 516.0})
 
     def is_halted(self) -> bool:
         """检查系统是否处于熔断状态"""
@@ -45,5 +52,4 @@ class SystemContext:
         """提供统一的获取系统当前时间的快捷入口"""
         if self.clock:
             return self.clock.now
-        import time
         return time.time()

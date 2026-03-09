@@ -72,6 +72,7 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
     # 注意：这里没有等号，只是声明类型 (Type Hinting)
     event_bus: 'EventBus'
     loop: asyncio.AbstractEventLoop
+    context: 'SystemContext'
     
     # ⚠️ 坚决不写 __init__
     
@@ -83,6 +84,10 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
             
             # 2. 疯狂向总线倾泻弹药
             for event in tick_events:
+                # 🌟 [核心插入点] 在这里顺手记录全局最新价
+                if not hasattr(self.context, 'current_prices'):
+                    self.context.current_prices = {}
+                self.context.current_prices[event.entity.symbol] = event.entity.price
                 # 💡 如果你的 EventBus 支持线程安全发布，最好用 publish_threadsafe
                 # self.event_bus.publish(event)
                 # 🌟 跨线程投递魔法！
@@ -127,7 +132,7 @@ class FutuStreamProvider(BaseComponent):
             # 2. 强行将信物塞给它，绕过 __init__ 陷阱
             self.handler.event_bus = self.event_bus
             self.handler.loop = current_loop
-            
+            self.handler.context = self.context
             self.quote_ctx.set_handler(self.handler)
             
             # 3. 向风控和网关宣告：我已就绪，没有盲飞！
