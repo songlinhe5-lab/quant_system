@@ -1,5 +1,7 @@
 import asyncio
+import json
 import logging
+import os
 import time
 import pandas as pd
 from typing import List
@@ -7,6 +9,7 @@ from typing import List
 # 富途官方底层 SDK
 from futu import OpenQuoteContext, StockQuoteHandlerBase, RET_OK, SubType
 
+from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.models import (
@@ -85,14 +88,12 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
 # ==========================================
 # ⚙️ 第三层：符合 IStreamingProvider 契约的提供者
 # ==========================================
-class FutuStreamProvider:
+class FutuStreamProvider(BaseComponent):
     """
     真正的调度包工头。它完美匹配 IStreamingProvider 协议 (Duck Typing)。
     不包含任何脏逻辑，只负责启停连接和分发网关的订阅指令。
     """
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
+    def on_init(self) -> None:
         self.quote_ctx = None
         
         # 从上下文中动态读取富途网关配置，不写死
@@ -158,6 +159,9 @@ class FutuStreamProvider:
         ret, data = self.quote_ctx.subscribe(symbols, [SubType.QUOTE], is_first_push=True)
         if ret == RET_OK:
             logger.info(f"🌊 [流量阀门开启] 成功向交易所订阅实盘流: {symbols}")
+            
+            # 💡 触发懒加载：顺手查一下这些股票的合约属性并永久缓存
+            await self._lazy_load_contract_info(symbols)
             return True
         else:
             logger.error(f"❌ 富途订阅失败: {data}")
@@ -173,3 +177,80 @@ class FutuStreamProvider:
             logger.info(f"🛑 成功退订实盘流: {symbols}")
             return True
         return False
+    
+    async def _lazy_load_contract_info(self, symbols: List[str]):
+        """异步懒加载合约信息，带磁盘持久化缓存与过期机制 (TTL)"""
+        
+        # 1. 初始化内存全局缓存池
+        if not hasattr(self.context, 'lot_sizes'):
+            self.context.lot_sizes = {}
+            
+        cache_file = "data/contract_lot_sizes.json"
+        cache_ttl = 86400 * 7  # 缓存有效期：7 天 (静态数据没必要天天查)
+        
+        # 2. 尝试从本地磁盘加载缓存
+        if os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    disk_cache = json.load(f)
+                    
+                # 检查缓存是否过期
+                last_update = disk_cache.get("_last_update", 0)
+                if time.time() - last_update < cache_ttl:
+                    # 将磁盘缓存合并到内存
+                    for sym, lot in disk_cache.get("data", {}).items():
+                        if sym not in self.context.lot_sizes:
+                            self.context.lot_sizes[sym] = lot
+            except Exception as e:
+                logger.warning(f"⚠️ 读取本地合约缓存失败: {e}，将重新获取。")
+
+        # 3. 找出内存中依然缺失的股票（说明是新加的，或者磁盘缓存过期了）
+        symbols_to_fetch = [sym for sym in symbols if sym not in self.context.lot_sizes]
+        
+        if not symbols_to_fetch:
+            logger.debug(f"📦 [合约快照] {symbols} 的规则已全在缓存中，直接复用。")
+            return
+
+        logger.info(f"🔍 [网络拉取] 正在向富途柜台查询未知的合约规则: {symbols_to_fetch}")
+
+        # 安全检查
+        if not self.quote_ctx or not hasattr(self.quote_ctx, 'get_market_snapshot'):
+            logger.warning("⚠️ quote_ctx 未就绪，无法查询。")
+            return
+
+        try:
+            # 4. 通过网络查富途 API
+            ret, data = await asyncio.to_thread(self.quote_ctx.get_market_snapshot, symbols_to_fetch)
+            
+            if ret == RET_OK and isinstance(data, pd.DataFrame):
+                new_data_fetched = False
+                for _, row in data.iterrows():
+                    sym = row['code']
+                    lot_size = int(row['lot_size'])
+                    self.context.lot_sizes[sym] = lot_size
+                    new_data_fetched = True
+                
+                logger.info(f"✅ [网络拉取完毕] 当前全局合约规则内存: {self.context.lot_sizes}")
+                
+                # 5. 🌟 异步更新到本地磁盘，供下次开机使用
+                if new_data_fetched:
+                    await asyncio.to_thread(self._save_contract_cache_to_disk, cache_file)
+            else:
+                logger.warning(f"⚠️ 合约信息查询失败，将使用默认值 100。错误: {data}")
+                
+        except Exception as e:
+            logger.error(f"❌ 查询合约信息时发生异常: {e}", exc_info=True)
+
+    def _save_contract_cache_to_disk(self, cache_file: str):
+        """同步方法，放入线程池执行，防止写文件卡顿主线程"""
+        try:
+            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+            cache_payload = {
+                "_last_update": time.time(),
+                "data": self.context.lot_sizes
+            }
+            with open(cache_file, "w", encoding="utf-8") as f:
+                json.dump(cache_payload, f, indent=4)
+            logger.debug(f"💾 合约规则已持久化至磁盘: {cache_file}")
+        except Exception as e:
+            logger.error(f"❌ 写入合约缓存文件失败: {e}")

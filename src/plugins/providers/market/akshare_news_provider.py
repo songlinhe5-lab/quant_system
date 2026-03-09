@@ -1,9 +1,12 @@
+import json
+
 import akshare as ak
 import asyncio
 import akshare as ak
 import asyncio
 import logging
 from typing import Dict, List
+from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.models import NewsEvent, ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.parsers.akshare_news_parser import AKShareNewsParser
@@ -11,22 +14,19 @@ from src.plugins.providers.clients.akshare_client import AKShareClient
 
 logger = logging.getLogger("AKShareNewsProvider")
 
-class AKShareNewsProvider:
+class AKShareNewsProvider(BaseComponent):
     """包工头：组合 Client 与 Parser，按节奏向总线输送弹药"""
-    
-    def __init__(self, event_bus: EventBus, context):
-        self.event_bus = event_bus
-        self.context = context
+    def on_init(self) -> None:
         # 可以从 config 动态获取订阅列表和轮询间隔
-        self.watch_list = context.config.get("watch_list", [])
-        self.poll_interval = context.config.get("plugin_configs", {}).get("AKShareNewsProvider", {}).get("interval", 180)
+        self.watch_list = self.context.config.get("watch_list", [])
+        self.poll_interval = self.context.config.get("plugin_configs", {}).get("AKShareNewsProvider", {}).get("interval", 300)
         
         self.client = AKShareClient()
         self.parser = AKShareNewsParser()
         self._running = False
         
         # 记录上一条新闻的时间戳，防止将同一条新闻重复推给 AI
-        self._last_news_timestamps: Dict[str, str] = {sym: "" for sym in self.watch_list}
+        self._last_news_timestamps: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
 
     async def startup(self):
         logger.info("📡 AKShare 资讯雷达启动，准备跨界抓取情绪信号...")
@@ -44,8 +44,8 @@ class AKShareNewsProvider:
 
     async def _polling_loop(self):
         while self._running:
-            for symbol in self.watch_list:
-                try:
+            try:
+                for symbol in self.watch_list:
                     # 1. 让 Client 去拿脏数据 (完全不阻塞主循环)
                     raw_df = await self.client.fetch_stock_news_async(symbol)
                     
@@ -68,13 +68,19 @@ class AKShareNewsProvider:
                         # 将增量新闻推入总线
                         for ev in new_events:
                             logger.debug(f"📰 [新闻截获] {ev.symbol}: {ev.title}")
-                            self.event_bus.publish(ev)
+                            self.event_bus.publish(ev)  
                             
-                except Exception as e:
-                    logger.error(f"⚠️ 资讯雷达扫描异常 ({symbol}): {e}")
-                    
-            # 休眠等待下一波扫描
-            await asyncio.sleep(self.poll_interval)
+                self.error_count = 0 # 成功则重置错误计数
+                # 休眠等待下一波扫描
+                await asyncio.sleep(self.poll_interval)
+            except json.JSONDecodeError:
+                # 捕获到 Expecting value 错误，说明被封 IP 了
+                self.error_count += 1
+                backoff_time = min(300 * (2 ** self.error_count), 3600) # 阶梯式休眠：5分 -> 10分 -> 20分，最大休眠 1 小时
+                logger.warning(f"🚨 触发反爬限制，AKShare 雷达进入冷却避险模式，休眠 {backoff_time} 秒...")
+                await asyncio.sleep(backoff_time)
+            except Exception as e:
+                logger.error(f"⚠️ 资讯雷达扫描异常 ({symbol}): {e}")
 
     async def shutdown(self):
         self._running = False
@@ -91,5 +97,6 @@ class AKShareNewsProvider:
         for sym in symbols:
             if sym not in self.watch_list:
                 self.watch_list.append(sym)
-                self._last_news_timestamps[sym] = "" # 初始化时间戳
+                self._last_news_timestamps[sym] = 0.0 # 初始化时间戳
         return True
+    

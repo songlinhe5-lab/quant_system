@@ -17,6 +17,7 @@ class SystemContext:
     # 🚨 给 Pylance 看的类型声明：告诉它 clock 存在，并且是一个对象（满足 IClock 协议）
     clock: Any
     db: Any
+    lot_sizes: Dict[str, int]
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         self.config: Dict[str, Any] = config if config is not None else {}
@@ -24,7 +25,7 @@ class SystemContext:
         # 🔌 初始化为空，系统启动时 (Registry) 会把 RealTimeClock 或 SimulatedClock 挂载到这里
         self.clock = None
         self.db = None
-        
+        self.lot_sizes = {}
         # 🌟 终极寻址花名册：存放所有被实例化的插件，供 Gateway 等高级组件查阅
         # 格式: {"FutuStreamProvider": <Instance>, "MarketDataGateway": <Instance>}
         self.plugins: Dict[str, IPlugin] = {}

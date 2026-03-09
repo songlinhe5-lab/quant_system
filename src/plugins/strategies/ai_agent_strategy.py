@@ -261,6 +261,20 @@ class AIAgentStrategy(BaseComponent):
             current_price = features.get("current_price", 0.0) 
             if current_price <= 0: 
                 return
+            
+            # 1. 规整价格精度 (解决之前报错的价格精度问题)
+            current_price = round(float(current_price), 3)
+            
+            # 🚨 2. 引入懒加载缓存：获取动态 Lot Size 进行股数规整
+            lot_sizes_cache = getattr(self.context, 'lot_sizes', {})
+            symbol_lot_size = lot_sizes_cache.get(symbol, 100) # 兜底 100 股
+            
+            # 你的基础意向发单量 (比如你在 __init__ 里配置的 100)
+            target_quantity = getattr(self, 'max_position_limit', 100) 
+            
+            # 💡 核心对齐算法：强行对齐到"一手"的倍数 (凑齐最低消费，拒绝碎股)
+            # 例如 HK.00772 意向买 100，一手是 200。 max(1, round(100/200)) * 200 = 200
+            aligned_quantity = max(1, round(target_quantity / symbol_lot_size)) * symbol_lot_size
                 
             # 🚨 前置风控 1：信号冷却锁 (防飞行中订单拥堵)
             now = time.time()

@@ -20,6 +20,7 @@ from futu import (
 )
 import pandas as pd
 
+from src.core.component import BaseComponent
 from src.core.models import AccountSyncEvent, ActionType, ActiveOrdersSyncEvent, OrderEvent, FillEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
@@ -82,10 +83,8 @@ class FutuDealHandler(TradeDealHandlerBase):
                 symbol, fill_price, fill_qty, direction, order_id, deal_id
             )
 
-class FutuBroker:
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
+class FutuBroker(BaseComponent):
+    def on_init(self) -> None:
         self.config = self.context.config.get("plugin_configs", {}).get("FutuBroker", {})
         
         self.host = self.config.get("host", "127.0.0.1")
@@ -99,6 +98,7 @@ class FutuBroker:
         
         self.unlock_pwd = os.getenv("FUTU_UNLOCK_PWD", "")
         self.trd_ctx = None
+        self.lot_sizes = {} # 内部缓存，避免频繁查询
         
         # 获取当前 asyncio 的事件循环，用于将富途的子线程回调推送到主异步循环
         self.loop = asyncio.get_event_loop()
