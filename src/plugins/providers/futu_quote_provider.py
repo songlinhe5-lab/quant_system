@@ -4,6 +4,7 @@ from typing import Any, Dict, List, cast
 from futu import KLType, OpenQuoteContext, StockQuoteHandlerBase, SubType, RET_OK
 import pandas as pd
 
+from core.component import BaseComponent
 from src.core.context import SystemContext
 from src.core.event_bus import EventBus
 from src.core.models import MarketHistoryEvent, TickEvent, StockEntity
@@ -31,13 +32,19 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
             for _, row in data.iterrows():
                 symbol = row['code']
                 price = row['last_price']
+                volume = row.get('volume', 0)
                 update_time = row['data_date'] + " " + row['data_time'] # 真实交易所时间
 
                 # 组装我们系统的标准 Tick 事件
                 tick_event = TickEvent(
                     event_id=f"TICK_{symbol}_{int(time.time()*1000)}",
                     source_plugin="FutuQuoteProvider",
-                    entity=StockEntity(symbol=symbol, price=float(price), timestamp=self.context.clock.now)
+                    entity=StockEntity(
+                        symbol=symbol, 
+                        price=float(price), 
+                        volume=int(volume),
+                        timestamp=self.context.clock.now
+                    )
                 )
                 
                 # 🌟 核心：跨线程投递！
@@ -49,12 +56,21 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
 # ==========================================
 # 2. 插件层：真实行情订阅引擎
 # ==========================================
-class FutuQuoteProvider:
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
-        self.config = context.config.get("plugin_configs", {}).get("FutuQuoteProvider", {})
+class FutuQuoteProvider(BaseComponent):
+    # def __init__(self, event_bus: EventBus, context: SystemContext):
+    #     self.event_bus = event_bus
+    #     self.context = context
+    #     self.config = context.config.get("plugin_configs", {}).get("FutuQuoteProvider", {})
         
+    #     self.host = self.config.get("host", "127.0.0.1")
+    #     self.port = self.config.get("port", 11111)
+        
+    #     # ⚠️ 这里配置你周一准备狙击的港股猎物！
+    #     self.target_symbols = ["HK.00700", "HK.03690", "HK.09988"]
+        
+    #     self.quote_ctx = None 
+    def on_init(self):
+        self.config = self.plugin_config
         self.host = self.config.get("host", "127.0.0.1")
         self.port = self.config.get("port", 11111)
         

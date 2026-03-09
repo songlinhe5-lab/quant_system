@@ -36,12 +36,13 @@ class FutuTickParser:
                 symbol=str(row.get('code', '')),
                 price=float(row.get('last_price', 0.0)),
                 volume=int(row.get('volume', 0)),
-                timestamp=f"{row.get('data_date', '')} {row.get('data_time', '')}"
+                timestamp=f"{row.get('data_date', '')} {row.get('data_time', '')}",
+                engine="FutuOpenD"
             )
             
             # 2. 封装进标准事件信封
             events.append(TickEvent(
-                event_id="futu_tick_event",
+                event_id=f"futu_tick_{entity.symbol}_{entity.timestamp}",
                 source_plugin="FutuStreamProvider",
                 entity=entity,
             ))

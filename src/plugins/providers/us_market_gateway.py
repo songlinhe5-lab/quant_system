@@ -8,6 +8,7 @@ import yfinance as yf
 from datetime import datetime
 from dotenv import load_dotenv
 
+from core.component import BaseComponent
 from src.core.models import TickEvent, StockEntity
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
@@ -15,25 +16,36 @@ from src.core.context import SystemContext
 load_dotenv()
 logger = logging.getLogger("USMarketGateway")
 
-class USMarketGatewayProvider:
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
-        self.running = False
+class USMarketGatewayProvider(BaseComponent):
+    # def __init__(self, event_bus: EventBus, context: SystemContext):
+    #     self.event_bus = event_bus
+    #     self.context = context
+    #     self.running = False
         
-        # 1. 密钥加载 (从 .env)
+    #     # 1. 密钥加载 (从 .env)
+    #     self.alpaca_key = os.getenv("ALPACA_API_KEY", "")
+    #     self.alpaca_secret = os.getenv("ALPACA_API_SECRET", "")
+    #     self.finnhub_key = os.getenv("FINNHUB_API_KEY", "")
+        
+    #     # 2. 配置加载 (从 config.yaml)
+    #     config = self.context.config.get("plugin_configs", {}).get("USMarketGateway", {})
+    #     self.symbols = self.context.config.get("strategy_params", {}).get("watch_list", ["AAPL"])
+    #     self.poll_interval = config.get("poll_interval", 10) # 默认10秒，防止触发 Finnhub 60/min 限流
+        
+    #     # 3. 状态锁：用于判断 WS 是否存活，决定是否激活轮询兜底
+    #     self.ws_active = False 
+
+    #     logger.info(f"🔑 Keys Loaded | Alpaca: {bool(self.alpaca_key)} | Finnhub: {bool(self.finnhub_key)}")
+
+    def on_init(self):
         self.alpaca_key = os.getenv("ALPACA_API_KEY", "")
         self.alpaca_secret = os.getenv("ALPACA_API_SECRET", "")
         self.finnhub_key = os.getenv("FINNHUB_API_KEY", "")
-        
-        # 2. 配置加载 (从 config.yaml)
-        config = self.context.config.get("plugin_configs", {}).get("USMarketGateway", {})
-        self.symbols = self.context.config.get("strategy_params", {}).get("watch_list", ["AAPL"])
-        self.poll_interval = config.get("poll_interval", 10) # 默认10秒，防止触发 Finnhub 60/min 限流
-        
-        # 3. 状态锁：用于判断 WS 是否存活，决定是否激活轮询兜底
-        self.ws_active = False 
-
+        self.config = self.plugin_config.get("USMarketGateway", {})
+        self.symbols = self.config .get("strategy_params", {}).get("watch_list", ["AAPL"])
+        self.poll_interval = self.config.get("poll_interval", 10)
+        self.ws_active = False
+        self.running = False
         logger.info(f"🔑 Keys Loaded | Alpaca: {bool(self.alpaca_key)} | Finnhub: {bool(self.finnhub_key)}")
 
     async def startup(self) -> None:
@@ -201,7 +213,8 @@ class USMarketGatewayProvider:
                 symbol=symbol,
                 price=price,
                 volume=volume,
-                timestamp=self.context.clock.now # 使用时钟插件的时间
+                timestamp=self.context.clock.now,
+                engine=f"USMarketGateway_{source}"
             )
         )
         self.event_bus.publish(event)

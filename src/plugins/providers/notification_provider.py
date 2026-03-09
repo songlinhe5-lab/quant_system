@@ -4,21 +4,25 @@ import logging
 import asyncio
 import aiohttp
 
-from src.core.event_bus import EventBus
+from src.core.component import BaseComponent
 from src.core.models import FillEvent, NotificationEvent, ActionType
 
 logger = logging.getLogger("notification_gateway")
 
-class NotificationProvider:
+class NotificationProvider(BaseComponent):
     """移动端战略指挥室：异步 Webhook 推送网关 (飞书专属版)"""
-    def __init__(self, event_bus: EventBus, context):
-        self.event_bus = event_bus
-        self.config = context.config.get("plugin_configs", {}).get("NotificationProvider", {})
+    # def __init__(self, event_bus: EventBus, context):
+    #     self.event_bus = event_bus
+    #     self.config = context.config.get("plugin_configs", {}).get("NotificationProvider", {})
         
-        # ⚠️ 这里读取配置文件中的 Webhook
+    #     # ⚠️ 这里读取配置文件中的 Webhook
+    #     self.webhook_url = self.config.get("webhook_url", "https://open.feishu.cn/open-apis/bot/v2/hook/b22b3283-8b6f-4070-a42b-033b9dd3a784")
+        
+    #     # 异步 HTTP 会话池
+    #     self.session = None
+    def on_init(self):
+        self.config = self.plugin_config.get("NotificationProvider", {})
         self.webhook_url = self.config.get("webhook_url", "https://open.feishu.cn/open-apis/bot/v2/hook/b22b3283-8b6f-4070-a42b-033b9dd3a784")
-        
-        # 异步 HTTP 会话池
         self.session = None
 
     async def startup(self):

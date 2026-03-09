@@ -2,19 +2,18 @@ import logging
 import asyncio
 import yfinance as yf
 from datetime import datetime
-from typing import List
+from typing import Any, Dict, List
 
+from core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.models import TickEvent, StockEntity
-from src.core.ports import IProvider
 
 logger = logging.getLogger("yfinance_provider")
 
-class YFinanceProvider(IProvider):
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
+class YFinanceProvider(BaseComponent):
+    def on_init(self):
+        pass
 
     async def startup(self) -> None:
         logger.info("🌐 YFinance (雅虎财经) 数据源已就绪。")
@@ -58,7 +57,8 @@ class YFinanceProvider(IProvider):
                     symbol=symbol,
                     price=price,
                     volume=volume,
-                    timestamp=self.context.clock.now
+                    timestamp=self.context.clock.now,
+                    engine="YFinanceProvider"
                 )
                 
                 # 打包成 TickEvent 抛入微内核总线
@@ -72,3 +72,6 @@ class YFinanceProvider(IProvider):
                 
             except Exception as e:
                 logger.error(f"❌ [YFinance] 获取 {symbol} 行情失败: {e}")
+                
+    def fetch_fundamentals(self, symbol: str) -> Dict[str, Any]:
+        return {}  # 基础版先不实现基本面数据了

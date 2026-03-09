@@ -2,6 +2,20 @@
 
 所有关于本项目的重要变更将记录在此文件中。
 
+## [0.3.0] - 2026-03-10 "Genesis"
+
+### Added
+
+AI 决策闭环：正式激活 on_tick 逻辑，对接 DeepSeek/Claude API 实现推理引擎。
+
+特征工程库：内置常用量化指标（MACD, RSI, Bollinger Bands）的流式计算。
+
+向量检索记忆：利用 sqlite-vec 开启 AI 盘后复盘与经验检索功能。
+
+### Changed
+
+### Fixed
+
 ## [0.2.0] - 2026-03-09 "Genesis"
 
 ### Added

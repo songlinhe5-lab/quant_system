@@ -9,6 +9,7 @@ import akshare as ak
 # 导入富途行情相关库
 from futu import OpenQuoteContext, SubType, StockQuoteHandlerBase, RET_OK
 
+from core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.models import TickEvent, StockEntity
 
@@ -51,20 +52,17 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
 # ==========================================
 # 🌊 港股多级降维网关核心
 # ==========================================
-class HKMarketGatewayProvider:
-    def __init__(self, event_bus: EventBus, context):
-        self.event_bus = event_bus
-        self.config = context.config.get("plugin_configs", {}).get("HKMarketGateway", {})
-        
-        self.symbols: List[str] = self.config.get("symbols", ["HK.00700"]) # 默认腾讯
-        self.futu_host = self.config.get("futu_host", "127.0.0.1")
-        self.futu_port = self.config.get("futu_port", 11111)
-        self.poll_interval = self.config.get("poll_interval", 3.0)
+class HKMarketGatewayProvider(BaseComponent):
+    def on_init(self) -> None:
+        self.symbols: List[str] = self.plugin_config.get("symbols", ["HK.00700"]) # 默认腾讯
+        self.futu_host = self.plugin_config.get("futu_host", "127.0.0.1")
+        self.futu_port = self.plugin_config.get("futu_port", 11111)
+        self.poll_interval = self.plugin_config.get("poll_interval", 3.0)
         
         self.running = False
         self.futu_active = False
         self.quote_ctx = None
-
+        
     async def startup(self):
         self.running = True
         # 🌟 捕获并保存主线程的异步事件循环
@@ -196,7 +194,9 @@ class HKMarketGatewayProvider:
             entity=StockEntity(
                 symbol=symbol,
                 price=price,
-                volume=volume
+                volume=volume,
+                timestamp=self.context.clock.now,
+                engine=source
             )
         )
         self.event_bus.publish(event)

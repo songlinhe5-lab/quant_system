@@ -53,20 +53,36 @@ class BaseEvent:
             from dateutil.parser import parse
             return parse(self.timestamp)
 
-@dataclass
+@dataclass(kw_only=True)
 class StockEntity:
-    """标准股票数据实体"""
-    symbol: str
-    price: float
-    volume: Optional[int] = None
-    pe_ratio: Optional[float] = None
-    pb_ratio: Optional[float] = None
-    timestamp: Optional[str] = None
+    """
+    核心领域模型：标的切片实体 (Stock Entity)
+    描述：代表某个交易标的在特定时间点的绝对状态。
+    """
+    symbol: str                  # 标的代码，严格规范如 "HK.00700", "US.AAPL"
+    price: float                 # 当前最新价 (Last Price)
+    volume: int                  # 累计成交量或瞬时成交量
+    timestamp: str               # 标准时间戳字符串，如 "2026-03-09 09:30:00"
+    
+    # 💡 解决你日志中 "Unknown" 引擎显示问题的关键字段
+    engine: str = "QuantEngine"  # 数据驱动源标识 (如 "FutuOpenD", "AKShare")
+    
+    # 扩展行情切片 (针对更丰富的数据源，设为 Optional 兼容不同接口)
+    open_price: Optional[float] = None
+    high_price: Optional[float] = None
+    low_price: Optional[float] = None
+    prev_close: Optional[float] = None  # 昨收价，常用于计算日内涨跌幅
+    turnover: Optional[float] = None    # 累计成交额
 
 @dataclass(kw_only=True)
 class TickEvent(BaseEvent):
-    """行情更新事件"""
-    entity: StockEntity
+    """
+    事件信封：Tick 行情事件
+    描述：将 StockEntity 封装进事件总线进行广播。
+    """
+    event_id: str = field(default_factory=lambda: f"TICK_{int(time.time()*1000)}")   
+    source_plugin: str = "unknown"  # 发出该事件的插件名称
+    entity: StockEntity             # 🌟 核心实体载荷
 
 @dataclass(kw_only=True)
 class SignalEvent(BaseEvent):

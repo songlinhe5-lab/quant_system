@@ -47,6 +47,39 @@ logging.basicConfig(
 logger = logging.getLogger("Main")
 
 logger.info(f"⚙️ 系统日志级别已设置为: {args.log_level}")
+
+def setup_quant_logger(log_level_str="INFO"):
+    """动态日志装配工厂"""
+    # 1. 将传入的字符串 ("DEBUG", "INFO") 转换为 logging 的底层整数常量
+    numeric_level = getattr(logging, log_level_str.upper(), logging.INFO)
+    
+    # 1. 根日志器设为最低级别，让所有消息都能进来
+    logger = logging.getLogger()
+    logger.setLevel(numeric_level)
+    
+    # 清理可能重复的 handler
+    if logger.hasHandlers():
+        logger.handlers.clear()
+
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
+    # 🌟 轨道 A：实盘纯净战报 (写盘，只要 INFO 及以上，记录真正的下单和报错)
+    info_file_handler = logging.FileHandler('logs/quant_empire_live.log')
+    info_file_handler.setLevel(logging.INFO)
+    info_file_handler.setFormatter(formatter)
+    logger.addHandler(info_file_handler)
+
+    # 🌟 轨道 B：极客调试流水 (写盘，保存全量 DEBUG，排查未知 Bug)
+    debug_file_handler = logging.FileHandler('logs/quant_empire_debug.log')
+    debug_file_handler.setLevel(logging.DEBUG)
+    debug_file_handler.setFormatter(formatter)
+    logger.addHandler(debug_file_handler)
+
+    # 🌟 轨道 C：指挥官的控制台 (只看 INFO，保持屏幕清爽)
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(numeric_level) # 屏幕不看 DEBUG 了
+    console_handler.setFormatter(formatter)
+    logger.addHandler(console_handler)
 async def main():
     # 🚨 1. 优先读取配置文件 (必须最先执行！)
     try:
@@ -69,9 +102,7 @@ async def main():
     # 3. 注册控制台监听器
     async def on_tick(event: TickEvent):
         e = event.entity
-        # 加个特殊标识，让你一眼看出是哪个底层数据源推送的
-        source = event.source_plugin.split('_')[-1] if '_' in event.source_plugin else 'Unknown'
-        logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {source:10} | 时间: {e.timestamp}")
+        logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {e.engine:10} | 时间: {e.timestamp}")
 
     bus.subscribe(TickEvent, on_tick)
 
@@ -161,6 +192,10 @@ async def main():
         logger.info("👋 所有层级已安全脱钩。Quant System Out.")
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--log-level", default="INFO")
+    args = parser.parse_args()
+    setup_quant_logger(args.log_level)
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
