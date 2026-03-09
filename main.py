@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+from logging.handlers import TimedRotatingFileHandler
 import signal
 import yaml
 import logging
@@ -50,38 +51,50 @@ logger = logging.getLogger("Main")
 
 logger.info(f"⚙️ 系统日志级别已设置为: {args.log_level}")
 
-def setup_quant_logger(log_level_str="INFO"):
-    """动态日志装配工厂"""
-    # 1. 将传入的字符串 ("DEBUG", "INFO") 转换为 logging 的底层整数常量
-    numeric_level = getattr(logging, log_level_str.upper(), logging.INFO)
+def setup_global_logger(log_level_str: str = "INFO"):
+    """
+    初始化全局日志系统：支持终端彩色输出与按日滚动的磁盘存储
+    """
+    log_level = getattr(logging, log_level_str.upper(), logging.INFO)
     
-    # 1. 根日志器设为最低级别，让所有消息都能进来
-    logger = logging.getLogger()
-    logger.setLevel(numeric_level)
+    # 1. 确保日志收容目录存在
+    log_dir = "logs"
+    os.makedirs(log_dir, exist_ok=True)
     
-    # 清理可能重复的 handler
-    if logger.hasHandlers():
-        logger.handlers.clear()
-
-    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-
-    # 🌟 轨道 A：实盘纯净战报 (写盘，只要 INFO 及以上，记录真正的下单和报错)
-    info_file_handler = logging.FileHandler('logs/quant_empire_live.log')
-    info_file_handler.setLevel(logging.INFO)
-    info_file_handler.setFormatter(formatter)
-    logger.addHandler(info_file_handler)
-
-    # 🌟 轨道 B：极客调试流水 (写盘，保存全量 DEBUG，排查未知 Bug)
-    debug_file_handler = logging.FileHandler('logs/quant_empire_debug.log')
-    debug_file_handler.setLevel(logging.DEBUG)
-    debug_file_handler.setFormatter(formatter)
-    logger.addHandler(debug_file_handler)
-
-    # 🌟 轨道 C：指挥官的控制台 (只看 INFO，保持屏幕清爽)
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(numeric_level) # 屏幕不看 DEBUG 了
+    # 2. 创建按天滚动的 FileHandler
+    log_file = os.path.join(log_dir, "quant_empire.log")
+    file_handler = TimedRotatingFileHandler(
+        filename=log_file,
+        when="midnight",      # 每天午夜 00:00 进行切割
+        interval=1,           # 每 1 天切割一次
+        backupCount=30,       # 极客机制：只保留最近 30 天的日志，自动删除更早的，防止硬盘撑爆
+        encoding="utf-8"
+    )
+    
+    # 指定切割后的文件后缀格式，例如：quant_empire.log.2026-03-09
+    file_handler.suffix = "%Y-%m-%d"
+    
+    # 3. 创建标准输出 ConsoleHandler (打在屏幕上)
+    console_handler = logging.StreamHandler()
+    
+    # 4. 统一规范日志格式
+    log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    formatter = logging.Formatter(log_format)
+    file_handler.setFormatter(formatter)
     console_handler.setFormatter(formatter)
-    logger.addHandler(console_handler)
+    
+    # 5. 接管系统的根 Logger (Root Logger)
+    root_logger = logging.getLogger()
+    root_logger.setLevel(log_level)
+    
+    # 清空可能存在的旧 Handlers，防止日志重复打印
+    root_logger.handlers.clear()
+    
+    # 挂载双路输出
+    root_logger.addHandler(file_handler)
+    root_logger.addHandler(console_handler)
+    
+    logging.info(f"⚙️ 系统日志级别已设置为: {log_level_str} | 已开启按日滚动存储 (保留 30 天)")
 async def main():
     # 🚨 1. 优先读取配置文件 (必须最先执行！)
     try:
@@ -110,7 +123,7 @@ async def main():
 
     # 4. 装配并启动
     reg.load_from_config(config)
-    logger.info("🚀 正在点火实盘执行引擎... [当前版本: {VERSION}]")
+    logger.info(f"🚀 正在点火实盘执行引擎... [当前版本: {VERSION}]")
     await reg.start_all()
     
     logger.info("🟢 实盘交易总线已完全激活，系统进入无限监听状态 (按 Ctrl+C 退出)")
@@ -226,13 +239,13 @@ async def graceful_shutdown(active_plugins, context, event_bus):
         await context.db.close()
     await event_bus.stop()
 
-    logger.info("👋 所有层级已安全脱钩。Quant System Out. [当前版本: {VERSION}]")
+    logger.info(f"👋 所有层级已安全脱钩。Quant System Out. [当前版本: {VERSION}]")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args()
-    setup_quant_logger(args.log_level)
+    setup_global_logger(args.log_level)
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
