@@ -27,6 +27,22 @@ from src.core.context import SystemContext
 load_dotenv()
 logger = logging.getLogger("FutuBroker")
 
+def align_hk_tick_size(price: float) -> float:
+    """
+    简易版港股价位规整逻辑（示例）
+    """
+    if price > 500:
+        step = 0.50
+    elif price > 100:
+        step = 0.10
+    elif price > 20:
+        step = 0.05
+    else:
+        step = 0.01
+    
+    # 向下或四舍五入对齐到合法的 step 边界
+    return round(round(price / step) * step, 3)
+
 # ==========================================
 # 🔌 富途底层成交回报拦截器 (运行在独立 C++ 线程)
 # ==========================================
@@ -208,8 +224,10 @@ class FutuBroker:
             logger.error("❌ 发单失败: 富途交易上下文未初始化")
             return
         
+        aligned_price = round(float(price), 2)
+        
         ret, data = self.trd_ctx.place_order(
-            price=price,
+            price=aligned_price,
             qty=qty,
             code=futu_symbol,
             trd_side=side,
@@ -400,3 +418,4 @@ class FutuBroker:
             active_orders=active_orders
         )
         self.event_bus.publish(sync_event)
+        

@@ -190,6 +190,41 @@ async def main():
             await db_manager.shutdown()
             
         logger.info("👋 所有层级已安全脱钩。Quant System Out.")
+        
+async def graceful_shutdown(active_plugins, context, event_bus):
+    """
+    统一平滑关机序列：确保史官最后下岗，数据不丢失
+    """
+    logger.info("🔻 启动分层平滑关机序列...")
+
+    # 1. 第一阶段：停止“大脑”和“水源”（策略与行情）
+    # 目的：停止产生新的交易信号和行情输入
+    logger.info("⏳ 正在停止策略与行情引擎...")
+    for plugin in active_plugins:
+        if "strategies" in str(type(plugin)) or "providers" in str(type(plugin)):
+            await plugin.shutdown()
+
+    # 2. 第二阶段：停止“账本”和“风控”（交易执行层）
+    # 目的：确保飞行中的订单处理完毕，并计算最后一份账单
+    logger.info("⏳ 正在结算账本与风控状态...")
+    for plugin in active_plugins:
+        if "portfolio" in str(type(plugin)) or "risk" in str(type(plugin)):
+            await plugin.shutdown()
+
+    # 3. 第三阶段：停止“史官”和“分析师”（数据持久化层）
+    # 💡 极其重要：DataRecorder 必须在 Portfolio 之后关闭，才能存下最后一次快照
+    logger.info("⏳ 正在保存历史记忆与生成战报...")
+    for plugin in active_plugins:
+        if "analytics" in str(type(plugin)):
+            await plugin.shutdown()
+
+    # 4. 第四阶段：摧毁基础设施
+    logger.info("⏳ 正在断开数据库与总线连接...")
+    if context.db:
+        await context.db.close()
+    await event_bus.stop()
+
+    logger.info("👋 所有层级已安全脱钩。Quant System Out.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

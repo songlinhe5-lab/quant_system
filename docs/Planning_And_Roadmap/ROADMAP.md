@@ -9,7 +9,7 @@
 [x] 1.2 微内核与动态装载 (Registry)：支持基于 config.yaml 的插件动态实例化与上下文注入。
 [x] 1.3 核心契约机制 (Ports)：定义 IProvider, IRisk, IBroker 等 Protocol 接口，实现依赖倒置。
 [x] 1.4 全局时钟体系 (Time Clocks)：彻底解决“时空错配”，支持回测快进与物理世界实盘双模式。
-[x] 1.5 时空记忆数据库 (Memory SQLite)：开启 WAL 模式，将 AI 决策逻辑链、订单流与资产流水结构化落盘。
+[x] 1.5 时空记忆数据库 (Memory SQLite)：开启 WAL 模式，将 AI 决策逻辑链、订单流与资产流水结构化落盘。全面确立 Unix Float 时间戳为底层唯一标准，消灭跨时区与 Pandas 字符串解析引发的“时空错乱”。
 [x] 1.6 移动端战略指挥室 (Notification Gateway)：全异步 Webhook 引擎，突破国内安全关键词拦截，实现飞书/钉钉实盘战报推送。
 [x] 1.7 云端不死守护进程 (Systemd Daemon)：在 Linux VPS 构建原生守护进程，实现开机自启、崩溃秒级拉起、后台静默运行。
 [x] 1.8 极速增量发布流 (Rsync Deploy)：编写 deploy.sh，实现本地到云端的单键秒级热更新，物理隔离并保护云端实盘数据。
@@ -49,17 +49,26 @@
 [ ] 3.8 盘末绝对对账与审计守护 (EOD Reconciliation & Settlement)
 痛点：长期运行导致的微小滑点和网络舍入误差会引发“账本漂移”。
 演进：每日凌晨自动下载券商官方日结单，与本地 SQLite 逐笔哈希比对。自动生成平账补丁 (Adjustment Entry)，确保次日开盘前账本 100% 绝对纯净。
+  [ ] 定义 `AccountSyncEvent` 数据模型。
+  [ ] 在 `FutuBroker` 中实现定时/触发式账户查询机制，并发布同步事件。
+  [ ] 改造 `MemoryPortfolio`，实现 `on_account_sync` 监听器，执行账本强覆盖与误差 (Drift) 计算。
+  [ ] 将 `MemoryPortfolio` 的实例引用安全地挂载到 `SystemContext` 中，使得 `RiskManager` 可以快速、无延迟地读取当前持仓快照，以配合规则验证。
 
 🛡️ 第四阶段：极客级风控与可视化 (Risk Defense & Analytics)
 目标：建立多重装甲门防御极端行情，并提供科幻级的实盘遥测反馈。
 
 [x] 4.1 漏斗式防弹风控 (Simple Risk)：实现“高频发单冷却锁”、“禁止裸卖空法则”，强制阻断 AI 幻觉下单。
 [ ] 4.2 高阶资金防护锁 (Advanced Risk)：单日最大回撤拔网线机制、单一标的极值仓位锁 (Position Sizing)。
-[x] 4.3 盘后资产可视化 (Performance Tracker)：基于总线采集净值快照，盘后异步生成赛博朋克风资产曲线。
+[x] 4.3 盘后资产可视化 (Performance Tracker)：彻底摒弃内存列表缓顾，改为关机时直连 DB 提取全量时序数据。异步挂载 YFinance 拉取基准指数 (如 ^HSI)，实现异构时间轴智能对齐与时区剥离。实时计算 Alpha 超额收益与最大回撤 (MDD)，输出机构级暗黑风双曲线战报。
 [x] 4.4 防吸费智能生物钟 (Smart Scheduler)：向系统注入全球交易所作息表，休市期物理切断 AI 唤醒脉冲，保护大模型 Token 余额。
 [ ] 4.5 全息实盘监控大屏 (Live Telemetry Dashboard)
 痛点：终端日志枯燥，盘中缺乏对健康度与资金流的全局直观感知。
 演进：开发基于 Streamlit/Grafana 的 Web 监控组件。实时读取本地 DB，渲染暗黑风大屏：动态净值跳动、多空比例轮盘、以及 AI 实时决策思维链滚动台。
+[ ] 4.6 Task 1: 风控管线重构 (Risk Pipeline)
+  [ ] 废弃单体 `SimpleRisk`，建立 `RiskManager` 管线引擎。
+  [ ] 实现 `BaseRiskRule` 抽象类。
+  [ ] 开发 `NakedShortRule` (防裸空模块)，需要注入或共享 Portfolio 状态查询能力。
+  [ ] 开发 `FrequencyLimitRule` (防高频抽风模块)，利用内存 LRU Cache 记录下单频率。
 
 🧠 第五阶段：AI 大脑与投研决策 (AI Agent & Strategy)
 目标：构建具备独立思考、自省能力、以及宏观视野的高维度智能体矩阵。
@@ -119,11 +128,11 @@
 ------------
 
 🗺️ 量化系统宏观 ROADMAP (更新版)
-📌 v0.1 - Chaos (混沌)：走通单线程基础链路。（已完成）
-📌 v0.2 - Matrix (母体)：事件驱动架构与多数据源异步网关。（已完成）
-📌 v0.3 - Awakening (觉醒)：Futu v10 引擎升级 + AI 决策与交易执行全闭环。（📍 本周目标）
-📌 v0.4 - Evolution (进化)：引入 SQLite-Vec 向量检索，实现 AI 盘后反思与 RAG 经验记忆。
-📌 v0.5 - Skynet (天网)：多智能体（宏观/微观/风控专家）协同博弈与实盘资金接入。
+📌 v0.1 - Chaos (混沌)：走通单线程基础链路。（✅ 已完成）
+📌 v0.2 - Matrix (母体)：事件驱动架构与多数据源异步网关。（✅ 已完成）
+📌 v0.3 - Awakening (觉醒)：Futu v10 引擎升级 + AI 决策、交易执行与盘后 Alpha 结算全闭环。（✅ 已完成）
+📌 v0.4 - Evolution (进化)：引入 SQLite-Vec 向量检索，实现 AI 盘后反思与 RAG 经验记忆。（📍 本周目标）
+📌 v0.5 - Skynet (天网)：多智能体（宏观/微观/风控专家）协同博弈与大资金高阶风控。
 
 ------------
 

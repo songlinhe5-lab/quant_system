@@ -5,7 +5,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
-from time import time
+import time
 from typing import List, Optional, Dict, Any
 from functools import cached_property
 import pandas as pd
@@ -36,22 +36,16 @@ class OrderState(Enum):
 class BaseEvent:
     """所有事件的基类，强制血缘追踪"""
     event_id: str 
-    timestamp: str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp: float = field(default_factory=time.time)
     source_plugin: str = "unknown"
     
     @property
-    def dt(self) -> datetime:
+    def datetime_str(self) -> str:
         """
-        🌟 架构师魔法：业务计算层视图。
-        当策略需要算时间差 (如: news.dt - current_time > timedelta(hours=1)) 时调用。
+        🚀 仅供人类阅读、打印日志或前端展示使用的只读属性 (动态计算)
+        这样既保证了底层的极速，又满足了你 Debug 时的肉眼需求。
         """
-        try:
-            # 假设 AKShare 返回的时间字符串比较规整
-            return datetime.strptime(self.timestamp, "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            # 兼容其他可能的日期格式或退化处理
-            from dateutil.parser import parse
-            return parse(self.timestamp)
+        return datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 @dataclass(kw_only=True)
 class StockEntity:

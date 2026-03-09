@@ -1,16 +1,14 @@
 import json
-import time
 import logging
-from src.core.event_bus import EventBus
+from src.core.component import BaseComponent
 from src.core.models import SignalEvent, FillEvent, PortfolioSnapshotEvent
 
 logger = logging.getLogger("data_recorder")
 
-class DataRecorder:
+class DataRecorder(BaseComponent):
     """全自动数据刻录机：监听总线事件，异步持久化落盘"""
-    def __init__(self, event_bus: EventBus, context):
-        self.event_bus = event_bus
-        self.context = context
+    def on_init(self) -> None:
+        pass
 
     async def startup(self):
         # 像一个史官一样，默默订阅所有需要被记录的事件

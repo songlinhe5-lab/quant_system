@@ -1,9 +1,10 @@
 # src/plugins/portfolio/mem_portfolio.py
 import asyncio
+from datetime import datetime
 import logging
 import time
+from typing import Dict
 from src.plugins.portfolio.fee_models import FeeEngine
-
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.models import FillEvent, PortfolioSnapshotEvent, TickEvent, ActionType
@@ -14,109 +15,97 @@ class MemoryPortfolio:
     def __init__(self, event_bus: EventBus, context: SystemContext):
         self.event_bus = event_bus
         self.context = context
-        self.initial_cash = 1_000_000.0
+        
+        # 从配置读取，默认 100万 初始资金
+        config = self.context.config.get("plugin_configs", {}).get("MemoryPortfolio", {})
+        self.initial_cash = config.get("initial_cash", 1_000_000.0)
+        self.snapshot_interval = config.get("snapshot_interval", 60.0)
+        
         self.cash = self.initial_cash
-        self.positions = {}      # 👈 持仓字典: {'AAPL': 100}
-        self.current_prices = {} # 👈 最新价，用于计算市值
-        # 🌟 挂载计费引擎
+        self.positions: Dict[str, int] = {}      # 股票持仓
+        self.current_prices: Dict[str, float] = {} # 最新行情缓存
         self.fee_engine = FeeEngine()
+        self._snapshot_task = None
 
     async def startup(self) -> None:
         self.event_bus.subscribe(FillEvent, self.on_fill)
         self.event_bus.subscribe(TickEvent, self.on_tick)
-        # logger.info(f"💼 内存账本已启动，初始资金: ${self.initial_cash:,.2f}")
         self._snapshot_task = asyncio.create_task(self._snapshot_loop())
-        logger.info("💼 内存账本已启动，心跳快照引擎运行中 (60s/次)")
+        logger.info(f"💼 内存账本已启动 | 初始资金: ${self.initial_cash:,.2f} | 快照频率: {self.snapshot_interval}s")
 
     async def shutdown(self) -> None:
         if self._snapshot_task:
             self._snapshot_task.cancel()
+        self._print_status() # 退出前打印最后状态
         logger.info("💼 内存账本已保存并关闭。")
+
+    def get_positions_value(self) -> float:
+        """【核心】实时计算当前总持仓市值"""
+        return sum(qty * self.current_prices.get(sym, 0.0) for sym, qty in self.positions.items())
+
+    def get_total_assets(self) -> float:
+        """【核心】实时计算当前账户总权益"""
+        return self.cash + self.get_positions_value()
 
     async def on_tick(self, event: TickEvent) -> None:
         self.current_prices[event.entity.symbol] = event.entity.price
 
     async def on_fill(self, event: FillEvent) -> None:
-        # trade_value = event.filled_price * event.filled_quantity
-        symbol = event.symbol
-        qty = event.filled_quantity
-        price = event.filled_price
-        action = event.action
+        symbol, qty, price, action = event.symbol, event.filled_quantity, event.filled_price, event.action
         
-        # 1. 启动计费引擎，获取精确损耗
+        # 1. 计费
         gross_value = price * qty
         fee_result = self.fee_engine.compute(symbol, price, qty, action.name)
+        event.commission = fee_result.total_fee # 注入 commission 供 DataRecorder 使用
         
-        # 🌟 [极其优雅的解耦]：将会计精算出的手续费，悄悄挂载到事件对象上
-        # 这样在总线另一端监听的 DataRecorder 就能直接拿到 commission 存入数据库
-        event.commission = fee_result.total_fee
-        
-        # 2. 执行物理账本加减法
+        # 2. 物理结算
         old_cash = self.cash
-        net_cash_flow = 0.0
-        
-        # 初始化该股票持仓
-        if event.symbol not in self.positions:
-            self.positions[event.symbol] = 0
-
-        # 处理买卖资金和持仓扣减
-        if event.action == ActionType.BUY:
-            # 买入：钱变少，股票变多。需要支付总额 + 手续费
-            net_cash_flow = -(gross_value + fee_result.total_fee)
-            self.cash += net_cash_flow
+        if action == ActionType.BUY:
+            net_flow = -(gross_value + fee_result.total_fee)
             self.positions[symbol] = self.positions.get(symbol, 0) + qty
-            action_color = "🟢 BUY "
         else: # SELL
-            # 卖出：钱变多，股票变少。拿到手的钱是总额 - 手续费
-            net_cash_flow = gross_value - fee_result.total_fee
-            self.cash += net_cash_flow
+            net_flow = gross_value - fee_result.total_fee
             self.positions[symbol] = self.positions.get(symbol, 0) - qty
-            if self.positions[symbol] <= 0:
-                del self.positions[symbol] # 清理空仓
-            action_color = "🔴 SELL"
-            
-        # 3. 打印极客风【单笔交易结算单】
-        breakdown_str = " | ".join([f"{k} ${v:.2f}" for k, v in fee_result.breakdown.items()])
-        fee_rate = (fee_result.total_fee / gross_value) * 100 if gross_value > 0 else 0
+            if self.positions[symbol] <= 0: del self.positions[symbol]
+
+        self.cash += net_flow
         
+        # 3. 日志输出
         logger.info(
-            f"🧾 [ 结算核心 ] 交易凭证解析完成 ──▶ 标的: {symbol} | 动作: {action_color}\n"
-            f"   ├─ 成交摘要: {qty} 股 @ {price:.3f} (总额: ${gross_value:,.2f})\n"
-            f"   ├─ 摩擦成本: {breakdown_str}\n"
-            f"   ├─ 综合损耗: ${fee_result.total_fee:.2f} (实际费率: {fee_rate:.3f}%)\n"
-            f"   └─ 资金池位: ${old_cash:,.2f} ──▶ ${self.cash:,.2f} (净流动: ${net_cash_flow:+,.2f})"
+            f"🧾 [ 结算核心 ] 交易成功 ──▶ {symbol} | {action.name}\n"
+            f"   ├─ 资金变动: ${old_cash:,.2f} ──▶ ${self.cash:,.2f}\n"
+            f"   └─ 摩擦损耗: ${fee_result.total_fee:.2f} (实际费率: {(fee_result.total_fee/gross_value)*100:.3f}%)"
         )
         
-        # logger.info(f"💰 [账本更新] {action_str} {event.filled_quantity}股 {event.symbol} | 现金变动: ${self.cash:,.2f} | 当前持仓: {self.positions[event.symbol]}")
-        # self._print_status()
+        # 💡 4. 成交后立刻强制广播一次快照，确保数据录入数据库
+        await self._broadcast_snapshot(is_immediate=True)
 
-    # 新增心跳引擎方法：
     async def _snapshot_loop(self):
-        """每隔 60 秒计算一次总资产，并发布快照事件"""
+        """周期性心跳快照"""
         while True:
-            await asyncio.sleep(60.0)
-            
-            # 计算当前持仓总市值
-            positions_value = 0.0
-            for symbol, qty in self.positions.items():
-                # 取最新价，如果没有则默认 0
-                current_price = self.current_prices.get(symbol, 0.0)
-                positions_value += current_price * qty
-                
-            total_assets = self.cash + positions_value
-            
-            snapshot = PortfolioSnapshotEvent(
-                event_id=f"SNAP_{int(time.time()*1000)}",
-                source_plugin="MemoryPortfolio",
-                timestamp=self.context.clock.now,
-                total_assets=total_assets,
-                cash=self.cash,
-                positions_value=positions_value
-            )
-            self.event_bus.publish(snapshot)
-            
+            await asyncio.sleep(self.snapshot_interval)
+            await self._broadcast_snapshot()
+
+    async def _broadcast_snapshot(self, is_immediate=False):
+        p_val = self.get_positions_value()
+        t_assets = self.cash + p_val
+        # 🌟 修复点：严格的时间转换层
+        raw_time = self.context.now
+        if isinstance(raw_time, (float, int)):
+            formatted_time = datetime.fromtimestamp(raw_time).strftime('%Y-%m-%d %H:%M:%S')
+        else:
+            formatted_time = raw_time.strftime('%Y-%m-%d %H:%M:%S')
+        snapshot = PortfolioSnapshotEvent(
+            event_id=f"SNAP_{int(time.time()*1000)}",
+            source_plugin="MemoryPortfolio",
+            timestamp=formatted_time,
+            total_assets=t_assets,
+            cash=self.cash,
+            positions_value=p_val
+        )
+        self.event_bus.publish(snapshot)
+        if is_immediate:
+            logger.debug(f"📸 [ 实时快照 ] 交易触发净值存盘: ${t_assets:,.2f}")
+
     def _print_status(self):
-        # 👈 实时计算真实总资产！
-        market_value = sum(qty * self.current_prices.get(sym, 0) for sym, qty in self.positions.items())
-        total_equity = self.cash + market_value
-        logger.info(f"📊 [账户透视] 总净值: ${total_equity:,.2f} | 现金: ${self.cash:,.2f} | 持仓市值: ${market_value:,.2f}")
+        logger.info(f"📊 [账户透视] 总净值: ${self.get_total_assets():,.2f} | 现金: ${self.cash:,.2f}")
