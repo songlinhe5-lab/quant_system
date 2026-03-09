@@ -79,7 +79,7 @@ class CSVProvider(BaseComponent):
                         symbol=self.symbol,
                         price=price,
                         volume=volume,
-                        timestamp=formatted_time, 
+                        timestamp=current_dt.timestamp(), 
                         engine="CSVProvider"
                     )
                     

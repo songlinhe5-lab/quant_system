@@ -89,16 +89,10 @@ class MemoryPortfolio:
     async def _broadcast_snapshot(self, is_immediate=False):
         p_val = self.get_positions_value()
         t_assets = self.cash + p_val
-        # 🌟 修复点：严格的时间转换层
-        raw_time = self.context.now
-        if isinstance(raw_time, (float, int)):
-            formatted_time = datetime.fromtimestamp(raw_time).strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            formatted_time = raw_time.strftime('%Y-%m-%d %H:%M:%S')
         snapshot = PortfolioSnapshotEvent(
             event_id=f"SNAP_{int(time.time()*1000)}",
             source_plugin="MemoryPortfolio",
-            timestamp=formatted_time,
+            timestamp=self.context.now,
             total_assets=t_assets,
             cash=self.cash,
             positions_value=p_val

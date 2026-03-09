@@ -77,7 +77,23 @@ class PerformanceTracker(BaseComponent):
             df_benchmark = await asyncio.to_thread(self._fetch_benchmark, start_date, end_date)
 
             # 3. 异步转同步线程池执行画图，防止阻塞关闭序列
-            await asyncio.to_thread(self._do_dual_plot, df, df_benchmark)
+            report_data = await asyncio.to_thread(self._do_dual_plot, df, df_benchmark)
+            
+            # 🌟 回到主协程的安全环境，向总线开火！
+            if report_data:
+                report_msg = NotificationEvent(
+                    event_id=f"REPORT_{int(time.time())}",
+                    source_plugin="PerformanceTracker",
+                    msg_type="IMAGE",
+                    title="📈 盘后 Alpha 结算战报",
+                    content=f"今日实盘引擎运行完毕！\n相对收益: {report_data['return']:.2f}%\n超额 Alpha: {report_data['alpha']:+.2f}%",
+                    image_path=report_data['path']
+                )
+                self.event_bus.publish(report_msg)
+                
+                # 🛡️ 终极续命术：强制休眠 3 秒！
+                # 留出足够的时间让 NotificationProvider 完成“图片上传 -> 拿回Key -> 推送Webhook”的全套网络 IO
+                await asyncio.sleep(3)
             
         except Exception as e:
             logger.error(f"❌ 提取历史数据失败: {e}", exc_info=True)
@@ -231,7 +247,27 @@ class PerformanceTracker(BaseComponent):
             plt.savefig(file_path, facecolor='#111111')
             plt.close()
             
-            logger.info(f"🏆 战报已生成: {file_path}")
+            logger.info(f"🏆 战报已生成: {file_path} | Alpha: {alpha:+.2f}%")
+            
+            return {
+                "path": file_path,
+                "return": final_pnl,
+                "alpha": alpha
+            }
+            
+            # # 🌟 新增：挂载图片路径，通过总线呼叫通信兵
+            # report_msg = NotificationEvent(
+            #     event_id=f"REPORT_{int(time.time())}",
+            #     source_plugin="PerformanceTracker",
+            #     msg_type="IMAGE",
+            #     title="📈 盘后战报 (Alpha 结算)",
+            #     content=f"今日资产运行完毕！\n相对收益: {final_pnl:.2f}%\n超额 Alpha: {alpha:+.2f}%",
+            #     image_path=file_path
+            # )
+            # # 因为这里在独立线程运行，需确保投递回主线程的事件循环
+            # loop = asyncio.get_running_loop()
+            # loop.call_soon_threadsafe(self.event_bus.publish, report_msg)
 
         except Exception as e:
             logger.error(f"❌ 绘图引擎发生致命异常: {e}", exc_info=True)
+            return None

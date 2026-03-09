@@ -56,7 +56,7 @@ class StockEntity:
     symbol: str                  # 标的代码，严格规范如 "HK.00700", "US.AAPL"
     price: float                 # 当前最新价 (Last Price)
     volume: int                  # 累计成交量或瞬时成交量
-    timestamp: str               # 标准时间戳字符串，如 "2026-03-09 09:30:00"
+    timestamp: float
     
     # 💡 解决你日志中 "Unknown" 引擎显示问题的关键字段
     engine: str = "QuantEngine"  # 数据驱动源标识 (如 "FutuOpenD", "AKShare")
@@ -67,6 +67,11 @@ class StockEntity:
     low_price: Optional[float] = None
     prev_close: Optional[float] = None  # 昨收价，常用于计算日内涨跌幅
     turnover: Optional[float] = None    # 累计成交额
+    
+    @property
+    def datetime_str(self) -> str:
+        """🚀 仅供人类阅读和日志打印使用的格式化时间"""
+        return datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %H:%M:%S")
 
 @dataclass(kw_only=True)
 class TickEvent(BaseEvent):

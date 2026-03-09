@@ -53,13 +53,9 @@ class AKShareNewsProvider(BaseComponent):
                     current_sys_time = str(self.context.clock.now)
                     events = self.parser.parse_em_stock_news(symbol, raw_df, current_sys_time)
                     
-                    # 3. 去重机制：只推送最新的新闻
-                    last_ts = self._last_news_timestamps[symbol]
-                    new_events = []
-                    for ev in events:
-                        # 简单的时序去重（假设 API 返回是按时间倒序的）
-                        if ev.timestamp > last_ts:
-                            new_events.append(ev)
+                    # 3. 去重与推送
+                    last_ts = self._last_news_timestamps.get(symbol, 0.0)
+                    new_events = [ev for ev in events if ev.timestamp > last_ts]
                     
                     if new_events:
                         # 更新时间戳锚点 (取这批最新新闻的时间)
@@ -71,16 +67,21 @@ class AKShareNewsProvider(BaseComponent):
                             self.event_bus.publish(ev)  
                             
                 self.error_count = 0 # 成功则重置错误计数
-                # 休眠等待下一波扫描
-                await asyncio.sleep(self.poll_interval)
+                
             except json.JSONDecodeError:
                 # 捕获到 Expecting value 错误，说明被封 IP 了
                 self.error_count += 1
                 backoff_time = min(300 * (2 ** self.error_count), 3600) # 阶梯式休眠：5分 -> 10分 -> 20分，最大休眠 1 小时
                 logger.warning(f"🚨 触发反爬限制，AKShare 雷达进入冷却避险模式，休眠 {backoff_time} 秒...")
                 await asyncio.sleep(backoff_time)
+                break # 如果被封IP了，就直接跳出当前这一轮股票遍历，一起休眠
             except Exception as e:
                 logger.error(f"⚠️ 资讯雷达扫描异常 ({symbol}): {e}")
+                # 🛡️ 极客防御：就算其他代码报错，也强制暂停 10 秒，绝对不能死循环锁死 CPU
+                await asyncio.sleep(10)
+                
+        # ✅ 所有股票巡检完毕，进入正常周期的休眠
+            await asyncio.sleep(self.poll_interval)
 
     async def shutdown(self):
         self._running = False

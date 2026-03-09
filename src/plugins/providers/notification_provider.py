@@ -11,18 +11,11 @@ logger = logging.getLogger("notification_gateway")
 
 class NotificationProvider(BaseComponent):
     """移动端战略指挥室：异步 Webhook 推送网关 (飞书专属版)"""
-    # def __init__(self, event_bus: EventBus, context):
-    #     self.event_bus = event_bus
-    #     self.config = context.config.get("plugin_configs", {}).get("NotificationProvider", {})
-        
-    #     # ⚠️ 这里读取配置文件中的 Webhook
-    #     self.webhook_url = self.config.get("webhook_url", "https://open.feishu.cn/open-apis/bot/v2/hook/b22b3283-8b6f-4070-a42b-033b9dd3a784")
-        
-    #     # 异步 HTTP 会话池
-    #     self.session = None
     def on_init(self):
-        self.config = self.plugin_config.get("NotificationProvider", {})
-        self.webhook_url = self.config.get("webhook_url", "https://open.feishu.cn/open-apis/bot/v2/hook/b22b3283-8b6f-4070-a42b-033b9dd3a784")
+        self.webhook_url = self.plugin_config.get("webhook_url", "")
+        # 🌟 获取飞书凭证
+        self.app_id = self.plugin_config.get("app_id", "")
+        self.app_secret = self.plugin_config.get("app_secret", "")
         self.session = None
 
     async def startup(self):
@@ -55,7 +48,13 @@ class NotificationProvider(BaseComponent):
     async def on_notification(self, event: NotificationEvent):
         """处理系统各处发来的通用警报 (如风控拦截、画图战报)"""
         # 注意：这里的 event.message 对应了你在 main.py 里赋的值
-        await self._send_feishu(event.title, event.content, getattr(event, 'level', 'INFO'))
+        # await self._send_feishu(event.title, event.content, getattr(event, 'level', 'INFO'))
+        
+        if not self.webhook_url:
+            return
+
+        # 交给独立协程去发，绝对不卡顿主行情流水
+        asyncio.create_task(self._send_to_feishu(event))
 
     async def on_fill(self, event: FillEvent):
         """专门处理真实成交单，生成极客风战报推送"""
@@ -76,6 +75,69 @@ class NotificationProvider(BaseComponent):
         )
         # ⚠️ 加上安全关键词防拦截
         await self._send_feishu(f"💰 [战报] {event.symbol} 成交回报", md_content, "INFO")
+        
+    async def _send_to_feishu(self, event: NotificationEvent):
+        try:
+            async with aiohttp.ClientSession() as session:
+                # 轨道 A：发送纯文本
+                if event.msg_type != "IMAGE" or not event.image_path:
+                    payload = {
+                        "msg_type": "text",
+                        "content": {"text": f"[{event.title}]\n{event.content}"}
+                    }
+                    await session.post(self.webhook_url, json=payload)
+                    return
+
+                # 轨道 B：发送高级图文战报
+                # 1. 换取 Token
+                token_url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
+                token_resp = await session.post(token_url, json={"app_id": self.app_id, "app_secret": self.app_secret})
+                token_data = await token_resp.json()
+                tenant_token = token_data.get("tenant_access_token")
+
+                if not tenant_token:
+                    logger.error(f"❌ 飞书 Token 获取失败，请检查 app_id: {token_data}")
+                    return
+
+                # 2. 上传二进制图片
+                upload_url = "https://open.feishu.cn/open-apis/im/v1/images"
+                headers = {"Authorization": f"Bearer {tenant_token}"}
+                
+                with open(event.image_path, 'rb') as f:
+                    data = aiohttp.FormData()
+                    data.add_field('image_type', 'message')
+                    data.add_field('image', f, filename='report.png', content_type='image/png')
+                    
+                    img_resp = await session.post(upload_url, headers=headers, data=data)
+                    img_data = await img_resp.json()
+                    image_key = img_data.get("data", {}).get("image_key")
+
+                # 3. 将 image_key 发送到 Webhook 机器人
+                if image_key:
+                    rich_payload = {
+                        "msg_type": "post",
+                        "content": {
+                            "post": {
+                                "zh_cn": {
+                                    "title": event.title,
+                                    "content": [
+                                        [{"tag": "text", "text": event.content}],
+                                        [{"tag": "img", "image_key": image_key}]
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                    await session.post(self.webhook_url, json=rich_payload)
+                    logger.debug(f"📲 [云端投递] 战报图像已成功抵达移动端！")
+                else:
+                    # 🚨 降级通道：Token 缺失或失败，退化为文本，带上本地路径
+                    logger.warning("⚠️ 飞书凭证缺失或传图失败，降级为纯文本广播...")
+                    fallback_payload = {"msg_type": "text", "content": {"text": f"[{event.title}]\n{event.content}\n\n(附图生成在云端: {event.image_path})" }}
+                    await session.post(self.webhook_url, json=fallback_payload)
+
+        except Exception as e:
+            logger.error(f"❌ 飞书推送总线熔断: {e}")
 
     # ==========================================
     # 底层发送引擎 (飞书富文本卡片专版)

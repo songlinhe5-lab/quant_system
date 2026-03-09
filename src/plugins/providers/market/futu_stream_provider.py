@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import json
 import logging
 import os
@@ -34,12 +35,20 @@ class FutuTickParser:
             
         events = []
         for _, row in raw_df.iterrows():
+            time_str = f"{row.get('data_date', '')} {row.get('data_time', '')}"
+            try:
+                # 假设富途返回的是本地时间
+                dt_obj = datetime.strptime(time_str, "%Y-%m-%d %H:%M:%S")
+                ts_float = dt_obj.timestamp()
+            except Exception:
+                # 兜底方案：如果解析失败，使用系统当前时间
+                ts_float = time.time()
             # 1. 组装实体
             entity = StockEntity(
                 symbol=str(row.get('code', '')),
                 price=float(row.get('last_price', 0.0)),
                 volume=int(row.get('volume', 0)),
-                timestamp=f"{row.get('data_date', '')} {row.get('data_time', '')}",
+                timestamp=ts_float,
                 engine="FutuOpenD"
             )
             

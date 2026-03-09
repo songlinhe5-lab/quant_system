@@ -52,18 +52,6 @@ class OfflineSimulatorProvider(BaseComponent):
                 # 随机成交量
                 volume = random.randint(100, 5000)
                 
-                # ==========================================
-                # 🌟 修复点：将系统时间转换为标准字符串
-                # ==========================================
-                raw_time = self.context.now
-                
-                # 如果你的 clock.now 返回的是 float (时间戳)
-                if isinstance(raw_time, (float, int)):
-                    formatted_time = datetime.fromtimestamp(raw_time).strftime('%Y-%m-%d %H:%M:%S')
-                # 如果你的 clock.now 返回的是 datetime 对象
-                else:
-                    formatted_time = raw_time.strftime('%Y-%m-%d %H:%M:%S')
-                
                 # 封装 Tick 抛向总线
                 tick = TickEvent(
                     event_id=f"SIM_TICK_{symbol}_{int(time.time()*1000)}",
@@ -72,7 +60,7 @@ class OfflineSimulatorProvider(BaseComponent):
                         symbol=symbol,
                         price=new_price,
                         volume=volume,
-                        timestamp=formatted_time,
+                        timestamp=self.context.now,
                         engine="OfflineSim"
                     )
                 )

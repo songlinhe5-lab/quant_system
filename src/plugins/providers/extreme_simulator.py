@@ -131,19 +131,12 @@ class ExtremeSimulatorProvider(BaseComponent):
                     new_price = round(current_price, 2)
                     self.state[symbol]["price"] = new_price
 
-                    # 🌟 修复点：严格的时间转换层
-                    raw_time = self.context.now
-                    if isinstance(raw_time, (float, int)):
-                        formatted_time = datetime.fromtimestamp(raw_time).strftime('%Y-%m-%d %H:%M:%S')
-                    else:
-                        formatted_time = raw_time.strftime('%Y-%m-%d %H:%M:%S')
-
                     # 🌟 修复点：构造带有正确 timestamp 和 engine 的标准实体
                     entity = StockEntity(
                         symbol=symbol, 
                         price=new_price, 
                         volume=volume, 
-                        timestamp=formatted_time, 
+                        timestamp=self.context.now, 
                         engine="ExtremeSim"
                     )
 

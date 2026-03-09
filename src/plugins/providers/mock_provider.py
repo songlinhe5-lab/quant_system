@@ -82,19 +82,12 @@ class MockProvide(BaseComponent):
             change = 1 + (random.random() - 0.5) * 0.01
             self._prices[symbol] *= change
             
-            # 时间转换层：把时钟转换成字符串
-            raw_time = self.context.now
-            if isinstance(raw_time, (float, int)):
-                formatted_time = datetime.fromtimestamp(raw_time).strftime('%Y-%m-%d %H:%M:%S')
-            else:
-                formatted_time = raw_time.strftime('%Y-%m-%d %H:%M:%S')
-            
             # 构造标准实体
             entity = StockEntity(
                 symbol=symbol,
                 price=round(self._prices[symbol], 2),
                 volume=random.randint(100, 10000),
-                timestamp=formatted_time, 
+                timestamp=self.context.now, 
                 engine="MockProvider"  # 填补 Unknown 漏洞
             )
             

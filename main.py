@@ -23,6 +23,8 @@ from src.core.registry import PluginRegistry
 from src.core.models import TickEvent, NotificationEvent
 from src.core.database import DatabaseManager
 
+VERSION = "v0.3.0"
+
 # 1. 解析命令行参数
 parser = argparse.ArgumentParser(description="AI Quant Trading System")
 parser.add_argument(
@@ -102,13 +104,13 @@ async def main():
     # 3. 注册控制台监听器
     async def on_tick(event: TickEvent):
         e = event.entity
-        logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {e.engine:10} | 时间: {e.timestamp}")
+        logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {e.engine:10} | 时间: {e.datetime_str}")
 
     bus.subscribe(TickEvent, on_tick)
 
     # 4. 装配并启动
     reg.load_from_config(config)
-    logger.info("🚀 正在点火实盘执行引擎...")
+    logger.info("🚀 正在点火实盘执行引擎... [当前版本: {VERSION}]")
     await reg.start_all()
     
     logger.info("🟢 实盘交易总线已完全激活，系统进入无限监听状态 (按 Ctrl+C 退出)")
@@ -224,7 +226,7 @@ async def graceful_shutdown(active_plugins, context, event_bus):
         await context.db.close()
     await event_bus.stop()
 
-    logger.info("👋 所有层级已安全脱钩。Quant System Out.")
+    logger.info("👋 所有层级已安全脱钩。Quant System Out. [当前版本: {VERSION}]")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
