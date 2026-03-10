@@ -142,16 +142,20 @@ class USMarketProvider(BaseComponent):
         current_ts = self.context.now_ts
         final_entities = []
 
-        # 1. 尝试 AkShare (美股全场快照)
-        # 优点：快、免 Key。缺点：延迟 1-3 秒。
-        ak_df = await AkShareUSClient.fetch_us_spot()
-        ak_entities = USMarketParser.parse_akshare_us(ak_df, self.subscribed_symbols, current_ts)
+        # # 1. 尝试 AkShare (美股全场快照)
+        # # 优点：快、免 Key。缺点：延迟 1-3 秒。
+        # ak_df = await AkShareUSClient.fetch_us_spot()
+        # # 🌟 加上这句窥探日志，看看东方财富传回的代码到底长什么样！
+        # if not ak_df.empty and '代码' in ak_df.columns:
+        #     logger.debug(f"🔍 [暗号窥探] AkShare 前5个代码长这样: {ak_df['代码'].head().tolist()}")
+        # ak_entities = USMarketParser.parse_akshare_us(ak_df, self.subscribed_symbols, current_ts)
         
-        found_symbols = {e.symbol for e in ak_entities}
-        final_entities.extend(ak_entities)
+        # found_symbols = {e.symbol for e in ak_entities}
+        # final_entities.extend(ak_entities)
 
         # 2. 对 AkShare 没捞着的股票，启动 YFinance 补齐
-        missing_symbols = [s for s in self.subscribed_symbols if s not in found_symbols]
+        # missing_symbols = [s for s in self.subscribed_symbols if s not in found_symbols]
+        missing_symbols = self.subscribed_symbols
         for sym in missing_symbols:
             # 使用雅虎财经快速信息接口
             yf_info = await YFinanceRestClient.fetch_fast_info(sym)

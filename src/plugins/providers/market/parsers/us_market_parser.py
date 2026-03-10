@@ -70,8 +70,8 @@ class USMarketParser:
             # standard_symbol = f"US.{symbol}" if not symbol.startswith("US.") else symbol
            
             # yfinance 的 fast_info 提供的是当前实时价格 
-            last_price = fast_info.get('last_price') or fast_info.get('previous_close')
-            last_volume = fast_info.get('last_volume', 0)
+            last_price = fast_info.get('lastPrice') or fast_info.get('previousClose')
+            last_volume = fast_info.get('lastVolume', 0)
             
             price = float(last_price) if last_price is not None else 0.0
             volume = int(last_volume) if last_volume is not None else 0
