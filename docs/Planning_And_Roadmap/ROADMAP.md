@@ -31,6 +31,9 @@
 [ ] 2.7 非结构化另类数据流 (Unstructured Alternative Data)
 痛点：K 线反映滞后，无法捕捉突发新闻与情绪。
 演进：引入 NLP 数据泵。接入财联社、SEC 财报 (Edgar) 或 X (Twitter) 财经流，发布 NewsEvent。让 AI 大脑秒级阅读新闻并判断多空情绪，实现“基本面 + 技术面”双击。
+[ ] 2.8 NLP 情感与技术面特征的时间对齐机制 (Data Alignment)
+痛点：新闻是离散的（随时发生），K 线是连续的（每 5 分钟）。当 AI 拿到切片时，怎么知道这条新闻对当前的 K 线还有没有效？
+演进：引入“特征衰减机制 (Decay Factor)”。一条利好新闻的权重应该随着时间推移呈指数级下降，直到被市场消化。
 
 💼 第三阶段：资产管理与订单闭环 (Ledger & Execution)
 目标：实现“发出指令-智能执行-账本结算-终极对账”的绝对闭环。
@@ -53,6 +56,9 @@
   [ ] 在 `FutuBroker` 中实现定时/触发式账户查询机制，并发布同步事件。
   [ ] 改造 `MemoryPortfolio`，实现 `on_account_sync` 监听器，执行账本强覆盖与误差 (Drift) 计算。
   [ ] 将 `MemoryPortfolio` 的实例引用安全地挂载到 `SystemContext` 中，使得 `RiskManager` 可以快速、无延迟地读取当前持仓快照，以配合规则验证。
+[ ] 3.9 订单生命周期与复杂微观执行 (Order Lifecycle & Micro-structure)
+痛点：目前我们只处理了最简单的市价单 (Market Order)，且假设一击必中。如果在真实盘口遇到部分成交 (Partial Fill)、挂单被拒 (Rejected) 或停牌撤单 (Canceled)，系统账本会立刻错乱。
+演进：引入高级订单类型（跟踪止损 Trailing Stop、限价单 Limit Order），并建立完整的订单状态机 (Pending -> Submitted -> PartialFilled -> Filled/Canceled)。
 
 🛡️ 第四阶段：极客级风控与可视化 (Risk Defense & Analytics)
 目标：建立多重装甲门防御极端行情，并提供科幻级的实盘遥测反馈。
@@ -61,14 +67,17 @@
 [ ] 4.2 高阶资金防护锁 (Advanced Risk)：单日最大回撤拔网线机制、单一标的极值仓位锁 (Position Sizing)。
 [x] 4.3 盘后资产可视化 (Performance Tracker)：彻底摒弃内存列表缓顾，改为关机时直连 DB 提取全量时序数据。异步挂载 YFinance 拉取基准指数 (如 ^HSI)，实现异构时间轴智能对齐与时区剥离。实时计算 Alpha 超额收益与最大回撤 (MDD)，输出机构级暗黑风双曲线战报。
 [x] 4.4 防吸费智能生物钟 (Smart Scheduler)：向系统注入全球交易所作息表，休市期物理切断 AI 唤醒脉冲，保护大模型 Token 余额。
-[ ] 4.5 全息实盘监控大屏 (Live Telemetry Dashboard)
+[x] 4.5 全息实盘监控大屏 (Live Telemetry Dashboard)
 痛点：终端日志枯燥，盘中缺乏对健康度与资金流的全局直观感知。
 演进：开发基于 Streamlit/Grafana 的 Web 监控组件。实时读取本地 DB，渲染暗黑风大屏：动态净值跳动、多空比例轮盘、以及 AI 实时决策思维链滚动台。
 [ ] 4.6 Task 1: 风控管线重构 (Risk Pipeline)
-  [ ] 废弃单体 `SimpleRisk`，建立 `RiskManager` 管线引擎。
-  [ ] 实现 `BaseRiskRule` 抽象类。
-  [ ] 开发 `NakedShortRule` (防裸空模块)，需要注入或共享 Portfolio 状态查询能力。
-  [ ] 开发 `FrequencyLimitRule` (防高频抽风模块)，利用内存 LRU Cache 记录下单频率。
+  [ ] 4.6.1 废弃单体 `SimpleRisk`，建立 `RiskManager` 管线引擎。
+  [ ] 4.6.2 实现 `BaseRiskRule` 抽象类。
+  [ ] 4.6.3 开发 `NakedShortRule` (防裸空模块)，需要注入或共享 Portfolio 状态查询能力。
+  [ ] 4.6.4 开发 `FrequencyLimitRule` (防高频抽风模块)，利用内存 LRU Cache 记录下单频率。
+[ ] 4.7 系统级硬件与网络遥测 (System Observability)
+痛点：大屏现在只展示了“业务指标”（赚了多少钱），但不知道“系统健康度”。如果 VPS 内存泄漏被 OOM 杀掉，或者富途 API 延迟飙升到 2000ms，AI 还在按旧价格下单。
+演进：在 Dashboard 中增加系统遥测面板（CPU/RAM 负载、API 往返延迟、EventBus 队列积压长度）。
 
 🧠 第五阶段：AI 大脑与投研决策 (AI Agent & Strategy)
 目标：构建具备独立思考、自省能力、以及宏观视野的高维度智能体矩阵。
@@ -131,8 +140,30 @@
 📌 v0.1 - Chaos (混沌)：走通单线程基础链路。（✅ 已完成）
 📌 v0.2 - Matrix (母体)：事件驱动架构与多数据源异步网关。（✅ 已完成）
 📌 v0.3 - Awakening (觉醒)：Futu v10 引擎升级 + AI 决策、交易执行与盘后 Alpha 结算全闭环。（✅ 已完成）
-📌 v0.4 - Evolution (进化)：引入 SQLite-Vec 向量检索，实现 AI 盘后反思与 RAG 经验记忆。（📍 本周目标）
-📌 v0.5 - Skynet (天网)：多智能体（宏观/微观/风控专家）协同博弈与大资金高阶风控。
+📌 v0.4 - Evolution (进化)：引入 SQLite-Vec 向量检索，实现 AI 盘后反思与 RAG 经验记忆。（✅ 已完成）
+📌 v0.5 - Telemetry (全知)：全息战略指挥室大屏、双 Y 轴波动归因与券商真实账本对齐。（✅ 已完成）
+📌 v0.6 - Aegis & Swarm (神盾与蜂群)：RiskPipeline 管线化风控、凯利公式动态仓位与多智能体议会制博弈。（📍 下一阶段目标）
+📌 v0.7 - Micro-structure (微观世界)：高级订单管理状态机、部分成交处理与 TWAP/VWAP 隐蔽执行算法。
+📌 v0.8 - Multiverse (平行宇宙)：高保真事件驱动回测引擎，实现 100% 盘实同源的 10000 倍速时空回放。
+📌 v0.9 - WorldQuant (截面猎手)：全球跨市场路由拓展，融合 101 传统量价 Alpha 因子与 AI 大模型。
+📌 v1.0 - Singularity (奇点)：利用私有血缘审计数据微调个人专属量化大模型 (Local LLMOps)，实现完全脱机的全自动资管生态。
+
+------------
+
+📌 v0.6 核心目标：
+
+将系统从“单脑裸奔”升级为“多脑协商 + 动态仓位 + 绝对风控”。
+
+⚔️ 重点开发任务 (Sprint Backlog)：
+
+风控管线重构 (4.6)：彻底废弃硬编码的单体风控，实现 RiskPipeline。我们要把“最大回撤强制平仓”、“单日最大亏损拔网线”做成独立的可插拔 Rule。
+
+凯利公式与动态注码 (3.7)：这是资金曲线起飞的关键。AI 不能再每次只买固定的股数了。我们要将 AI 的 Confidence (置信度) 与 $f^* = \frac{bp - q}{b}$ 公式结合。置信度 90% 重仓出击，置信度 55% 只买一手试水。
+
+多智能体议会制协同 (5.6)：剥离单一的 DeepSeek，引入“角色扮演”。
+Agent A (技术狂)：专看 MA/MACD/RSI。
+Agent B (宏观面)：专看 AKShare 新闻和板块资金流。
+Agent C (议长)：整合 A 和 B 的意见，得出最终结论。如果 A 和 B 严重分歧，直接输出 HOLD。
 
 ------------
 

@@ -24,7 +24,7 @@ from src.core.registry import PluginRegistry
 from src.core.models import TickEvent, NotificationEvent
 from src.core.database import DatabaseManager
 
-VERSION = "v0.3.0"
+VERSION = "v0.5.0"
 
 # 1. 解析命令行参数
 parser = argparse.ArgumentParser(description="AI Quant Trading System")

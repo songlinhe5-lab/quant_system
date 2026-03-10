@@ -125,7 +125,7 @@ def load_stock_intraday(symbol_hk):
 # ==========================================
 # 🎨 渲染主界面 (HUD)
 # ==========================================
-st.title("🌌 Quant Empire - 战略指挥室 v0.5.2")
+st.title("🌌 Quant Empire - 战略指挥室 v0.5.0")
 st.markdown("实时监控 DeepSeek 异构交易网络的心跳与资金流向。")
 
 df_account, first_asset_today = load_account_history()
