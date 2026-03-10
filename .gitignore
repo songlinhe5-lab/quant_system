@@ -10,6 +10,7 @@ tmp/
 *.sqlite
 data/
 cache/
+logs/
 
 # 虚拟环境
 venv/
