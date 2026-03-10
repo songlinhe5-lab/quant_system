@@ -80,8 +80,12 @@ class CapitalSizingRule(BaseRiskRule):
         target_value = ctx.total_assets * req.target_weight
         raw_shares = target_value / req.current_price
         
-        # 🌟 从上下文中动态提取真实的 lot_size (兜底 100 股)
-        lot_size = ctx.lot_sizes.get(req.symbol, 100)
+        # 🌟 核心升级：智能跨市场手数嗅探
+        if req.symbol.startswith("US.") or req.symbol.startswith("CRYPTO."):
+            lot_size = 1  # 美股和加密货币，默认最小单位为 1
+        else:
+            # 港股/A股等，去配置表里查，查不到兜底 100
+            lot_size = ctx.lot_sizes.get(req.symbol, 100)
         
         # 强行向下取整为合法的整手倍数
         actual_shares = int(raw_shares // lot_size) * lot_size

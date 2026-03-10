@@ -84,7 +84,7 @@ class CSVProvider(BaseComponent):
                     )
                     
                     event = TickEvent(
-                        timestamp=self.context.now,
+                        timestamp=self.context.now_ts,
                         source_plugin="CSVProvider",
                         entity=entity
                     )

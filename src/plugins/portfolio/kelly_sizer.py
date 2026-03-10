@@ -82,7 +82,7 @@ class KellyPositionSizer(BaseComponent):
             target_weight=actual_weight,
             confidence=event.confidence_score,
             current_price=price,
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             source_plugin="KellySizer"
         )
         self.event_bus.publish(req_event)

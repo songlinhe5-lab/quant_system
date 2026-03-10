@@ -189,13 +189,13 @@ class HKMarketGatewayProvider(BaseComponent):
     # ==========================================
     def _publish_tick(self, symbol: str, price: float, volume: int, source: str):
         event = TickEvent(
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             source_plugin=source,
             entity=StockEntity(
                 symbol=symbol,
                 price=price,
                 volume=volume,
-                timestamp=self.context.clock.now,
+                timestamp=self.context.now_ts,
                 engine=source
             )
         )

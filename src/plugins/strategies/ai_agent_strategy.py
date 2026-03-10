@@ -51,6 +51,12 @@ class AIAgentStrategy(BaseComponent):
         self.latest_features: Dict[str, dict] = {sym: {} for sym in self.watch_list}
         self.is_thinking: Dict[str, bool] = {sym: False for sym in self.watch_list}
         
+        # 🌟 新增：海马体 RAG 记忆缓存 (防 API 熔断)
+        self.rag_cache: Dict[str, str] = {}
+        self.rag_cache_time: Dict[str, float] = {}
+        # 🌟 新增：全局 API 熔断器
+        self.api_circuit_breaker_active = False
+        
         # 🚨 新增：内部持仓状态与发单时间戳缓存
         self.positions: Dict[str, int] = {sym: 0 for sym in self.watch_list}
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
@@ -84,7 +90,7 @@ class AIAgentStrategy(BaseComponent):
         
         for sym in self.watch_list:
             self.event_bus.publish(HistoryDataRequestEvent(
-                timestamp=self.context.now,
+                timestamp=self.context.now_ts,
                 source_plugin="AIAgentStrategy",
                 symbol=sym, 
                 timeframe="5M", 
@@ -161,11 +167,12 @@ class AIAgentStrategy(BaseComponent):
     async def _pulse_loop(self):
         while self.is_running:
             await asyncio.sleep(self.poll_interval)
-            
-            if not self._is_market_open():
-                continue
                 
             for symbol in self.watch_list:
+                # 🌟 将开市判断下放到每只股票上
+                if not self._is_market_open(symbol):
+                    continue
+                
                 if self.is_thinking.get(symbol, False):
                     continue
                     
@@ -198,7 +205,7 @@ class AIAgentStrategy(BaseComponent):
         current_context_str = json.dumps(features, ensure_ascii=False)
         
         # 🌟 2. 呼叫 REST 接口检索历史记忆 (耗时约 1-2 秒)
-        memory_prompt = await self._retrieve_past_lessons(current_context_str)
+        memory_prompt = await self._retrieve_past_lessons(symbol, current_context_str)
 
         # 3. 组装发给 DeepSeek 的终极 Prompt
         system_prompt = (
@@ -321,7 +328,7 @@ class AIAgentStrategy(BaseComponent):
             self.last_signal_time[symbol] = now
             
             sig = SignalEvent(
-                timestamp=self.context.now,
+                timestamp=self.context.now_ts,
                 source_plugin="AIAgentStrategy",
                 symbol=symbol,
                 action=ActionType.BUY if action_str == "BUY" else ActionType.SELL,
@@ -333,13 +340,25 @@ class AIAgentStrategy(BaseComponent):
             self.event_bus.publish(sig)
             logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} 信号已出膛，送往风控管线！")
 
-    def _is_market_open(self) -> bool:
-        tz_utc_8 = timezone(timedelta(hours=8))
-        now = datetime.now(tz_utc_8)
-        if now.weekday() >= 5: 
+    def _is_market_open(self, symbol: str) -> bool:
+        now_utc = datetime.now(timezone.utc)
+        
+        if now_utc.weekday() >= 5: 
             return False
-        current_time_int = now.hour * 100 + now.minute
-        return (930 <= current_time_int <= 1200) or (1300 <= current_time_int <= 1600)
+        
+        current_utc_hm = now_utc.hour * 100 + now_utc.minute
+        
+        if symbol.startswith("US."):
+            # 美股夏令时：美东 09:30-16:00 -> UTC 13:30-20:00
+            # 美股冬令时：美东 09:30-16:00 -> UTC 14:30-21:00
+            # 💡 为了方便你在盘前/盘后跑测试，我们将美股允许思考的时间放宽到 UTC 12:00 - 22:00 (北京时间 20:00 - 次日凌晨 06:00)
+            return 1200 <= current_utc_hm <= 2200
+            
+        elif symbol.startswith("HK."):
+            # 港股：北京时间 09:30-12:00, 13:00-16:00 -> UTC 01:30-04:00, 05:00-08:00
+            return (130 <= current_utc_hm <= 400) or (500 <= current_utc_hm <= 800)
+            
+        return True # 兜底放行
     
     async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
         """底层封装：纯 REST 呼叫 Gemini 获取查询向量"""
@@ -363,18 +382,37 @@ class AIAgentStrategy(BaseComponent):
                         # 返回 Numpy 数组供后续计算
                         return np.array(vector, dtype=np.float32)
                     else:
-                        logger.warning(f"⚠️ Gemini 向量查询异常: {data}")
-                        return None
+                        # 🌟 捕获配额耗尽和 429
+                        if 'error' in data:
+                            err_code = data['error'].get('code')
+                            err_status = data['error'].get('status')
+                            
+                            if err_code == 429 or err_status == 'RESOURCE_EXHAUSTED':
+                                logger.warning("🚨 [全局熔断] RAG 向量 API 额度已彻底耗尽！已自动切断海马体，降级为纯量价推演模式。")
+                                self.api_circuit_breaker_active = True # 拨下熔断开关！
+                                return None
+                            else:
+                                logger.warning(f"⚠️ Gemini 向量查询异常: {data}")
+                                return None
             except Exception as e:
                 logger.warning(f"⚠️ RAG 向量化网络请求失败: {e}")
                 return None
 
-    async def _retrieve_past_lessons(self, current_context_str: str) -> str:
+    async def _retrieve_past_lessons(self, symbol: str, current_context_str: str) -> str:
         """
         🧠 海马体检索 (纯 REST 版)：将当前市场切片转化为向量，寻找最相似的历史教训。
         """
+        # 🛡️ 熔断防线：如果 API 已耗尽，直接返回空，绝不浪费网络资源
+        if self.api_circuit_breaker_active:
+            return ""
+        
         if not self.context.db or not self.gemini_api_key:
             return ""
+        
+        now = time.time()
+        # 🛡️ 缓存防线：如果 5 分钟（300秒）内已经查过这只股票的记忆，直接用缓存！
+        if symbol in self.rag_cache and (now - self.rag_cache_time.get(symbol, 0)) < 300:
+            return self.rag_cache[symbol]
 
         try:
             # 1. 把当前的行情切片编码为 3072 维向量
@@ -435,6 +473,9 @@ class AIAgentStrategy(BaseComponent):
                 
                 You MUST evaluate the current market using this lesson. If the current momentum matches the lesson's warning, AVOID making the same mistake.
                 """
+                # 🌟 查询成功，写入本地缓存，锁定 300 秒
+                self.rag_cache[symbol] = rag_prompt
+                self.rag_cache_time[symbol] = now
                 return rag_prompt
                 
         except Exception as e:

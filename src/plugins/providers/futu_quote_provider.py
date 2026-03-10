@@ -37,7 +37,7 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
 
                 # 组装我们系统的标准 Tick 事件
                 tick_event = TickEvent(
-                    timestamp=self.context.now,
+                    timestamp=self.context.now_ts,
                     source_plugin="FutuQuoteProvider",
                     entity=StockEntity(
                         symbol=symbol, 
@@ -132,7 +132,7 @@ class FutuQuoteProvider(BaseComponent):
                 historical_records = cast(List[Dict[str, Any]], raw_records)
                 # 组装纯净的事件，发射给所有需要它的组件（比如 AI 大脑）
                 hist_event = MarketHistoryEvent(
-                    timestamp=self.context.now,
+                    timestamp=self.context.now_ts,
                     source_plugin="FutuQuoteProvider",
                     symbol=symbol,
                     timeframe="5M",

@@ -44,7 +44,7 @@ class AKShareNewsParser:
             events.append(NewsEvent(
                 source_plugin="AKShareNewsParser",
                 # ⏳ 系统总线时间：当前系统处理此时的时间
-                timestamp=context.now,  
+                timestamp=context.now_ts,  
                 
                 # ⏳ 真实物理时间：新闻发生的那一刻
                 published_ts=final_ts_float, 

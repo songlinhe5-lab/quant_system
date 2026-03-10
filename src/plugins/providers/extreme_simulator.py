@@ -136,13 +136,13 @@ class ExtremeSimulatorProvider(BaseComponent):
                         symbol=symbol, 
                         price=new_price, 
                         volume=volume, 
-                        timestamp=self.context.now, 
+                        timestamp=self.context.now_ts, 
                         engine="ExtremeSim"
                     )
 
                     # 封装 Tick 抛向系统总线
                     tick = TickEvent(
-                        timestamp=self.context.now,
+                        timestamp=self.context.now_ts,
                         source_plugin="ExtremeSimulator",
                         entity=entity
                     )

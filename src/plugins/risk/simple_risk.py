@@ -117,7 +117,7 @@ class SimpleRisk(BaseComponent):
         self.order_history[symbol].append(now)
         
         order = OrderEvent(
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             signal_id=event.event_id if event.event_id is not None else "",  # 👈 补上这个关键的血缘追踪 ID，让订单认祖归宗！
             source_plugin="SimpleRisk",
             symbol=event.symbol,

@@ -57,7 +57,7 @@ class HKMarketProvider(BaseComponent):
         """同步回调函数：接收 FutuClient 的碎数据，清洗并发布"""
         entity = HKMarketParser.parse_futu_tick(symbol, price, volume, self.context.now)
         event = TickEvent(
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             source_plugin="HKMarketProvider",
             entity=entity
         )
@@ -130,7 +130,7 @@ class HKMarketProvider(BaseComponent):
         # 统一上总线
         for entity in entities:
             self.event_bus.publish(TickEvent(
-                timestamp=self.context.now,
+                timestamp=self.context.now_ts,
                 source_plugin="HKMarketProvider",
                 entity=entity
             ))

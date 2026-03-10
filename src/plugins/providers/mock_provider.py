@@ -87,13 +87,13 @@ class MockProvide(BaseComponent):
                 symbol=symbol,
                 price=round(self._prices[symbol], 2),
                 volume=random.randint(100, 10000),
-                timestamp=self.context.now, 
+                timestamp=self.context.now_ts, 
                 engine="MockProvider"  # 填补 Unknown 漏洞
             )
             
             # 打包成 Event 砸向总线
             tick = TickEvent(
-                timestamp=self.context.now,
+                timestamp=self.context.now_ts,
                 source_plugin="MockProvider",
                 entity=entity
             )

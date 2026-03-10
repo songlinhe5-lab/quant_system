@@ -278,7 +278,7 @@ class FutuBroker(BaseComponent):
                 
                 # 发布成交事件，通知风控和记账本更新
                 fill_event = FillEvent(
-                    timestamp=self.context.now,
+                    timestamp=self.context.now_ts,
                     source_plugin="FutuBroker",
                     order_id=row['order_id'],
                     symbol=symbol,
@@ -355,7 +355,7 @@ class FutuBroker(BaseComponent):
         local_order_id = self.broker_to_local.get(futu_order_id, futu_order_id)
         
         fill_event = FillEvent(
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             source_plugin="FutuBroker",
             symbol=symbol,
             action=action_enum,
@@ -426,7 +426,7 @@ class FutuBroker(BaseComponent):
             
         # 组装并发布同步事件
         sync_event = ActiveOrdersSyncEvent(
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             source_plugin="FutuBroker",
             active_orders=active_orders
         )

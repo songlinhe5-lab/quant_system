@@ -78,7 +78,7 @@ class RiskPipeline(BaseComponent):
         order_action = ActionType.BUY if action_str == "BUY" else ActionType.SELL
         
         final_order = OrderEvent(
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             source_plugin="RiskPipeline",
             signal_id=event.event_id if event.event_id is not None else "", 
             symbol=symbol,

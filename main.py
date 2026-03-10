@@ -188,7 +188,7 @@ async def main():
         dashboard_url = "http://154.23.243.83:8501/"
         startup_notice = NotificationEvent(
             source_plugin="Main",
-            timestamp=ctx.now,
+            timestamp=ctx.now_ts,
             msg_type="INFO",
             title="🚀  Quant Empire 引擎点火成功",
             content=f"[战报]核心交易总线与风控防火墙已全面挂载。\n\n📊 实时监控指挥舱入口：\n{dashboard_url}"

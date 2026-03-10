@@ -83,7 +83,7 @@ class PerformanceTracker(BaseComponent):
             if report_data:
                 report_msg = NotificationEvent(
                     source_plugin="PerformanceTracker",
-                    timestamp=self.context.now,
+                    timestamp=self.context.now_ts,
                     msg_type="IMAGE",
                     title="📈 盘后 Alpha 结算战报",
                     content=f"今日实盘引擎运行完毕！\n相对收益: {report_data['return']:.2f}%\n超额 Alpha: {report_data['alpha']:+.2f}%",
@@ -143,7 +143,7 @@ class PerformanceTracker(BaseComponent):
             
             notice = NotificationEvent(
                 source_plugin="PerformanceTracker",
-                timestamp=self.context.now,
+                timestamp=self.context.now_ts,
                 msg_type="markdown",
                 title="📈 历史净值分析报告",
                 content=msg

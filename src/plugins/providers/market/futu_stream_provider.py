@@ -54,7 +54,7 @@ class FutuTickParser:
             
             # 2. 封装进标准事件信封
             events.append(TickEvent(
-                timestamp=ctx.now,
+                timestamp=ctx.now_ts,
                 source_plugin="FutuStreamProvider",
                 entity=entity,
             ))

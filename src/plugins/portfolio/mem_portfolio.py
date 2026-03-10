@@ -103,7 +103,7 @@ class MemoryPortfolio(BaseComponent):
         t_assets = self.cash + p_val
         snapshot = PortfolioSnapshotEvent(
             source_plugin="MemoryPortfolio",
-            timestamp=self.context.now,
+            timestamp=self.context.now_ts,
             total_assets=t_assets,
             cash=self.cash,
             positions_value=p_val

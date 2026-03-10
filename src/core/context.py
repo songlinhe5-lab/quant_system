@@ -48,8 +48,20 @@ class SystemContext:
             logger.warning("🚨 系统全局熔断已触发！所有写操作将拦截。")
             
     @property
-    def now(self):
-        """提供统一的获取系统当前时间的快捷入口"""
+    def now(self) -> datetime:
+        """
+        [人类视觉层] 返回 datetime 对象。
+        适用于：日志打印、需要判断 .hour 或 .weekday() 的业务层。
+        """
+        return self.clock.now if self.clock else datetime.now()
+
+    @property
+    def now_ts(self) -> float:
+        """
+        🌟 [机器演算层] 强制兜底返回 Float 浮点时间戳。
+        适用于：事件总线 (EventBus)、风控冷却锁 (Risk)、特征引擎时间窗计算。
+        """
         if self.clock:
-            return self.clock.now
+            # 自动把 datetime 拍扁成 float
+            return self.clock.now.timestamp()
         return time.time()

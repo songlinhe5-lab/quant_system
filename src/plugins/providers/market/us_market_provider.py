@@ -76,7 +76,7 @@ class USMarketProvider(BaseComponent):
         for entity in entities:
             # 组装标准事件并上总线
             event = TickEvent(
-                timestamp=self.context.now,
+                timestamp=self.context.now_ts,
                 source_plugin="USMarketProvider",
                 entity=entity
             )
@@ -116,7 +116,7 @@ class USMarketProvider(BaseComponent):
             entity = USMarketParser.parse_yfinance_rest(symbol, fast_info, self.context.now)
             if entity:
                 event = TickEvent(
-                    timestamp=self.context.now,
+                    timestamp=self.context.now_ts,
                     source_plugin="USMarketProvider",
                     entity=entity
                 )
