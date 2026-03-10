@@ -173,8 +173,17 @@ class AIAgentStrategy(BaseComponent):
     # 🧠 神经元 2：思考层 (Timer 驱动的心跳)
     # ==========================================
     async def _pulse_loop(self):
+        # 🌟 修复：系统启动时，不要先睡 5 分钟！先睡 5 秒等历史数据加载完，立刻干活！
+        first_run = True
+        
         while self.is_running:
-            await asyncio.sleep(self.poll_interval)
+            if first_run:
+                # 首次启动：只等 10 秒，让 YFinance 把所有股票的历史 K 线推完
+                await asyncio.sleep(10.0)
+                first_run = False
+            else:
+                # 后续循环：严格遵守 poll_interval (例如 300 秒)
+                await asyncio.sleep(self.poll_interval)
                 
             for symbol in self.watch_list:
                 if not self._is_market_open(symbol):
@@ -186,6 +195,16 @@ class AIAgentStrategy(BaseComponent):
                 features = self.latest_features.get(symbol)
                 if not features: 
                     continue
+                
+                # 🛡️ 会议冷却锁 (双重保险，防止被外部 TICK 狂暴唤醒)
+                now = time.time()
+                last_meeting = getattr(self, 'last_meeting_time', {}).get(symbol, 0.0)
+                cooldown = getattr(self, 'meeting_cooldown', 60.0)
+                if now - last_meeting < cooldown:
+                    continue
+                if not hasattr(self, 'last_meeting_time'):
+                    self.last_meeting_time = {}
+                self.last_meeting_time[symbol] = now
                 
                 logger.debug(f"⏳ [ 周期性脉冲 ] 准备对 {symbol} 发起内阁会议...")
                 

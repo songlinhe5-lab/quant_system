@@ -41,13 +41,13 @@ class USMarketParser:
             try:
                 # 提取纯代码部分，例如 "US.AAPL" -> "AAPL"
                 clean_sym = symbol.split('.')[-1]
-                # 在 DataFrame 中过滤
-                row = df[df['代码'] == clean_sym]
+                # 🛡️ 核心修复：东方财富代码带有前缀（如 105.AAPL），必须用 endswith 匹配！
+                matched_rows = df[df['代码'].astype(str).str.endswith(clean_sym)]
                 
-                if not row.empty:
-                    price = float(row['最新价'].iloc[0])
+                if not matched_rows.empty:
+                    price = float(matched_rows['最新价'].iloc[0])
                     # 东方财富美股成交量单位通常是“股”
-                    vol = int(row['成交量'].iloc[0]) if '成交量' in row else 0
+                    vol = int(matched_rows['成交量'].iloc[0]) if '成交量' in matched_rows else 0
                     
                     if price > 0:
                         entities.append(StockEntity(

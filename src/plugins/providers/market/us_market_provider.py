@@ -115,21 +115,27 @@ class USMarketProvider(BaseComponent):
         last_state = False
         
         while self.running:
-            current_state = self.finnhub_client.is_connected if self.finnhub_client else False
-            
-            # 状态播报
-            if last_state != current_state:
-                if not current_state:
-                    logger.warning("🔄 [防线降级] WebSocket 流失效，激活 AkShare/YF 轮询兜底！")
-                else:
-                    logger.info("🌊 [防线升级] WebSocket 恢复，轮询引擎自动休眠。")
-            last_state = current_state
-
-            # 如果流式已断，执行轮询
-            if not current_state and self.subscribed_symbols:
-                await self._execute_waterfall_polling()
+            try:  # 🛡️ 核心修复：给整个循环穿上防弹衣，绝不静默死亡！
+                # 检查实时流健康度
+                current_state = self.finnhub_client.is_connected if self.finnhub_client else False
                 
-            await asyncio.sleep(self.poll_interval)
+                # 状态播报
+                if last_state != current_state:
+                    if not current_state:
+                        logger.warning("🔄 [防线降级] WebSocket 流失效，激活 AkShare/YF 轮询兜底！")
+                    else:
+                        logger.info("🌊 [防线升级] WebSocket 恢复，轮询引擎自动休眠。")
+                last_state = current_state
+
+                # 如果流式已断，执行轮询
+                if not current_state and self.subscribed_symbols:
+                    await self._execute_waterfall_polling()
+                    
+            except Exception as e:
+                logger.error(f"❌ 美股兜底轮询引擎遭遇冲击，抵挡成功: {e}", exc_info=True)
+            finally:
+                # 无论发生什么天灾人祸，5秒后重新开始扫描！
+                await asyncio.sleep(self.poll_interval)
             
     async def _execute_waterfall_polling(self):
         """三级跳瀑布：AkShare -> YFinance"""
