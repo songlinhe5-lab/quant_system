@@ -37,10 +37,10 @@ class AIAuditor(BaseComponent):
         self._running = True
         logger.info(f"🧠 AI 反思大脑已挂载 (纯 REST 模式) | 推理: {self.model_name} | 向量: {self.clean_embed_model}")
         
-        logger.info(f"⏰ 已设定每日定时反思时刻: {self.reflection_time}")
+        # logger.info(f"⏰ 已设定每日定时反思时刻: {self.reflection_time}")
         
-        # 启动后台生物钟协程
-        asyncio.create_task(self._cron_reflection_loop())
+        # # 启动后台生物钟协程
+        # asyncio.create_task(self._cron_reflection_loop())
 
     async def shutdown(self):
         self._running = False

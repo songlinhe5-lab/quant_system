@@ -58,10 +58,9 @@ class AIAgentStrategy(BaseComponent):
         self.is_running = False
         self._pulse_task: Optional[asyncio.Task] = None
         
-        # 🌟 跨域窃取 Gemini 的配置，用于生成查询向量
-        auditor_cfg = self.context.config.get("plugin_configs", {}).get("AIAuditor", {})
-        self.gemini_api_key = auditor_cfg.get("api_key", "")
-        embed_model = auditor_cfg.get("embedding_model", "gemini-embedding-001")
+        # 🌟 从 .venv 环境变量获取 embedding 配置
+        self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+        embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
         self.clean_embed_model = embed_model.replace("models/", "")
 
     async def startup(self) -> None:
