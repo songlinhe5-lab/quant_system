@@ -59,6 +59,11 @@ class AIAgentStrategy(BaseComponent):
         self.positions: Dict[str, int] = {sym: 0 for sym in self.watch_list}
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         
+        # 🌟 修复：新增董事会强制冷却锁 (防并发踩踏)
+        self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        # 强制底线：无论配置填什么，两次会议间隔绝对不能低于 60 秒！
+        self.meeting_cooldown = 60.0
+        
         self.is_running = False
         self._pulse_task: Optional[asyncio.Task] = None
         
@@ -188,6 +193,14 @@ class AIAgentStrategy(BaseComponent):
                 asyncio.create_task(self._think_and_act(symbol, features.copy()))
 
     async def _think_and_act(self, symbol: str, features: Dict[str, Any]):
+        # 🌟 物理防波堤：检查是否还在冷却期
+        now = time.time()
+        last_time = self.last_meeting_time.get(symbol, 0.0)
+        if now - last_time < self.meeting_cooldown:
+            return  # 时间没到，探员们闭嘴，CIO 拒绝开会
+        
+        self.last_meeting_time[symbol] = now  # 刷新开会时间
+        
         try:
             # 🌟 直接触发多智能体董事会，获取最终 CIO 裁决
             decision = await self._conduct_swarm_meeting(symbol, features)

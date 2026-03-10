@@ -89,7 +89,7 @@
 [x] 5.5 RAG 驱动的自我反思网络 (Self-Reflective RAG Evolution)
 痛点：大模型每次推理缺乏连续记忆，无法从过去的亏损中吸取教训。
 演进：引入向量数据库 (sqlite-vec)。盘后复盘自动提取经验并向量化。交易前通过 RAG 检索相似历史情境作为 Context 喂给 AI，实现“吃一堑长一智”。
-[ ] 5.6 多智能体议会制协同 (Multi-Agent Swarm Architecture)
+[x] 5.6 多智能体议会制协同 (Multi-Agent Swarm Architecture)
 痛点：单一模型存在幻觉和独裁偏差风险。
 演进：实例化“技术分析师”、“宏观基本面分析师”与“风控审查官”。触发交易前进行后台高速辩论 (Debate)，满足绝对多数法则后方可下单，指数级提升胜率。
 [ ] 5.7 宏观市场状态机与自适应切换 (Macro Regime Detection)
