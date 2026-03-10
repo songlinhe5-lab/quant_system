@@ -93,6 +93,7 @@ class MockProvide(BaseComponent):
             
             # 打包成 Event 砸向总线
             tick = TickEvent(
+                timestamp=self.context.now,
                 source_plugin="MockProvider",
                 entity=entity
             )

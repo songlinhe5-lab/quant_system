@@ -103,7 +103,7 @@ class MarketDataGateway:
             if historical_data:
                 # 2. 将拉取到的原生字典 List，封装成标准运钞车 MarketHistoryEvent
                 history_event = MarketHistoryEvent(
-                    event_id=f"HIST_ROUTED_{event.symbol}_{int(time.time()*1000)}",
+                    timestamp=self.context.now,
                     source_plugin="MarketDataGateway",
                     symbol=event.symbol,
                     timeframe=event.timeframe,

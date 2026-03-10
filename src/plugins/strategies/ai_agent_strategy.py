@@ -84,8 +84,11 @@ class AIAgentStrategy(BaseComponent):
         
         for sym in self.watch_list:
             self.event_bus.publish(HistoryDataRequestEvent(
-                event_id=f"history_req_{sym}_{int(time.time())}",
-                symbol=sym, timeframe="5M", limit=100
+                timestamp=self.context.now,
+                source_plugin="AIAgentStrategy",
+                symbol=sym, 
+                timeframe="5M", 
+                limit=100
             ))
             
         self.event_bus.publish(SubscribeRequestEvent(
@@ -318,7 +321,7 @@ class AIAgentStrategy(BaseComponent):
             self.last_signal_time[symbol] = now
             
             sig = SignalEvent(
-                event_id=f"SIG_{symbol}_{int(time.time())}",
+                timestamp=self.context.now,
                 source_plugin="AIAgentStrategy",
                 symbol=symbol,
                 action=ActionType.BUY if action_str == "BUY" else ActionType.SELL,

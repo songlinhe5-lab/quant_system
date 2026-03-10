@@ -42,9 +42,9 @@ class SimBroker:
         
         # 发送成交回报
         fill_event = FillEvent(
-            event_id=f"FILL_{event.symbol}_{int(time.time()*1000)}",
+            timestamp=self.context.now,
             source_plugin="SimBroker",
-            order_id=event.event_id,
+            order_id=event.event_id if event.event_id is not None else "",
             symbol=event.symbol,
             action=event.action,
             filled_quantity=event.quantity,

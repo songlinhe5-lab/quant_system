@@ -100,6 +100,10 @@ class FutuBroker(BaseComponent):
         self.trd_ctx = None
         self.lot_sizes = {} # 内部缓存，避免频繁查询
         
+        # 🌟 核心新增：双向护照映射表
+        self.local_to_broker = {}  # local_event_id -> futu_order_id
+        self.broker_to_local = {}  # futu_order_id -> local_event_id
+        
         # 获取当前 asyncio 的事件循环，用于将富途的子线程回调推送到主异步循环
         self.loop = asyncio.get_event_loop()
 
@@ -208,14 +212,15 @@ class FutuBroker(BaseComponent):
         
         # 将同步的网络发单请求，扔进线程池执行
         await asyncio.to_thread(
-            self._place_futu_order, 
+            self._place_futu_order,
+            event.event_id if event.event_id is not None else "", 
             event.symbol, 
             event.price, 
             event.quantity, 
             futu_side
         )
 
-    def _place_futu_order(self, symbol: str, price: float, qty: int, side: str):
+    def _place_futu_order(self, local_order_id: str, symbol: str, price: float, qty: int, side: str):
         """同步发单核心逻辑"""
         # 🌟 核心修复：直接信任总线传来的 symbol (已经是 HK.03690 格式)，不要加任何前缀！
         futu_symbol = symbol
@@ -238,8 +243,13 @@ class FutuBroker(BaseComponent):
         if ret == RET_OK:
             # 防御性编程：显式判断 data 是否为 DataFrame，既安全又安抚了 IDE
             if isinstance(data, pd.DataFrame) and not data.empty:
-                order_id = data.iloc[0]['order_id']
-                logger.info(f"✅ 富途发单成功 | 订单号: {order_id}")
+                futu_order_id = str(data.iloc[0]['order_id'])
+            
+                # 🌟 核心绑定：记录内部 ID 与 券商 ID 的映射关系
+                self.local_to_broker[local_order_id] = futu_order_id
+                self.broker_to_local[futu_order_id] = local_order_id
+                
+                logger.info(f"✅ 富途发单成功 | 本地单号: {local_order_id} -> 券商单号: {futu_order_id}")
             else:
                 # 这种情况通常是业务报错（比如账号不支持、钱不够）
                 logger.error(f"❌ 富途业务拒绝 | 原因: {data}")
@@ -268,7 +278,7 @@ class FutuBroker(BaseComponent):
                 
                 # 发布成交事件，通知风控和记账本更新
                 fill_event = FillEvent(
-                    event_id=f"FILL_{symbol}_{int(time.time()*1000)}",
+                    timestamp=self.context.now,
                     source_plugin="FutuBroker",
                     order_id=row['order_id'],
                     symbol=symbol,
@@ -332,7 +342,7 @@ class FutuBroker(BaseComponent):
     # ==========================================
     # 以下方法新增到 FutuBroker 类中
     # ==========================================
-    def _publish_fill_event(self, symbol: str, fill_price: float, fill_qty: int, direction: str, order_id: str, deal_id: str):
+    def _publish_fill_event(self, symbol: str, fill_price: float, fill_qty: int, direction: str, futu_order_id: str, deal_id: str):
         """运行在主线程：将底层参数封装为标准的 FillEvent 并广播"""
         action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL
         
@@ -341,15 +351,18 @@ class FutuBroker(BaseComponent):
         # 后续你可以拓展 Task 3.3，将这里的费用计算做成独立模块。
         estimated_commission = fill_price * fill_qty * 0.0015 
         
+        # 🌟 核心反查：将富途的单号翻译回本地的 OrderEvent ID
+        local_order_id = self.broker_to_local.get(futu_order_id, futu_order_id)
+        
         fill_event = FillEvent(
-            event_id=f"FILL_{deal_id}_{int(time.time()*1000)}",
+            timestamp=self.context.now,
             source_plugin="FutuBroker",
             symbol=symbol,
             action=action_enum,
             filled_quantity=fill_qty,
             filled_price=fill_price,
             commission=estimated_commission,
-            order_id=order_id
+            order_id=local_order_id
         )
         
         # 将成交回报推入事件总线
@@ -413,7 +426,7 @@ class FutuBroker(BaseComponent):
             
         # 组装并发布同步事件
         sync_event = ActiveOrdersSyncEvent(
-            event_id=f"SYNC_ORD_{int(time.time()*1000)}",
+            timestamp=self.context.now,
             source_plugin="FutuBroker",
             active_orders=active_orders
         )

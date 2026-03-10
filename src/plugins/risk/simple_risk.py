@@ -1,16 +1,16 @@
 import time
 import logging
 from typing import Dict, List
+from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.models import SignalEvent, OrderEvent, FillEvent, TickEvent, AccountSyncEvent, PortfolioSnapshotEvent, ActionType
 
 logger = logging.getLogger("simple_risk")
 
-class SimpleRisk:
+class SimpleRisk(BaseComponent):
     """高阶风控防火墙 (多重装甲门版)"""
-    def __init__(self, event_bus: EventBus, context):
-        self.event_bus = event_bus
-        self.config = context.config.get("plugin_configs", {}).get("SimpleRisk", {})
+    def on_init(self) -> None:
+        self.config = self.context.config.get("plugin_configs", {}).get("SimpleRisk", {})
         
         # 1. 影子状态机 (Shadow State)
         self.positions: Dict[str, int] = {}
@@ -117,13 +117,13 @@ class SimpleRisk:
         self.order_history[symbol].append(now)
         
         order = OrderEvent(
-            event_id=f"ORD_{event.symbol}_{int(time.time()*1000)}",
-            signal_id=event.event_id,  # 👈 补上这个关键的血缘追踪 ID，让订单认祖归宗！
+            timestamp=self.context.now,
+            signal_id=event.event_id if event.event_id is not None else "",  # 👈 补上这个关键的血缘追踪 ID，让订单认祖归宗！
             source_plugin="SimpleRisk",
             symbol=event.symbol,
             action=event.action,
             quantity=event.suggested_quantity,
-            price=event.price  # 👈 接力传递给券商！
+            price=event.price,  # 👈 接力传递给券商！
         )
         self.event_bus.publish(order)
         logger.info(f"🛡️ [ 防火墙穿透 ] 目标 {symbol} 四重核验合法。{action.name} {proposed_qty} 股指令已授权下发。")

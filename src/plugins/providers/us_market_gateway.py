@@ -207,13 +207,13 @@ class USMarketGatewayProvider(BaseComponent):
     def _publish_tick(self, symbol: str, price: float, volume: int, source: str):
         """将不同格式的底层数据，洗成标准 TickEvent 并上总线"""
         event = TickEvent(
-            event_id=f"TICK_{symbol}_{int(datetime.now().timestamp())}",
+            timestamp=self.context.now,
             source_plugin=f"USMarketGateway_{source}",
             entity=StockEntity(
                 symbol=symbol,
                 price=price,
                 volume=volume,
-                timestamp=self.context.clock.now,
+                timestamp=self.context.now,
                 engine=f"USMarketGateway_{source}"
             )
         )

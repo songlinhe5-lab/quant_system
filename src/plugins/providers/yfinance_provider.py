@@ -57,13 +57,13 @@ class YFinanceProvider(BaseComponent):
                     symbol=symbol,
                     price=price,
                     volume=volume,
-                    timestamp=self.context.clock.now,
+                    timestamp=self.context.now,
                     engine="YFinanceProvider"
                 )
                 
                 # 打包成 TickEvent 抛入微内核总线
                 self.event_bus.publish(TickEvent(
-                    event_id=f"YF_{symbol}_{int(datetime.now().timestamp())}",
+                    timestamp=self.context.now,
                     source_plugin="YFinanceProvider",
                     entity=entity
                 ))

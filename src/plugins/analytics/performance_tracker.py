@@ -82,8 +82,8 @@ class PerformanceTracker(BaseComponent):
             # 🌟 回到主协程的安全环境，向总线开火！
             if report_data:
                 report_msg = NotificationEvent(
-                    event_id=f"REPORT_{int(time.time())}",
                     source_plugin="PerformanceTracker",
+                    timestamp=self.context.now,
                     msg_type="IMAGE",
                     title="📈 盘后 Alpha 结算战报",
                     content=f"今日实盘引擎运行完毕！\n相对收益: {report_data['return']:.2f}%\n超额 Alpha: {report_data['alpha']:+.2f}%",
@@ -142,8 +142,8 @@ class PerformanceTracker(BaseComponent):
                    f"- **最大回撤**: {max_drawdown*100:.3f}%\n- **数据点**: {len(df)} pts")
             
             notice = NotificationEvent(
-                event_id=f"MSG_{int(time.time())}",
                 source_plugin="PerformanceTracker",
+                timestamp=self.context.now,
                 msg_type="markdown",
                 title="📈 历史净值分析报告",
                 content=msg

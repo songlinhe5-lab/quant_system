@@ -30,7 +30,7 @@ class AKShareNewsProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="AKShareNewsProvider",
             status=ConnectionStatus.CONNECTED,
-            event_id="akshare_news_provider_startup"
+            timestamp=self.context.clock.now
         ))
         
         asyncio.create_task(self._polling_loop())
@@ -57,14 +57,13 @@ class AKShareNewsProvider(BaseComponent):
                         continue
 
                     # 2. 清洗数据
-                    current_sys_time = str(self.context.clock.now)
-                    events = self.parser.parse_em_stock_news(symbol, raw_df, current_sys_time)
+                    events = self.parser.parse_em_stock_news(self.context, symbol, raw_df)
                     
                     # 3. 去重与推送
                     last_ts = self._last_news_timestamps.get(symbol, 0.0)
-                    new_events = [ev for ev in events if ev.timestamp > last_ts]
+                    new_events = [ev for ev in events if ev.timestamp is not None and ev.timestamp > last_ts]
                     
-                    if new_events:
+                    if new_events and new_events[0].timestamp is not None:
                         self._last_news_timestamps[symbol] = new_events[0].timestamp
                         for ev in new_events:
                             logger.debug(f"📰 [新闻截获] {ev.symbol}: {ev.title}")
@@ -111,7 +110,7 @@ class AKShareNewsProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="AKShareNewsProvider",
             status=ConnectionStatus.DISCONNECTED,
-            event_id="akshare_news_provider_shutdown"
+            timestamp=self.context.clock.now
         ))
         
     async def subscribe_news(self, symbols: List[str]) -> bool:

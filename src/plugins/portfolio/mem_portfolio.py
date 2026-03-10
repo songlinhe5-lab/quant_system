@@ -42,16 +42,13 @@ class MemoryPortfolio(BaseComponent):
         logger.info("💼 内存账本已保存并关闭。")
 
     async def on_account_sync(self, event: AccountSyncEvent):
-        """
-        [核弹级更新] 接收富途券商的真实账本，强制覆盖本地沙盒数据！
-        """
+        """接收富途券商的真实账本，强制覆盖本地沙盒数据！"""
         self.cash = event.cash
-        self.total_assets = event.total_assets
-        
-        # 将真实持仓同步到内存 (需根据你 event.positions 的具体数据结构适配)
         self.positions = event.positions 
         
-        logger.info(f"💼 [账本强制对齐] 内存账本已接管真实账户数据 | 总资产: HK${self.total_assets:,.2f} | 仓位标的: {list(self.positions.keys())}")
+        # 修正：通过动态方法计算总资产，避免覆盖类属性
+        current_assets = self.get_total_assets()
+        logger.info(f"💼 [账本强制对齐] 内存账本已接管真实账户数据 | 总资产: HK${current_assets:,.2f} | 仓位标的: {list(self.positions.keys())}")
         
     def get_positions_value(self) -> float:
         """【核心】实时计算当前总持仓市值"""
@@ -84,11 +81,12 @@ class MemoryPortfolio(BaseComponent):
 
         self.cash += net_flow
         
-        # 3. 日志输出
+        # 3. 🌟 核心日志：带有 order_id 的平账核销证明
         logger.info(
-            f"🧾 [ 结算核心 ] 交易成功 ──▶ {symbol} | {action.name}\n"
+            f"🧾 [ 结算核心 ] 发票核销完成 ──▶ 关联订单: {event.order_id}\n"
+            f"   ├─ 标的动作: {symbol} | {action.name} {qty} 股\n"
             f"   ├─ 资金变动: ${old_cash:,.2f} ──▶ ${self.cash:,.2f}\n"
-            f"   └─ 摩擦损耗: ${fee_result.total_fee:.2f} (实际费率: {(fee_result.total_fee/gross_value)*100:.3f}%)"
+            f"   └─ 摩擦损耗: ${fee_result.total_fee:.2f}"
         )
         
         # 💡 4. 成交后立刻强制广播一次快照，确保数据录入数据库
@@ -104,7 +102,6 @@ class MemoryPortfolio(BaseComponent):
         p_val = self.get_positions_value()
         t_assets = self.cash + p_val
         snapshot = PortfolioSnapshotEvent(
-            event_id=f"SNAP_{int(time.time()*1000)}",
             source_plugin="MemoryPortfolio",
             timestamp=self.context.now,
             total_assets=t_assets,

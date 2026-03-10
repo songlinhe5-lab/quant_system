@@ -84,7 +84,7 @@ class CSVProvider(BaseComponent):
                     )
                     
                     event = TickEvent(
-                        event_id=f"CSV_TICK_{self.symbol}_{int(current_dt.timestamp())}_{count}",
+                        timestamp=self.context.now,
                         source_plugin="CSVProvider",
                         entity=entity
                     )

@@ -29,7 +29,7 @@ class FutuTickParser:
     """纯函数解析器：负责将富途的底层 DataFrame 映射为系统的强类型 TickEvent"""
     
     @staticmethod
-    def parse_quote(raw_df: pd.DataFrame) -> List[TickEvent]:
+    def parse_quote(raw_df: pd.DataFrame, ctx: SystemContext) -> List[TickEvent]:
         if raw_df is None or raw_df.empty:
             return []
             
@@ -54,7 +54,7 @@ class FutuTickParser:
             
             # 2. 封装进标准事件信封
             events.append(TickEvent(
-                event_id=f"futu_tick_{entity.symbol}_{entity.timestamp}",
+                timestamp=ctx.now,
                 source_plugin="FutuStreamProvider",
                 entity=entity,
             ))
@@ -80,7 +80,7 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
         ret_code, data = super().on_recv_rsp(rsp_pb)
         if ret_code == RET_OK and isinstance(data, pd.DataFrame):
             # 1. 扔给防腐层洗干净
-            tick_events = FutuTickParser.parse_quote(data)
+            tick_events = FutuTickParser.parse_quote(data, ctx=self.context)
             
             # 2. 疯狂向总线倾泻弹药
             for event in tick_events:
@@ -139,7 +139,7 @@ class FutuStreamProvider(BaseComponent):
             self.event_bus.publish(ProviderStatusEvent(
                 provider_name="FutuStreamProvider",
                 status=ConnectionStatus.CONNECTED,
-                event_id="futu_stream_provider_startup"
+                timestamp=self.context.now
             ))
             logger.info("🟢 FutuStreamProvider 已成功就绪，等待网关下达订阅指令。")
             
@@ -149,7 +149,7 @@ class FutuStreamProvider(BaseComponent):
                 provider_name="FutuStreamProvider",
                 status=ConnectionStatus.ERROR,
                 message=str(e),
-                event_id="futu_stream_provider_startup_failed"
+                timestamp=self.context.now
             ))
 
     async def shutdown(self):
@@ -160,7 +160,7 @@ class FutuStreamProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="FutuStreamProvider",
             status=ConnectionStatus.DISCONNECTED,
-            event_id="futu_stream_provider_shutdown"
+            timestamp=self.context.now
         ))
 
     # 🌟 核心契约实现 1：响应网关的订阅请求

@@ -60,7 +60,7 @@ class DualMAStrategy:
         if short_ma > long_ma and not self.is_holding[symbol]:
             logger.info(f"📈 [{symbol}] 捕捉到金叉 (快:{short_ma:.2f} > 慢:{long_ma:.2f}) -> 准备买入")
             signal = SignalEvent(
-                event_id=f"SIG_BUY_{symbol}_{int(datetime.now().timestamp())}",
+                timestamp=self.context.now,
                 source_plugin="DualMAStrategy",
                 symbol=symbol,
                 action=ActionType.BUY,
@@ -73,7 +73,7 @@ class DualMAStrategy:
         elif short_ma < long_ma and self.is_holding[symbol]:
             logger.info(f"📉 [{symbol}] 捕捉到死叉 (快:{short_ma:.2f} < 慢:{long_ma:.2f}) -> 准备卖出")
             signal = SignalEvent(
-                event_id=f"SIG_SELL_{symbol}_{int(datetime.now().timestamp())}",
+                timestamp=self.context.now,
                 source_plugin="DualMAStrategy",
                 symbol=symbol,
                 action=ActionType.SELL,

@@ -54,7 +54,7 @@ class OfflineSimulatorProvider(BaseComponent):
                 
                 # 封装 Tick 抛向总线
                 tick = TickEvent(
-                    event_id=f"SIM_TICK_{symbol}_{int(time.time()*1000)}",
+                    timestamp=self.context.now,
                     source_plugin="OfflineSim",
                     entity=StockEntity(
                         symbol=symbol,

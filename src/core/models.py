@@ -8,6 +8,7 @@ from enum import Enum, auto
 import time
 from typing import List, Optional, Dict, Any
 from functools import cached_property
+import uuid
 import pandas as pd
 
 # ==========================================
@@ -35,9 +36,32 @@ class OrderState(Enum):
 @dataclass(kw_only=True)
 class BaseEvent:
     """所有事件的基类，强制血缘追踪"""
-    event_id: str 
-    timestamp: float = field(default_factory=time.time)
-    source_plugin: str = "unknown"
+    event_id: Optional[str] = None
+    timestamp: Optional[float] = None
+    source_plugin: Optional[str] = None
+    
+    def __post_init__(self):
+        """
+        拦截器：在实例化完成后自动触发。
+        如果在 new 一个 Event 时没有传这三个参数，系统会自动为你补全。
+        """
+        # 1. 自动注入当前时间戳 (兼容物理世界的时间)
+        if self.timestamp is None:
+            self.timestamp = time.time()
+        elif isinstance(self.timestamp, datetime):
+            # 如果上游（如 context.now）传了一个 datetime 对象，强转为 float
+            self.timestamp = self.timestamp.timestamp()
+            
+        # 2. 自动生成极客风的全局唯一 ID (例: ORD_1710000000000_a1b2)
+        if self.event_id is None:
+            # 取类名的前三个大写字母作为前缀 (如 OrderRequestEvent -> ORD)
+            prefix = self.__class__.__name__[:3].upper()
+            short_hash = uuid.uuid4().hex[:4]
+            self.event_id = f"{prefix}_{int(self.timestamp * 1000)}_{short_hash}"
+            
+        # 3. 自动识别来源
+        if self.source_plugin is None:
+            self.source_plugin = "SystemBus"
     
     @property
     def datetime_str(self) -> str:
@@ -45,6 +69,8 @@ class BaseEvent:
         🚀 仅供人类阅读、打印日志或前端展示使用的只读属性 (动态计算)
         这样既保证了底层的极速，又满足了你 Debug 时的肉眼需求。
         """
+        if self.timestamp is None:
+            return "Unknown"
         return datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 @dataclass(kw_only=True)
@@ -103,6 +129,8 @@ class OrderEvent(BaseEvent):
     quantity: int
     state: OrderState = OrderState.PENDING
     price: float = 0.0  # 👈 新增：让订单携带这个价格去券商
+    # 🌟 核心新增：外部护照。默认是 None，发给富途并得到回执后，由 Broker 填入
+    broker_order_id: Optional[str] = None
 
 @dataclass(kw_only=True)
 class FillEvent(BaseEvent):
@@ -229,3 +257,17 @@ class NewsEvent(BaseEvent):
     content: str
     source: str  # e.g., "FUTU", "AKSHARE"
     impact_level: str = "NORMAL"  # URGENT, NORMAL, LOW
+    # 🌟 新增：新闻真实的物理发布时间 (Unix Timestamp Float)
+    published_ts: float = 0.0
+    
+@dataclass
+class OrderRequestEvent(BaseEvent):
+    """
+    [新增] 资金分配官 (Sizer) 发给 风控管线 (Risk) 的订单请求。
+    包含了通过凯利公式计算出的“目标权重 (Target Weight)”。
+    """
+    symbol: str
+    action: ActionType     # "BUY" 或 "SELL"
+    target_weight: float   # 目标资金比例，如 0.15 代表动用总资金的 15%
+    confidence: float      # 原始的 AI 置信度，供风控参考
+    current_price: float   # 当前市场价格，用于风控计算具体股数
