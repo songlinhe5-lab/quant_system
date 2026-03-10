@@ -51,50 +51,103 @@ logger = logging.getLogger("Main")
 
 logger.info(f"⚙️ 系统日志级别已设置为: {args.log_level}")
 
-def setup_global_logger(log_level_str: str = "INFO"):
+# ==========================================
+# 🛡️ 自定义日志路由器 (Filters)
+# ==========================================
+class ExactLevelFilter(logging.Filter):
+    """精确路由：只放行绝对匹配该级别的日志"""
+    def __init__(self, level):
+        super().__init__()
+        self.level = level
+
+    def filter(self, record):
+        return record.levelno == self.level
+
+class MinLevelFilter(logging.Filter):
+    """底线路由：放行大于等于该级别的日志 (专门给 ERROR/CRITICAL 用)"""
+    def __init__(self, min_level):
+        super().__init__()
+        self.min_level = min_level
+
+    def filter(self, record):
+        return record.levelno >= self.min_level
+
+def setup_global_logger(console_level_str: str = "INFO"):
     """
-    初始化全局日志系统：支持终端彩色输出与按日滚动的磁盘存储
+    4 级物理分片日志引擎：
+    - 屏幕输出：受命令行 --log-level 控制
+    - 文件存储：严格分流至 debug.log, info.log, warn.log, error.log
     """
-    log_level = getattr(logging, log_level_str.upper(), logging.INFO)
-    
-    # 1. 确保日志收容目录存在
     log_dir = "logs"
     os.makedirs(log_dir, exist_ok=True)
     
-    # 2. 创建按天滚动的 FileHandler
-    log_file = os.path.join(log_dir, "quant_empire.log")
-    file_handler = TimedRotatingFileHandler(
-        filename=log_file,
-        when="midnight",      # 每天午夜 00:00 进行切割
-        interval=1,           # 每 1 天切割一次
-        backupCount=30,       # 极客机制：只保留最近 30 天的日志，自动删除更早的，防止硬盘撑爆
-        encoding="utf-8"
-    )
-    
-    # 指定切割后的文件后缀格式，例如：quant_empire.log.2026-03-09
-    file_handler.suffix = "%Y-%m-%d"
-    
-    # 3. 创建标准输出 ConsoleHandler (打在屏幕上)
-    console_handler = logging.StreamHandler()
-    
-    # 4. 统一规范日志格式
     log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     formatter = logging.Formatter(log_format)
-    file_handler.setFormatter(formatter)
-    console_handler.setFormatter(formatter)
     
-    # 5. 接管系统的根 Logger (Root Logger)
+    # 1. 接管系统的根 Logger，把底座门槛降到最低 (DEBUG)
+    # 这样所有级别的日志都能流入我们的分发管道
     root_logger = logging.getLogger()
-    root_logger.setLevel(log_level)
-    
-    # 清空可能存在的旧 Handlers，防止日志重复打印
+    root_logger.setLevel(logging.DEBUG)
     root_logger.handlers.clear()
+
+    # 2. 封装按天滚动的 Handler 生成器
+    def create_handler(filename: str, filter_obj: logging.Filter):
+        filepath = os.path.join(log_dir, filename)
+        handler = TimedRotatingFileHandler(
+            filename=filepath, 
+            when="midnight", 
+            interval=1, 
+            backupCount=30, 
+            encoding="utf-8"
+        )
+        handler.suffix = "%Y-%m-%d"
+        handler.setFormatter(formatter)
+        handler.addFilter(filter_obj) # 挂载精准路由器
+        return handler
+
+    # ==========================================
+    # 🚰 挂载 4 级物理落盘通道
+    # ==========================================
+    # 纯净的 DEBUG 流 (行情 Tick、特征计算细节)
+    root_logger.addHandler(create_handler("debug.log", ExactLevelFilter(logging.DEBUG)))
     
-    # 挂载双路输出
-    root_logger.addHandler(file_handler)
+    # 纯净的 INFO 流 (买卖点、系统启停、新闻推送)
+    root_logger.addHandler(create_handler("info.log", ExactLevelFilter(logging.INFO)))
+    
+    # 纯净的 WARNING 流 (API 限流、网络波动)
+    root_logger.addHandler(create_handler("warn.log", ExactLevelFilter(logging.WARNING)))
+    
+    # 致命错误流 (ERROR 和 CRITICAL，代码崩溃、断网)
+    root_logger.addHandler(create_handler("error.log", MinLevelFilter(logging.ERROR)))
+
+    # ==========================================
+    # 🖥️ 挂载终端屏幕输出通道 (Console)
+    # ==========================================
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    console_level = getattr(logging, console_level_str.upper(), logging.INFO)
+    console_handler.setLevel(console_level) # 屏幕不使用 Filter，使用原生层级拦截
     root_logger.addHandler(console_handler)
-    
-    logging.info(f"⚙️ 系统日志级别已设置为: {log_level_str} | 已开启按日滚动存储 (保留 30 天)")
+
+    # ==========================================
+    # 🔇 第三方库全局消音器
+    # ==========================================
+    # 坚决不让这些库的垃圾 DEBUG 废话污染我们的 debug.log 文件
+    noisy_loggers = [
+        "aiosqlite", 
+        "yfinance", 
+        "urllib3", 
+        "peewee", 
+        "websockets",
+        "futu"
+    ]
+    for logger_name in noisy_loggers:
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
+
+    # 如果觉得策略的 3 秒心跳太烦，强行把它提权到 INFO 级别，不进 debug.log
+    logging.getLogger("AIAgentStrategy").setLevel(logging.INFO)
+
+    logging.info(f"⚙️ 终端输出: {console_level_str} | 已启动 4 级物理日志分片 [debug/info/warn/error]")
 async def main():
     # 🚨 1. 优先读取配置文件 (必须最先执行！)
     try:

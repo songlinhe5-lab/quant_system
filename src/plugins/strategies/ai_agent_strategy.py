@@ -170,7 +170,7 @@ class AIAgentStrategy(BaseComponent):
                 if not features: 
                     continue
                 
-                logger.info(f"⏳ [ 周期性脉冲 ] {self.poll_interval}秒锚点到达，正在对 {symbol} 进行全息切片扫描...")
+                logger.debug(f"⏳ [ 周期性脉冲 ] {self.poll_interval}秒锚点到达，正在对 {symbol} 进行全息切片扫描...")
                 
                 self.is_thinking[symbol] = True
                 asyncio.create_task(self._think_and_act(symbol, features.copy()))
