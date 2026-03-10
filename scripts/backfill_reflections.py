@@ -21,10 +21,13 @@ if not API_KEY:
 MODEL_NAME = "gemini-3.1-flash-lite-preview"
 EMBED_MODEL = "gemini-embedding-001"  # 向量模型保持不变 (3072维)
 
-DB_PATH = "data/quant_system.db"
+# 🌟 无论你在哪个目录下执行脚本，都能精准锁定数据库位置
+# 假设 backfill_reflections.py 放在 quant_system 根目录下
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = os.path.join(PROJECT_ROOT, "data", "quant_system.db")
 
 # 配置文件路径
-STATS_FILE = "gemini_usage_stats.csv"
+STATS_FILE = os.path.join(PROJECT_ROOT, "logs", "gemini_usage_stats.csv")
 
 # 2. 计价配置 (以 Gemini 1.5 Pro 为例，单位: USD/1M tokens)
 # 注意：如果使用 Flash 模型，价格会低很多，请根据实际模型调整
