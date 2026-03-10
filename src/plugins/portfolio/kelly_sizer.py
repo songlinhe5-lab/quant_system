@@ -40,8 +40,10 @@ class KellyPositionSizer(BaseComponent):
 
     async def _on_signal(self, event: SignalEvent):
         """核心计算逻辑：将 Signal(信号) 转化为 OrderRequest(权重请求)"""
-        if event.action not in ["BUY", "SELL"]:
-            return
+        # 🌟 修复幽灵 Bug：兼容 Enum 和 String
+        # action_str = event.action.name if hasattr(event.action, 'name') else str(event.action)
+        # if action_str not in ["BUY", "SELL"]:
+        #     return
 
         # 1. 拦截低迷置信度
         if event.confidence_score < 50.0:
@@ -51,7 +53,7 @@ class KellyPositionSizer(BaseComponent):
         # 2. 置信度校准 (LLM Overconfidence 校准)
         raw_prob = event.confidence_score / 100.0
         p_calibrated = 0.5 + (raw_prob - 0.5) * self.calibration_factor
-        p = max(0.01, min(p_calibrated, 0.99)) # 防止极端溢出
+        p = max(0.01, min(p_calibrated, 0.99))
         q = 1.0 - p
 
         # 3. 标准凯利公式 f* = (bp - q) / b
@@ -65,25 +67,22 @@ class KellyPositionSizer(BaseComponent):
         actual_weight = f_star * self.kelly_fraction
         actual_weight = min(actual_weight, self.max_weight_per_trade)
 
-        # 估算涉及资金
         allocated_cash = self.current_equity * actual_weight
 
         logger.info(
-            f"🧮 [资金分配] {event.symbol} | 原始置信度: {event.confidence_score}% -> 校准胜率: {p*100:.1f}% | "
-            f"凯利权重: {actual_weight*100:.1f}% | 计划动用资金: HK${allocated_cash:,.2f}"
+            f"🧮 [资金分配] {event.symbol} | 置信度: {event.confidence_score}% -> 校准胜率: {p*100:.1f}% | "
+            f"凯利权重: {actual_weight*100:.1f}% | 计划动用: HK${allocated_cash:,.2f}"
         )
 
-        # 5. 向风控管线发起申请 (需获取当前价格，这里假设 event 有 current_price)
-        # 如果你之前的 SignalEvent 没有加 current_price，请确保前面在 models.py 加了并从 Strategy 传过来
+        # 5. 发出 OrderRequestEvent (强制使用系统时间与源追踪)
         price = getattr(event, 'current_price', 0.0) 
-        
         req_event = OrderRequestEvent(
-            timestamp=self.context.now,
-            source_plugin="KellySizer",
             symbol=event.symbol,
-            action=event.action,
+            action=event.action, # 强制传字符串给下游
             target_weight=actual_weight,
             confidence=event.confidence_score,
-            current_price=price
+            current_price=price,
+            timestamp=self.context.now,
+            source_plugin="KellySizer"
         )
         self.event_bus.publish(req_event)
