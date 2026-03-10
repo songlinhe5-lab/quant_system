@@ -63,7 +63,7 @@ class RiskPipeline(BaseComponent):
             total_assets=self.total_assets,
             positions=self.positions,
             lot_sizes=current_lot_sizes, # 将最新的规格表注入管线
-            current_time=self.context.now
+            current_time=self.context.now_ts
         )
         
         # 2. 🚦 开启责任链核查
