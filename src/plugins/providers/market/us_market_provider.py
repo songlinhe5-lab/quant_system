@@ -71,7 +71,7 @@ class USMarketProvider(BaseComponent):
     async def _on_finnhub_message(self, raw_data: dict):
         """当 Finnhub 客户端收到数据时触发"""
         # 调用 Parser 纯函数清洗数据
-        entities = USMarketParser.parse_finnhub_ws(raw_data, self.context.now)
+        entities = USMarketParser.parse_finnhub_ws(raw_data, self.context.now_ts)
         
         for entity in entities:
             # 组装标准事件并上总线
@@ -113,7 +113,7 @@ class USMarketProvider(BaseComponent):
         """调用 YFinance 客户端，清洗并发布"""
         fast_info = await YFinanceRestClient.fetch_fast_info(symbol)
         if fast_info:
-            entity = USMarketParser.parse_yfinance_rest(symbol, fast_info, self.context.now)
+            entity = USMarketParser.parse_yfinance_rest(symbol, fast_info, self.context.now_ts)
             if entity:
                 event = TickEvent(
                     timestamp=self.context.now_ts,

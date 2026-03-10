@@ -16,12 +16,22 @@ class FinnhubWSClient:
         self._ws = None
 
     async def connect_and_run(self):
+        etry_count = 0
+        base_delay = 5   # 基础冷却 5 秒
+        max_delay = 120  # 最大冷却 2 分钟
         while True:
             try:
                 logger.info(f"🔗 正在连接 Finnhub WebSocket...")
-                async with websockets.connect(self.ws_url) as ws:
-                    self._ws = ws
+                # 🌟 修复 1：注入 ping_interval 和 ping_timeout，维持强心跳，防止被服务端粗暴踢下线
+                async with websockets.connect(
+                    self.ws_url,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    max_size=None
+                ) as ws:
+                    self._ws = ws,
                     self.is_connected = True
+                    retry_count = 0  # 🌟 修复 2：连接成功，重置冷却计数器
                     logger.info("🟢 Finnhub WebSocket 连接成功！")
                     
                     # 重新发送订阅
@@ -39,8 +49,12 @@ class FinnhubWSClient:
             except Exception as e:
                 self.is_connected = False
                 self._ws = None
+                
+                # 🌟 修复 3：指数退避重连算法，彻底告别 429 封禁
+                delay = min(base_delay * (2 ** retry_count), max_delay)
                 logger.error(f"❌ Finnhub 连接断裂，3秒后重连: {e}")
-                await asyncio.sleep(3)
+                await asyncio.sleep(delay)
+                retry_count += 1
 
     async def subscribe(self, symbols: list):
         """订阅新标的"""
