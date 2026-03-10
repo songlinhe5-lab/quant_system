@@ -96,8 +96,22 @@ class StockEntity:
     
     @property
     def datetime_str(self) -> str:
-        """🚀 仅供人类阅读和日志打印使用的格式化时间"""
-        return datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %H:%M:%S")
+        """智能时间格式化：兼容 float 和 datetime 对象"""
+        from datetime import datetime
+        
+        if self.timestamp is None:
+            return "Unknown Time"
+            
+        # 🛡️ 1. 如果已经是 datetime 对象，直接格式化
+        if isinstance(self.timestamp, datetime):
+            return self.timestamp.strftime("%Y-%m-%d %H:%M:%S")
+            
+        # 🛡️ 2. 如果是 float 或 int 时间戳，先转换再格式化
+        elif isinstance(self.timestamp, (int, float)):
+            return datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %H:%M:%S")
+            
+        # 兜底返回
+        return str(self.timestamp)
 
 @dataclass(kw_only=True)
 class TickEvent(BaseEvent):

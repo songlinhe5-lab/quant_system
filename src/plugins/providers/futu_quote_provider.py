@@ -37,7 +37,7 @@ class AsyncQuoteHandler(StockQuoteHandlerBase):
 
                 # 组装我们系统的标准 Tick 事件
                 tick_event = TickEvent(
-                    timestamp=self.context.clock.now,
+                    timestamp=self.context.now,
                     source_plugin="FutuQuoteProvider",
                     entity=StockEntity(
                         symbol=symbol, 

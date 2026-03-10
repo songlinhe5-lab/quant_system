@@ -5,8 +5,8 @@ from typing import Dict, List
 from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.models import NewsEvent, ProviderStatusEvent, ConnectionStatus
-from src.plugins.providers.parsers.akshare_news_parser import AKShareNewsParser
-from src.plugins.providers.clients.akshare_client import AKShareClient
+from src.plugins.providers.market.parsers.akshare_news_parser import AKShareNewsParser
+from src.plugins.providers.market.clients.akshare_client import AKShareClient
 
 logger = logging.getLogger("AKShareNewsProvider")
 
@@ -30,7 +30,7 @@ class AKShareNewsProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="AKShareNewsProvider",
             status=ConnectionStatus.CONNECTED,
-            timestamp=self.context.clock.now
+            timestamp=self.context.now
         ))
         
         asyncio.create_task(self._polling_loop())
@@ -110,7 +110,7 @@ class AKShareNewsProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="AKShareNewsProvider",
             status=ConnectionStatus.DISCONNECTED,
-            timestamp=self.context.clock.now
+            timestamp=self.context.now
         ))
         
     async def subscribe_news(self, symbols: List[str]) -> bool:
