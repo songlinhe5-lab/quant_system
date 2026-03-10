@@ -25,7 +25,7 @@ from src.core.models import AccountSyncEvent, ActionType, ActiveOrdersSyncEvent,
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
-load_dotenv()
+load_dotenv(override=True)
 logger = logging.getLogger("FutuBroker")
 
 def align_hk_tick_size(price: float) -> float:

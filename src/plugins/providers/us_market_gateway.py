@@ -13,7 +13,7 @@ from src.core.models import TickEvent, StockEntity
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
-load_dotenv()
+load_dotenv(override=True)
 logger = logging.getLogger("USMarketGateway")
 
 class USMarketGatewayProvider(BaseComponent):

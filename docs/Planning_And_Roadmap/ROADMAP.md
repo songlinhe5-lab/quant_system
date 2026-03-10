@@ -77,7 +77,7 @@
 [x] 5.2 深度特征工程引擎 (Feature Engine)：将 Tick 转化为 SMA 多空排列、动量、成交量激增比 (Volume Surge) 等高维金融语义特征。
 [ ] 5.3 AI Skill 原子工具箱 (Agentic Tools)：为模型配备外部工具（如 get_financial_report, search_macro_news），实现从被动预测向主动投研的 Agent 跨越。
 [x] 5.4 决策血缘审计台 (Auditor)：将 AI 的 Prompt、隐层思维与最终实际盈亏关联入库，沉淀私有量化语料。
-[ ] 5.5 RAG 驱动的自我反思网络 (Self-Reflective RAG Evolution)
+[x] 5.5 RAG 驱动的自我反思网络 (Self-Reflective RAG Evolution)
 痛点：大模型每次推理缺乏连续记忆，无法从过去的亏损中吸取教训。
 演进：引入向量数据库 (sqlite-vec)。盘后复盘自动提取经验并向量化。交易前通过 RAG 检索相似历史情境作为 Context 喂给 AI，实现“吃一堑长一智”。
 [ ] 5.6 多智能体议会制协同 (Multi-Agent Swarm Architecture)

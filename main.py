@@ -13,7 +13,7 @@ import os
 from typing import cast
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 # 强制将当前目录加入路径
 sys.path.append(os.getcwd())
