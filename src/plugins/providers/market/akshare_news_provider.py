@@ -6,7 +6,7 @@ from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.models import NewsEvent, ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.akshare_news_parser import AKShareNewsParser
-from src.plugins.providers.market.clients.akshare_client import AKShareClient
+from src.plugins.providers.market.clients.akshare_news_client import AKShareNewsClient
 
 logger = logging.getLogger("AKShareNewsProvider")
 
@@ -16,7 +16,7 @@ class AKShareNewsProvider(BaseComponent):
         self.watch_list = self.context.config.get("watch_list", [])
         self.poll_interval = self.context.config.get("plugin_configs", {}).get("AKShareNewsProvider", {}).get("interval", 300)
         
-        self.client = AKShareClient()
+        self.client = AKShareNewsClient()
         self.parser = AKShareNewsParser()
         self._running = False
         self.error_count = 0  # 追踪连续错误次数，用于指数退避
@@ -30,7 +30,7 @@ class AKShareNewsProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="AKShareNewsProvider",
             status=ConnectionStatus.CONNECTED,
-            timestamp=self.context.now
+            timestamp=self.context.now_ts
         ))
         
         asyncio.create_task(self._polling_loop())
@@ -50,7 +50,7 @@ class AKShareNewsProvider(BaseComponent):
 
                 try:
                     # 1. 拿取脏数据
-                    raw_df = await self.client.fetch_stock_news_async(symbol)
+                    raw_df = await self.client.fetch_stock_news(symbol)
                     
                     # 如果数据为空或者 DataFrame 为 empty，视为无新数据，直接跳过处理
                     if raw_df is None or (hasattr(raw_df, 'empty') and raw_df.empty):
@@ -110,7 +110,7 @@ class AKShareNewsProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="AKShareNewsProvider",
             status=ConnectionStatus.DISCONNECTED,
-            timestamp=self.context.now
+            timestamp=self.context.now_ts
         ))
         
     async def subscribe_news(self, symbols: List[str]) -> bool:

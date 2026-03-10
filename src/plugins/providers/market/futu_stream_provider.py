@@ -139,7 +139,7 @@ class FutuStreamProvider(BaseComponent):
             self.event_bus.publish(ProviderStatusEvent(
                 provider_name="FutuStreamProvider",
                 status=ConnectionStatus.CONNECTED,
-                timestamp=self.context.now
+                timestamp=self.context.now_ts
             ))
             logger.info("🟢 FutuStreamProvider 已成功就绪，等待网关下达订阅指令。")
             
@@ -149,7 +149,7 @@ class FutuStreamProvider(BaseComponent):
                 provider_name="FutuStreamProvider",
                 status=ConnectionStatus.ERROR,
                 message=str(e),
-                timestamp=self.context.now
+                timestamp=self.context.now_ts
             ))
 
     async def shutdown(self):
@@ -160,7 +160,7 @@ class FutuStreamProvider(BaseComponent):
         self.event_bus.publish(ProviderStatusEvent(
             provider_name="FutuStreamProvider",
             status=ConnectionStatus.DISCONNECTED,
-            timestamp=self.context.now
+            timestamp=self.context.now_ts
         ))
 
     # 🌟 核心契约实现 1：响应网关的订阅请求

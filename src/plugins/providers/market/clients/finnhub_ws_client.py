@@ -1,6 +1,7 @@
 import json
 import logging
 import asyncio
+from typing import List
 import websockets
 
 logger = logging.getLogger("FinnhubClient")
@@ -12,10 +13,15 @@ class FinnhubWSClient:
         self.ws_url = f"wss://ws.finnhub.io?token={self.api_key}"
         self.on_message_callback = on_message_callback
         self.is_connected = False
-        self.subscribed_symbols = set()
+        self.subscribed_symbols: List[str] = []
         self._ws = None
 
-    async def connect_and_run(self):
+    async def connect_and_run(self, symbols: List[str]):
+        """
+        接收订阅列表并保持连接
+        :param symbols: 初始需要订阅的股票代码列表，如 ["AAPL", "TSLA"]
+        """
+        self.subscribed_symbols = symbols  # 持久化存储，供重连时使用
         etry_count = 0
         base_delay = 5   # 基础冷却 5 秒
         max_delay = 120  # 最大冷却 2 分钟
@@ -29,7 +35,7 @@ class FinnhubWSClient:
                     ping_timeout=20,
                     max_size=None
                 ) as ws:
-                    self._ws = ws,
+                    self._ws = ws
                     self.is_connected = True
                     retry_count = 0  # 🌟 修复 2：连接成功，重置冷却计数器
                     logger.info("🟢 Finnhub WebSocket 连接成功！")
@@ -52,7 +58,7 @@ class FinnhubWSClient:
                 
                 # 🌟 修复 3：指数退避重连算法，彻底告别 429 封禁
                 delay = min(base_delay * (2 ** retry_count), max_delay)
-                logger.error(f"❌ Finnhub 连接断裂，3秒后重连: {e}")
+                logger.error(f"❌ Finnhub 连接断裂，{delay}秒后重连: {e}")
                 await asyncio.sleep(delay)
                 retry_count += 1
 
@@ -62,7 +68,7 @@ class FinnhubWSClient:
             # 剥离前缀: US.AAPL -> AAPL
             clean_sym = sym.split('.')[-1]
             if clean_sym not in self.subscribed_symbols:
-                self.subscribed_symbols.add(clean_sym)
+                self.subscribed_symbols.append(clean_sym)
                 if self.is_connected and self._ws:
                     await self._send_subscribe(clean_sym)
 
@@ -75,3 +81,8 @@ class FinnhubWSClient:
             logger.debug(f"🌊 已向 Finnhub 发送订阅: {symbol}")
         except Exception as e:
             logger.warning(f"订阅 {symbol} 失败: {e}")
+            
+    # async def close(self):
+    #     if self._ws:
+    #         await self._ws.close()
+    #         logger.info("🔌 Finnhub WebSocket 已关闭。")

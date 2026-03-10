@@ -59,8 +59,8 @@ class AIAuditor(BaseComponent):
         while self._running:
             try:
                 # 获取系统当前时间 (支持回测时钟或真实时钟)
-                now_ts = self.context.now
-                now_val = self.context.now
+                now_ts = self.context.now_ts
+                now_val = self.context.now_ts
                 if isinstance(now_val, (int, float)):
                     now = datetime.fromtimestamp(now_val)
                 else:

@@ -55,7 +55,7 @@ class HKMarketProvider(BaseComponent):
     # ==========================================
     def _on_futu_tick_received(self, symbol: str, price: float, volume: int):
         """同步回调函数：接收 FutuClient 的碎数据，清洗并发布"""
-        entity = HKMarketParser.parse_futu_tick(symbol, price, volume, self.context.now)
+        entity = HKMarketParser.parse_futu_tick(symbol, price, volume, self.context.now_ts)
         event = TickEvent(
             timestamp=self.context.now_ts,
             source_plugin="HKMarketProvider",
@@ -114,7 +114,7 @@ class HKMarketProvider(BaseComponent):
         ak_data = await AKShareHKClient.fetch_spot_em()
         
         # 洗出成功的实体列表
-        entities = HKMarketParser.parse_akshare_rest(ak_data, self.subscribed_symbols, self.context.now)
+        entities = HKMarketParser.parse_akshare_rest(ak_data, self.subscribed_symbols, self.context.now_ts)
         
         # 检查哪些标的在 AKShare 里没找到
         found_symbols = {e.symbol for e in entities}
@@ -123,7 +123,7 @@ class HKMarketProvider(BaseComponent):
         # 没找到的用 YFinance 兜底
         for sym in missing_symbols:
             yf_data = await YFinanceHKClient.fetch_history(sym)
-            yf_ent = HKMarketParser.parse_yfinance_rest(sym, yf_data, self.context.now)
+            yf_ent = HKMarketParser.parse_yfinance_rest(sym, yf_data, self.context.now_ts)
             if yf_ent:
                 entities.append(yf_ent)
                 
