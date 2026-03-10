@@ -4,28 +4,30 @@ from datetime import datetime
 import logging
 import time
 from typing import Dict
+from src.core.component import BaseComponent
 from src.plugins.portfolio.fee_models import FeeEngine
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import FillEvent, PortfolioSnapshotEvent, TickEvent, ActionType
+from src.core.models import AccountSyncEvent, FillEvent, PortfolioSnapshotEvent, TickEvent, ActionType
 
 logger = logging.getLogger("mem_portfolio")
 
-class MemoryPortfolio:
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
-        
+class MemoryPortfolio(BaseComponent):
+    def on_init(self) -> None:
         # 从配置读取，默认 100万 初始资金
         config = self.context.config.get("plugin_configs", {}).get("MemoryPortfolio", {})
         self.initial_cash = config.get("initial_cash", 1_000_000.0)
         self.snapshot_interval = config.get("snapshot_interval", 60.0)
         
+        self.initial_cash = self.context.config.get("initial_cash", 1000000.0)
         self.cash = self.initial_cash
         self.positions: Dict[str, int] = {}      # 股票持仓
         self.current_prices: Dict[str, float] = {} # 最新行情缓存
         self.fee_engine = FeeEngine()
         self._snapshot_task = None
+        
+        # 🌟 增加这一行，订阅券商的真实账本同步事件
+        self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
 
     async def startup(self) -> None:
         self.event_bus.subscribe(FillEvent, self.on_fill)
@@ -39,6 +41,18 @@ class MemoryPortfolio:
         self._print_status() # 退出前打印最后状态
         logger.info("💼 内存账本已保存并关闭。")
 
+    async def on_account_sync(self, event: AccountSyncEvent):
+        """
+        [核弹级更新] 接收富途券商的真实账本，强制覆盖本地沙盒数据！
+        """
+        self.cash = event.cash
+        self.total_assets = event.total_assets
+        
+        # 将真实持仓同步到内存 (需根据你 event.positions 的具体数据结构适配)
+        self.positions = event.positions 
+        
+        logger.info(f"💼 [账本强制对齐] 内存账本已接管真实账户数据 | 总资产: HK${self.total_assets:,.2f} | 仓位标的: {list(self.positions.keys())}")
+        
     def get_positions_value(self) -> float:
         """【核心】实时计算当前总持仓市值"""
         return sum(qty * self.current_prices.get(sym, 0.0) for sym, qty in self.positions.items())
