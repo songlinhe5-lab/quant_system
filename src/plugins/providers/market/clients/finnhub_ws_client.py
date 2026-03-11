@@ -42,7 +42,9 @@ class FinnhubWSClient:
                     
                     # 重新发送订阅
                     for sym in self.subscribed_symbols:
-                        await self._send_subscribe(sym)
+                        # 🌟 防腐层：将系统的 US.AAPL 翻译为 Finnhub 认识的 AAPL
+                        finnhub_symbol = sym.split('.')[-1] if sym.startswith('US.') else sym
+                        await self._send_subscribe(finnhub_symbol)
 
                     async for message in ws:
                         data = json.loads(message)
