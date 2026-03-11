@@ -74,11 +74,10 @@ class MinLevelFilter(logging.Filter):
 
 def setup_global_logger(console_level_str: str = "INFO"):
     """
-    分层渗透式日志引擎：
-    - debug.log: 包含所有 (DEBUG+)
-    - info.log:  包含 INFO, WARNING, ERROR, CRITICAL
-    - warn.log:  包含 WARNING, ERROR, CRITICAL
-    - error.log: 仅包含 ERROR, CRITICAL
+    分层渗透式日志引擎 (绑定控制台级别控制开关)：
+    - console_level == DEBUG: 输出所有 log 文件。
+    - console_level == INFO:  输出 info.log, warn.log, error.log (禁用 debug.log)。
+    - console_level == WARN:  输出 warn.log, error.log (禁用 debug/info.log)。
     """
     log_dir = "logs"
     os.makedirs(log_dir, exist_ok=True)
@@ -86,12 +85,15 @@ def setup_global_logger(console_level_str: str = "INFO"):
     log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     formatter = logging.Formatter(log_format)
     
-    # 1. 核心底座：接管根 Logger 并设为最低级别
+    # 1. 解析控制台等级作为全局“最小可见”阈值
+    console_level = getattr(logging, console_level_str.upper(), logging.INFO)
+    
+    # 2. 核心底座：接管根 Logger 并设为最低级别
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.DEBUG) 
     root_logger.handlers.clear()
 
-    # 2. 辅助工具：创建按等级过滤的 Handler
+    # 3. 辅助工具：创建按等级过滤的 Handler
     def create_filtered_handler(filename: str, level: int):
         filepath = os.path.join(log_dir, filename)
         handler = TimedRotatingFileHandler(
@@ -103,23 +105,26 @@ def setup_global_logger(console_level_str: str = "INFO"):
         )
         handler.suffix = "%Y-%m-%d"
         handler.setFormatter(formatter)
-        # 🌟 关键：这里直接设置 Handler 的 Level，它会自动包含该级别及以上的所有日志
         handler.setLevel(level) 
         return handler
 
     # ==========================================
-    # 🚰 挂载 4 级渗透式物理落盘通道
+    # 🚰 挂载渗透式物理落盘通道 (带动态门槛检查)
     # ==========================================
-    # 包含了宇宙万物，最详尽的资产轨迹
-    root_logger.addHandler(create_filtered_handler("debug.log", logging.DEBUG))
     
-    # 包含系统启停、成交、以及所有的异常警报
-    root_logger.addHandler(create_filtered_handler("info.log", logging.INFO))
+    # 🌟 关键逻辑：仅当 console_level 低于或等于目标文件等级时，才挂载该 Handler
+    # 例如：如果 console_level 是 INFO(20)，那么 DEBUG(10) 的文件就不会被挂载
     
-    # 包含限流、网络波动、以及严重的执行失败
-    root_logger.addHandler(create_filtered_handler("warn.log", logging.WARNING))
+    if console_level <= logging.DEBUG:
+        root_logger.addHandler(create_filtered_handler("debug.log", logging.DEBUG))
     
-    # 专门用于排查系统崩溃和致命断网
+    if console_level <= logging.INFO:
+        root_logger.addHandler(create_filtered_handler("info.log", logging.INFO))
+    
+    if console_level <= logging.WARNING:
+        root_logger.addHandler(create_filtered_handler("warn.log", logging.WARNING))
+        
+    # Error 级别始终挂载，作为最后的黑匣子
     root_logger.addHandler(create_filtered_handler("error.log", logging.ERROR))
 
     # ==========================================
@@ -127,7 +132,6 @@ def setup_global_logger(console_level_str: str = "INFO"):
     # ==========================================
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
-    console_level = getattr(logging, console_level_str.upper(), logging.INFO)
     console_handler.setLevel(console_level)
     root_logger.addHandler(console_handler)
 
@@ -141,7 +145,9 @@ def setup_global_logger(console_level_str: str = "INFO"):
     # 策略心跳保持 INFO，不让 DEBUG 刷屏
     logging.getLogger("AIAgentStrategy").setLevel(logging.INFO)
 
-    logging.info(f"📝 渗透式日志系统已点火：Debug(ALL) | Info(>=INFO) | Warn(>=WARN) | Error(>=ERROR)")
+    status_msg = f"📝 渗透式日志引擎点火！控制台级别: {console_level_str} | "
+    active_logs = [h.baseFilename.split('/')[-1] for h in root_logger.handlers if isinstance(h, TimedRotatingFileHandler)]
+    logging.info(status_msg + f"活跃文件: {', '.join(active_logs)}")
 async def main():
     # 🚨 1. 优先读取配置文件 (必须最先执行！)
     try:
