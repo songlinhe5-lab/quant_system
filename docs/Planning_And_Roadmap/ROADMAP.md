@@ -65,6 +65,9 @@
 
 [x] 4.1 漏斗式防弹风控 (Simple Risk)：实现“高频发单冷却锁”、“禁止裸卖空法则”，强制阻断 AI 幻觉下单。
 [ ] 4.2 高阶资金防护锁 (Advanced Risk)：单日最大回撤拔网线机制、单一标的极值仓位锁 (Position Sizing)。
+  [ ] 4.2.1 高阶动态风控 (Advanced Risk):
+  引入 VaR 风险价值模型。
+  动态对冲机制: 实现基于反指 ETF (SQQQ/7500.HK) 的自动保护伞，抵御系统性崩盘。
 [x] 4.3 盘后资产可视化 (Performance Tracker)：彻底摒弃内存列表缓顾，改为关机时直连 DB 提取全量时序数据。异步挂载 YFinance 拉取基准指数 (如 ^HSI)，实现异构时间轴智能对齐与时区剥离。实时计算 Alpha 超额收益与最大回撤 (MDD)，输出机构级暗黑风双曲线战报。
 [x] 4.4 防吸费智能生物钟 (Smart Scheduler)：向系统注入全球交易所作息表，休市期物理切断 AI 唤醒脉冲，保护大模型 Token 余额。
 [x] 4.5 全息实盘监控大屏 (Live Telemetry Dashboard)
@@ -85,6 +88,9 @@
 [x] 5.1 AI 意识流执行中枢 (AIAgentStrategy)：漏斗式唤醒器（时间+异动双轨驱动），解析大模型意图并生成 SignalEvent。
 [x] 5.2 深度特征工程引擎 (Feature Engine)：将 Tick 转化为 SMA 多空排列、动量、成交量激增比 (Volume Surge) 等高维金融语义特征。
 [ ] 5.3 AI Skill 原子工具箱 (Agentic Tools)：为模型配备外部工具（如 get_financial_report, search_macro_news），实现从被动预测向主动投研的 Agent 跨越。
+  [ ] 5.3.1 异构情报分析员 (Heterogeneous Agents):
+  EarningsHacker: 接入财报日历，自动解析 PDF 财报与预期差。
+  MacroVigilante: 实时监控宏观指标，对冲流动性风险。
 [x] 5.4 决策血缘审计台 (Auditor)：将 AI 的 Prompt、隐层思维与最终实际盈亏关联入库，沉淀私有量化语料。
 [x] 5.5 RAG 驱动的自我反思网络 (Self-Reflective RAG Evolution)
 痛点：大模型每次推理缺乏连续记忆，无法从过去的亏损中吸取教训。
@@ -107,11 +113,16 @@
 [ ] 6.6 期权与衍生品对冲网络 (Options & Derivatives Hedging)
 痛点：单做多头现货，夏普比率存在物理极限，无法抵抗系统性大跌。
 演进：接入期权链数据与希腊字母计算引擎。当重仓现货时，自动买入对应比例 Put Option 进行 Delta 中性对冲，实现稳取 Alpha 的绝对防弹衣。
+  [ ] 6.6.1 衍生品战区 (Derivatives Lab):
+  实现 Options_Sizer：在高胜率信号下，自动执行“期权替代正股”策略，榨取 Gamma 收益。
 
 🔬 第七阶段：高保真回测平行宇宙 (High-Fidelity Backtest Engine)
 目标：在沙盒中以 10000 倍速重演历史，保证 0 未来函数与极其苛刻的真实环境拟真。
 
 [ ] 7.1 事件驱动回测引擎 (EDA Backtester)：复用现存总线与策略逻辑，仅替换底层时钟与数据源，确保回测与实盘代码 100% 同源，消灭回测造假。
+  [ ] 7.1.1 全真事件驱动回测 (High-Fidelity EDA Backtest):
+  时空重播引擎: 完美模拟 10 档买卖盘滑点与 50ms 网络延迟。
+  经验验证器: 跑通“反思-优化-再回测”的闭环，量化“反思能力”对收益的实际贡献率。
 [ ] 7.2 撮合引擎滑点与延迟模拟 (Matching Engine Simulator)：引入基于历史十档盘口 (Order Book) 的真实撮合模拟与网络延迟惩罚，压测真实夏普比率。
 
 🧬 第八阶段：自我进化与私有模型 (LLMOps)
@@ -149,7 +160,10 @@
 📌 v0.3 - Awakening (觉醒)：Futu v10 引擎升级 + AI 决策、交易执行与盘后 Alpha 结算全闭环。（✅ 已完成）
 📌 v0.4 - Evolution (进化)：引入 SQLite-Vec 向量检索，实现 AI 盘后反思与 RAG 经验记忆。（✅ 已完成）
 📌 v0.5 - Telemetry (全知)：全息战略指挥室大屏、双 Y 轴波动归因与券商真实账本对齐。（✅ 已完成）
-📌 v0.6 - Aegis & Swarm (神盾与蜂群)：RiskPipeline 管线化风控、凯利公式动态仓位与多智能体议会制博弈。（📍 下一阶段目标）
+📌 v0.6 - Aegis & Swarm (神盾与蜂群)：RiskPipeline 管线化风控、凯利公式动态仓位与多智能体议会制博弈。（✅ 已完成）
+📌 v0.6.3 (当前): 权力平衡 —— 实现“黑天鹅预言家”的一票否决权（为选项 A 铺路）。
+📌 v0.6.4: 注码革命 —— 结合 AI 置信度与凯利公式动态计算股数（为选项 B 铺路）。
+📌 v0.6.5: 情绪感官 —— 让“嗅探犬”阅读新闻流并影响决策。
 📌 v0.7 - Micro-structure (微观世界)：高级订单管理状态机、部分成交处理与 TWAP/VWAP 隐蔽执行算法。
 📌 v0.8 - Multiverse (平行宇宙)：高保真事件驱动回测引擎，实现 100% 盘实同源的 10000 倍速时空回放。
 📌 v0.9 - WorldQuant (截面猎手)：全球跨市场路由拓展，融合 101 传统量价 Alpha 因子与 AI 大模型。

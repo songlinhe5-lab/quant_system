@@ -74,9 +74,11 @@ class MinLevelFilter(logging.Filter):
 
 def setup_global_logger(console_level_str: str = "INFO"):
     """
-    4 级物理分片日志引擎：
-    - 屏幕输出：受命令行 --log-level 控制
-    - 文件存储：严格分流至 debug.log, info.log, warn.log, error.log
+    分层渗透式日志引擎：
+    - debug.log: 包含所有 (DEBUG+)
+    - info.log:  包含 INFO, WARNING, ERROR, CRITICAL
+    - warn.log:  包含 WARNING, ERROR, CRITICAL
+    - error.log: 仅包含 ERROR, CRITICAL
     """
     log_dir = "logs"
     os.makedirs(log_dir, exist_ok=True)
@@ -84,14 +86,13 @@ def setup_global_logger(console_level_str: str = "INFO"):
     log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     formatter = logging.Formatter(log_format)
     
-    # 1. 接管系统的根 Logger，把底座门槛降到最低 (DEBUG)
-    # 这样所有级别的日志都能流入我们的分发管道
+    # 1. 核心底座：接管根 Logger 并设为最低级别
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.DEBUG)
+    root_logger.setLevel(logging.DEBUG) 
     root_logger.handlers.clear()
 
-    # 2. 封装按天滚动的 Handler 生成器
-    def create_handler(filename: str, filter_obj: logging.Filter):
+    # 2. 辅助工具：创建按等级过滤的 Handler
+    def create_filtered_handler(filename: str, level: int):
         filepath = os.path.join(log_dir, filename)
         handler = TimedRotatingFileHandler(
             filename=filepath, 
@@ -102,52 +103,45 @@ def setup_global_logger(console_level_str: str = "INFO"):
         )
         handler.suffix = "%Y-%m-%d"
         handler.setFormatter(formatter)
-        handler.addFilter(filter_obj) # 挂载精准路由器
+        # 🌟 关键：这里直接设置 Handler 的 Level，它会自动包含该级别及以上的所有日志
+        handler.setLevel(level) 
         return handler
 
     # ==========================================
-    # 🚰 挂载 4 级物理落盘通道
+    # 🚰 挂载 4 级渗透式物理落盘通道
     # ==========================================
-    # 纯净的 DEBUG 流 (行情 Tick、特征计算细节)
-    root_logger.addHandler(create_handler("debug.log", ExactLevelFilter(logging.DEBUG)))
+    # 包含了宇宙万物，最详尽的资产轨迹
+    root_logger.addHandler(create_filtered_handler("debug.log", logging.DEBUG))
     
-    # 纯净的 INFO 流 (买卖点、系统启停、新闻推送)
-    root_logger.addHandler(create_handler("info.log", ExactLevelFilter(logging.INFO)))
+    # 包含系统启停、成交、以及所有的异常警报
+    root_logger.addHandler(create_filtered_handler("info.log", logging.INFO))
     
-    # 纯净的 WARNING 流 (API 限流、网络波动)
-    root_logger.addHandler(create_handler("warn.log", ExactLevelFilter(logging.WARNING)))
+    # 包含限流、网络波动、以及严重的执行失败
+    root_logger.addHandler(create_filtered_handler("warn.log", logging.WARNING))
     
-    # 致命错误流 (ERROR 和 CRITICAL，代码崩溃、断网)
-    root_logger.addHandler(create_handler("error.log", MinLevelFilter(logging.ERROR)))
+    # 专门用于排查系统崩溃和致命断网
+    root_logger.addHandler(create_filtered_handler("error.log", logging.ERROR))
 
     # ==========================================
-    # 🖥️ 挂载终端屏幕输出通道 (Console)
+    # 🖥️ 终端控制台输出 (Console)
     # ==========================================
-    console_handler = logging.StreamHandler()
+    console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
     console_level = getattr(logging, console_level_str.upper(), logging.INFO)
-    console_handler.setLevel(console_level) # 屏幕不使用 Filter，使用原生层级拦截
+    console_handler.setLevel(console_level)
     root_logger.addHandler(console_handler)
 
     # ==========================================
     # 🔇 第三方库全局消音器
     # ==========================================
-    # 坚决不让这些库的垃圾 DEBUG 废话污染我们的 debug.log 文件
-    noisy_loggers = [
-        "aiosqlite", 
-        "yfinance", 
-        "urllib3", 
-        "peewee", 
-        "websockets",
-        "futu"
-    ]
+    noisy_loggers = ["aiosqlite", "yfinance", "urllib3", "peewee", "websockets", "futu", "matplotlib"]
     for logger_name in noisy_loggers:
         logging.getLogger(logger_name).setLevel(logging.WARNING)
 
-    # 如果觉得策略的 3 秒心跳太烦，强行把它提权到 INFO 级别，不进 debug.log
+    # 策略心跳保持 INFO，不让 DEBUG 刷屏
     logging.getLogger("AIAgentStrategy").setLevel(logging.INFO)
 
-    logging.info(f"⚙️ 终端输出: {console_level_str} | 已启动 4 级物理日志分片 [debug/info/warn/error]")
+    logging.info(f"📝 渗透式日志系统已点火：Debug(ALL) | Info(>=INFO) | Warn(>=WARN) | Error(>=ERROR)")
 async def main():
     # 🚨 1. 优先读取配置文件 (必须最先执行！)
     try:
