@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 from datetime import datetime
 from pathlib import Path
@@ -53,7 +54,6 @@ def log_api_usage(model_name, prompt_tokens, candidate_tokens=0):
         "cost_usd": round(cost, 6)
     }
     
-    # 确保 logs 目录存在
     os.makedirs(os.path.dirname(STATS_FILE), exist_ok=True)
     df = pd.DataFrame([data])
     df.to_csv(STATS_FILE, mode='a', index=False, header=not Path(STATS_FILE).exists())
@@ -82,7 +82,6 @@ async def _generate_reflection(session: aiohttp.ClientSession, action, symbol, r
         "generationConfig": {"responseMimeType": "application/json"}
     }
     
-    # 🌟 引入带指数退避的有限重试
     for attempt in range(max_retries):
         try:
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
@@ -127,9 +126,7 @@ async def _generate_embedding(session: aiohttp.ClientSession, text: str, max_ret
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 data = await resp.json()
                 if 'embedding' in data and 'values' in data['embedding']:
-                    # 估算 Embedding 的 input tokens (约等于字符数/4)
                     log_api_usage(EMBED_MODEL, len(text) // 4, 0)
-                    
                     vector = data['embedding']['values']
                     return np.array(vector, dtype=np.float32).tobytes()
                     
@@ -147,28 +144,34 @@ async def _generate_embedding(session: aiohttp.ClientSession, text: str, max_ret
     print("      ❌ [向量生成] 达到最大重试次数，放弃本次生成。")
     return None
 
-async def backfill():
-    print("🚀 启动历史决策回填作业...")
+async def backfill(target_market: str):
+    print(f"🚀 启动 [{target_market}] 战区历史决策回填作业...")
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     
-    cursor.execute("""
+    # 🌟 核心改造：根据传入的 target_market 动态生成 SQL 过滤条件
+    query = """
         SELECT id, symbol, action, market_context, original_reasoning 
         FROM ai_decision_memory 
-        WHERE post_reflection IS NULL OR lesson_extracted = 'No lesson'
-    """)
+        WHERE (post_reflection IS NULL OR lesson_extracted = 'No lesson')
+    """
+    params = ()
+    
+    if target_market != "ALL":
+        # 利用 LIKE 'US.%' 或 LIKE 'HK.%' 来精准过滤
+        query += " AND symbol LIKE ?"
+        params = (f"{target_market}.%",)
+        
+    cursor.execute(query, params)
     rows = cursor.fetchall()
-    print(f"🔍 找到 {len(rows)} 条未复盘记录。")
+    print(f"🔍 找到 {len(rows)} 条未复盘的 [{target_market}] 记录。")
     
     if not rows:
-        print("✅ 无需回填。")
+        print("✅ 该战区当前无待反思数据。")
         conn.close()
         return
 
     # 💡 滴流阀门基准间隔：8.5秒。
-    # 一条记录包含 2 次请求 (生成 + 向量)。
-    # 加上 API 本身耗时约 1.5s，每条总耗时约 10s。
-    # 6条/分钟 = 12请求/分钟，完美低于 15 RPM 限制。
     BASE_DELAY = 8.5
 
     async with aiohttp.ClientSession() as session:
@@ -205,8 +208,7 @@ async def backfill():
             except Exception as e:
                 print(f"   ❌ 第 {db_id} 条处理失败: {e}")
             finally:
-                # 🛡️ 【核心滴流控制】：无论成功、失败还是抛错，走完一轮必须强制睡 8.5 秒！
-                # 这是保护 15 RPM 额度不被瞬间打穿的终极防线。
+                # 🛡️ 【核心滴流控制】保护额度
                 await asyncio.sleep(BASE_DELAY)
 
     conn.close()
@@ -232,4 +234,16 @@ def print_billing_report():
     print("🎉 所有历史记录复盘完成！数据库已更新。")
 
 if __name__ == "__main__":
-    asyncio.run(backfill())
+    # 🌟 核心改造：引入 argparse 处理命令行入参
+    parser = argparse.ArgumentParser(description="Cyber-WallStreet 跨时区反思引擎")
+    parser.add_argument(
+        "--market", 
+        type=str, 
+        required=True, 
+        choices=["HK", "US", "ALL"], 
+        help="指定要执行反思的市场战区 (HK: 港股, US: 美股, ALL: 全部)"
+    )
+    args = parser.parse_args()
+
+    # 启动协程并传入市场参数
+    asyncio.run(backfill(args.market))
