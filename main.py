@@ -168,11 +168,11 @@ async def main():
     reg = PluginRegistry(bus, ctx)
 
     # 3. 注册控制台监听器
-    # async def on_tick(event: TickEvent):
-    #     e = event.entity
-    #     logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {e.engine:10} | 时间: {e.datetime_str}")
+    async def on_tick(event: TickEvent):
+        e = event.entity
+        logger.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 引擎: {e.engine:10} | 时间: {e.datetime_str}")
 
-    # bus.subscribe(TickEvent, on_tick)
+    bus.subscribe(TickEvent, on_tick)
 
     # 4. 装配并启动
     reg.load_from_config(config)
