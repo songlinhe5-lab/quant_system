@@ -25,6 +25,8 @@ class MemoryPortfolio(BaseComponent):
         self.current_prices: Dict[str, float] = {} # 最新行情缓存
         self.fee_engine = FeeEngine()
         self._snapshot_task = None
+        self.hk_assets = 0.0
+        self.us_assets = 0.0
         
         # 🌟 增加这一行，订阅券商的真实账本同步事件
         self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
@@ -53,7 +55,9 @@ class MemoryPortfolio(BaseComponent):
         
         # 修正：通过动态方法计算总资产，避免覆盖类属性
         current_assets = self.get_total_assets()
-        logger.info(f"💼 [账本强制对齐] 内存账本已接管真实账户数据 | 总资产: HK${current_assets:,.2f} | 仓位标的: {list(self.positions.keys())}")
+        self.hk_assets = getattr(event, 'hk_assets', 0.0)
+        self.us_assets = getattr(event, 'us_assets', 0.0)
+        logger.info(f"💼 [账本强制对齐] 内存账本已接管真实账户数据 | 总资产: HK${current_assets:,.2f} | 美元: ${self.us_assets:,.2f} | 港币: HK${self.hk_assets:,.2f} | 持仓位标的: {list(self.positions.keys())}")
         
     def get_positions_value(self) -> float:
         """【核心】实时计算当前总持仓市值"""
@@ -112,11 +116,13 @@ class MemoryPortfolio(BaseComponent):
             total_assets=t_assets,
             cash=self.cash,
             positions_value=p_val,
-            positions=self.positions.copy()  # 🌟 核心新增：让快照事件携带持仓字典！
+            positions=self.positions.copy(),  # 🌟 核心新增：让快照事件携带持仓字典！
+            hk_assets=self.hk_assets,
+            us_assets=self.us_assets
         )
         self.event_bus.publish(snapshot)
         if is_immediate:
             logger.debug(f"📸 [ 实时快照 ] 交易触发净值存盘: ${t_assets:,.2f}")
 
     def _print_status(self):
-        logger.info(f"📊 [账户透视] 总净值: ${self.get_total_assets():,.2f} | 现金: ${self.cash:,.2f}")
+        logger.info(f"📊 [账户透视] 总净值: ${self.get_total_assets():,.2f} | 现金: ${self.cash:,.2f} | 美元: ${self.us_assets:,.2f} | 港币: HK${self.hk_assets:,.2f}")

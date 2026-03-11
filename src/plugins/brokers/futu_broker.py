@@ -311,7 +311,9 @@ class FutuBroker(BaseComponent):
             cash=total_usd_cash,
             market_val=total_usd_assets - total_usd_cash,
             total_assets=total_usd_assets,
-            positions=merged_positions
+            positions=merged_positions,
+            hk_assets=wallet["HKD"]["assets"],
+            us_assets=wallet["USD"]["assets"]
         )
         self.event_bus.publish(sync_event) # type: ignore
 

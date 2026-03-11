@@ -15,6 +15,12 @@ class DataRecorder(BaseComponent):
         self.event_bus.subscribe(SignalEvent, self.on_signal)
         self.event_bus.subscribe(FillEvent, self.on_fill)
         self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_snapshot)
+        try: await self.context.db.execute("ALTER TABLE account_history ADD COLUMN positions TEXT DEFAULT '{}'")
+        except Exception: pass
+        try: await self.context.db.execute("ALTER TABLE account_history ADD COLUMN hk_assets REAL DEFAULT 0")
+        except Exception: pass
+        try: await self.context.db.execute("ALTER TABLE account_history ADD COLUMN us_assets REAL DEFAULT 0")
+        except Exception: pass
         logger.info("💽 独立数据刻录机 (DataRecorder) 已启动，全天候监听并落盘...")
 
     async def shutdown(self):
@@ -83,14 +89,21 @@ class DataRecorder(BaseComponent):
     async def on_snapshot(self, event: PortfolioSnapshotEvent):
         if not (hasattr(self.context, 'db') and self.context.db):
             return
+        
+        # 🌟 把字典序列化为 JSON 字符串
+        pos_str = json.dumps(event.positions) if hasattr(event, 'positions') else "{}"
+        hk_a = getattr(event, 'hk_assets', 0.0)
+        us_a = getattr(event, 'us_assets', 0.0)
             
         try:
             insert_sql = """
-                INSERT INTO account_history (timestamp, total_assets, cash, positions_value)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO account_history (timestamp, total_assets, cash, positions_value, positions, hk_assets, us_assets)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
             """
             await self.context.db.execute(insert_sql, (
-                event.timestamp, event.total_assets, event.cash, event.positions_value
+                event.timestamp, event.total_assets, event.cash, event.positions_value,
+                pos_str,  # 👈 新增的持仓数据
+                hk_a, us_a
             ))
         except Exception as e:
             logger.error(f"❌ [数据刻录] 记录 Snapshot 失败: {e}", exc_info=True)

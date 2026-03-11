@@ -163,6 +163,8 @@ class AccountSyncEvent(BaseEvent):
     market_val: float        # 真实持仓市值
     total_assets: float      # 真实总资产
     positions: Dict[str, int] # 真实持仓字典，格式: {"HK.00700": 100, "HK.03690": 200}
+    hk_assets: float = 0.0
+    us_assets: float = 0.0
     
 @dataclass
 class PortfolioSnapshotEvent(BaseEvent):
@@ -172,6 +174,8 @@ class PortfolioSnapshotEvent(BaseEvent):
     positions_value: float   # 此时的股票持仓总市值
     # 🌟 新增这行，让快照事件可以携带持仓字典！
     positions: Dict[str, int] = field(default_factory=dict)
+    hk_assets: float = 0.0
+    us_assets: float = 0.0
     
 @dataclass
 class ActiveOrdersSyncEvent(BaseEvent):
