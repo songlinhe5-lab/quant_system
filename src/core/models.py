@@ -170,6 +170,8 @@ class PortfolioSnapshotEvent(BaseEvent):
     total_assets: float      # 此时的总资产(现金+股票市值)
     cash: float              # 此时的可用现金
     positions_value: float   # 此时的股票持仓总市值
+    # 🌟 新增这行，让快照事件可以携带持仓字典！
+    positions: Dict[str, int] = field(default_factory=dict)
     
 @dataclass
 class ActiveOrdersSyncEvent(BaseEvent):

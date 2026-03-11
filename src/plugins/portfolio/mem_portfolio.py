@@ -36,6 +36,11 @@ class MemoryPortfolio(BaseComponent):
         logger.info(f"💼 内存账本已启动 | 初始资金: ${self.initial_cash:,.2f} | 快照频率: {self.snapshot_interval}s")
 
     async def shutdown(self) -> None:
+        logger.info("💼 内存账本准备下线...")
+        
+        # 🌟 核心修复：死前大喊一声，确保最后一刻的资产状态被绝对定格
+        await self._broadcast_snapshot(is_immediate=True)
+        
         if self._snapshot_task:
             self._snapshot_task.cancel()
         self._print_status() # 退出前打印最后状态
@@ -106,7 +111,8 @@ class MemoryPortfolio(BaseComponent):
             timestamp=self.context.now_ts,
             total_assets=t_assets,
             cash=self.cash,
-            positions_value=p_val
+            positions_value=p_val,
+            positions=self.positions.copy()  # 🌟 核心新增：让快照事件携带持仓字典！
         )
         self.event_bus.publish(snapshot)
         if is_immediate:
