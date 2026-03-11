@@ -13,7 +13,7 @@ import numpy as np
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
 from src.core.component import BaseComponent
 from src.core.models import (
-    HistoryDataRequestEvent, MarketHistoryEvent, StockEntity, SubscribeRequestEvent, 
+    HistoryDataRequestEvent, MarketHistoryEvent, PortfolioSnapshotEvent, StockEntity, SubscribeRequestEvent, 
     TickEvent, SignalEvent, ActionType, FillEvent
 )
 from src.plugins.strategies.feature_engine import FeatureEngine
@@ -90,6 +90,8 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.subscribe(TickEvent, self.on_tick)
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         self.event_bus.subscribe(FillEvent, self.on_fill)
+        # 🌟 修复脑裂：强制大脑监听中央账本快照
+        self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_portfolio_snapshot)
         
         logger.info(f"🤖 AI 战略内阁已就绪 (Tick驱动模式) | 模型: {self.model_name} | 思考冷却: {self.meeting_cooldown}s | 部署探员: {len(self.agents)}名")
         
@@ -196,6 +198,22 @@ class AIAgentStrategy(BaseComponent):
                 self.positions[symbol] -= event.filled_quantity
                 logger.info(f"💼 [大脑内账] {symbol} 卖出成交 {event.filled_quantity}，当前持有: {self.positions[symbol]}")
 
+    # ==========================================
+    # 🧠 神经元 1.5：大脑记忆与真实账本强制对齐
+    # ==========================================
+    async def on_portfolio_snapshot(self, event: PortfolioSnapshotEvent) -> None:
+        """📸 接收系统账本快照，纠正大脑持仓记忆（解决幽灵空仓问题）"""
+        if not hasattr(event, 'positions'):
+            return
+            
+        for sym in self.watch_list:
+            real_pos = event.positions.get(sym, 0)
+            
+            # 如果发现大脑的记忆和真实账本不一致，强行纠正！
+            if self.positions.get(sym) != real_pos:
+                logger.debug(f"🔄 [记忆同步] 纠正 {sym} 认知仓位: {self.positions.get(sym)} -> 真实仓位: {real_pos}")
+                self.positions[sym] = real_pos
+                
     # ==========================================
     # 🧠 神经元 2：思考执行层 (异步脱离)
     # ==========================================
