@@ -82,7 +82,14 @@ def setup_global_logger(console_level_str: str = "INFO"):
     log_dir = "logs"
     os.makedirs(log_dir, exist_ok=True)
     
-    log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    # log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    # %(name)-20s: 模块名左对齐，强制占 20 个字符 (适配最长的 AKShareNewsProvider)
+    # %(levelname)-7s: 日志级别左对齐，强制占 7 个字符 (适配最长的 WARNING)
+    # log_format = '%(asctime)s | %(name)-20s | %(levelname)-7s | %(message)s'
+    # 2. 极简格式定义：
+    # %(levelname)-4.4s: 左对齐，最多只留4个字母 (INFO, WARN, ERRO, DEBU)
+    # %(name)-14.14s: 左对齐，最多只留14个字母 (超出自动截断，比如 AKShareNewsPr)
+    log_format = '%(asctime)s | %(levelname)-4.4s | %(name)-14.14s | %(message)s'
     formatter = logging.Formatter(log_format)
     
     # 1. 解析控制台等级作为全局“最小可见”阈值
