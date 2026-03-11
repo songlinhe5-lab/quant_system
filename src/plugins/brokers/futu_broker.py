@@ -221,73 +221,96 @@ class FutuBroker(BaseComponent):
         else:
             logger.error(f"❌ {market_key} 发单被拒: {data}")
 
-    def _process_futu_order_update(self, futu_order_data):
-        if not isinstance(futu_order_data, pd.DataFrame): return
-        
-        for _, row in futu_order_data.iterrows():
-            status = row['order_status']
-            if status == 'FILLED_ALL':
-                # 🌟 修复：不再盲目替换 US.，而是交给下游统一处理全代码
-                symbol = row['code'] 
-                fill_price = float(row['dealt_avg_price'])
-                fill_qty = int(row['dealt_qty'])
-                direction = ActionType.BUY if row['trd_side'] == 'BUY' else ActionType.SELL
-                
-                logger.info(f"💰 订单成交回报! {direction} {symbol} @ {fill_price} 数量: {fill_qty}")
-                
-                fill_event = FillEvent(
-                    timestamp=self.context.now_ts,
-                    source_plugin="FutuBroker",
-                    order_id=row['order_id'],
-                    symbol=symbol,
-                    filled_price=fill_price,
-                    filled_quantity=fill_qty,
-                    action=direction,
-                    commission=fill_price * fill_qty * 0.0005 
-                )
-                self.event_bus.publish(fill_event)
-
     def _sync_account_and_positions(self):
-        """🌟 聚合双核引擎：分别拉取 HK 和 US 账户并合并"""
+        """🌟 全账户 X光扫描：遍历当前环境下的所有子账户并聚合 (修复币种 N/A 与持仓透视)"""
         if not self.trd_ctxs: return
 
-        logger.info("🔄 [账本同步] 正在聚合跨市场 (HK/US) 绝对账本...")
+        logger.info(f"🔄 [账本同步] 正在启动全维度 X光扫描 (环境: {self.trd_env})...")
         
-        total_cash = 0.0
-        total_mkt_val = 0.0
-        total_assets_merged = 0.0
+        # 1. 设立多币种资金桶
+        wallet = {"HKD": {"cash": 0.0, "assets": 0.0}, "USD": {"cash": 0.0, "assets": 0.0}}
         merged_positions = {}
-
-        # 遍历所有挂载的市场通道进行查询
+        
+        # 固化参考汇率（本位币 USD）
+        USD_TO_HKD_RATE = 7.82  
+        processed_acc_ids = set()
+        
         for market, ctx in self.trd_ctxs.items():
-            # 1. 查资金 (注意：富途多市场账户资金可能是统一结算的，为了防止重复加总，需要做判断，这里做简化处理合并)
-            ret_acc, data_acc = ctx.accinfo_query(trd_env=self.trd_env, acc_id=self.acc_id)
-            if ret_acc == 0 and isinstance(data_acc, pd.DataFrame) and not data_acc.empty:
-                # 如果是统一账户，实际上任意一个 ctx 取回来的 cash 都是一样的
-                total_cash = float(data_acc.iloc[0]['cash'])
-                total_assets_merged = float(data_acc.iloc[0]['total_assets'])
+            # 获取账户列表
+            ret_acc_list, data_acc_list = ctx.get_acc_list()
             
-            # 2. 查该市场的持仓
-            ret_pos, data_pos = ctx.position_list_query(trd_env=self.trd_env, acc_id=self.acc_id)
-            if ret_pos == 0 and isinstance(data_pos, pd.DataFrame) and not data_pos.empty:
-                for _, row in data_pos.iterrows():
-                    symbol = row['code']
-                    qty = int(row['qty'])
-                    if qty > 0: 
-                        merged_positions[symbol] = qty
+            if ret_acc_list != RET_OK or data_acc_list.empty:
+                logger.warning(f"⚠️ [账本同步] 无法获取 {market} 市场账户列表，降级使用默认 acc_id: {self.acc_id}")
+                valid_accs = [self.acc_id]
+            else:
+                env_str = 'SIMULATE' if self.trd_env == TrdEnv.SIMULATE else 'REAL'
+                valid_accs = data_acc_list[data_acc_list['trd_env'] == env_str]['acc_id'].tolist()
 
-        logger.info(f"💼 [聚合全球账本] 购买力/现金: ${total_cash:,.2f} | 预估总资产: ${total_assets_merged:,.2f}")
+            for a_id in valid_accs:
+                if a_id in processed_acc_ids: continue
+                processed_acc_ids.add(a_id)
+                
+                # ==========================================
+                # 💰 查资金 (彻底修复 N/A 幽灵币种)
+                # ==========================================
+                ret_acc, data_acc = ctx.accinfo_query(trd_env=self.trd_env, acc_id=a_id)
+                if ret_acc == 0 and not data_acc.empty:
+                    # 强行提取币种字符串
+                    raw_curr = str(data_acc.iloc[0].get('currency', '')).upper()
+                    
+                    # 强制归类判断
+                    if 'USD' in raw_curr:
+                        currency = 'USD'
+                    elif 'HKD' in raw_curr:
+                        currency = 'HKD'
+                    else:
+                        # 🌟 兜底绝杀：如果富途传回 N/A 或空，根据当前连接的通道强制分配！
+                        currency = 'USD' if market == 'US' else 'HKD'
+                    
+                    wallet[currency]["cash"] += float(data_acc.iloc[0]['cash'])
+                    wallet[currency]["assets"] += float(data_acc.iloc[0]['total_assets'])
+                    
+                    logger.debug(f"💰 [资金并入] 市场 {market} | 账户 {a_id} -> 强制识别为 {currency} (现金: {float(data_acc.iloc[0]['cash']):.2f})")
+
+                # ==========================================
+                # 📦 查持仓 (增加单账户持仓明细播报)
+                # ==========================================
+                ret_pos, data_pos = ctx.position_list_query(trd_env=self.trd_env, acc_id=a_id)
+                if ret_pos == 0 and not data_pos.empty:
+                    account_positions = {}
+                    for _, row in data_pos.iterrows():
+                        symbol = row['code']
+                        qty = int(row['qty'])
+                        if qty > 0: 
+                            merged_positions[symbol] = merged_positions.get(symbol, 0) + qty
+                            account_positions[symbol] = qty
+                            
+                    # 🌟 只要这个账户有股票，立刻单独打印出来！
+                    if account_positions:
+                        logger.info(f"📦 [单账户透视] 发现账户 {a_id} ({market}) 藏有股票: {account_positions}")
+                            
+        # ==========================================
+        # 💱 汇率折算与最终播报 (USD本位)
+        # ==========================================
+        total_usd_assets = wallet["USD"]["assets"] + (wallet["HKD"]["assets"] / USD_TO_HKD_RATE)
+        total_usd_cash = wallet["USD"]["cash"] + (wallet["HKD"]["cash"] / USD_TO_HKD_RATE)
+        
+        logger.info(f"💼 [资产分列] 🇺🇸 美元通证: 现金 ${wallet['USD']['cash']:,.2f} | 资产 ${wallet['USD']['assets']:,.2f}")
+        logger.info(f"💼 [资产分列] 🇭🇰 港币通证: 现金 HK${wallet['HKD']['cash']:,.2f} | 资产 HK${wallet['HKD']['assets']:,.2f}")
+        logger.info(f"🌐 [统一账本] 折算总净值 (USD本位): ${total_usd_assets:,.2f}")
+        
         if merged_positions:
-            logger.info(f"📦 [聚合持仓雷达] {merged_positions}")
+            logger.info(f"🎯 [全维度雷达持仓总计] {merged_positions}")
         else:
-            logger.info("📦 [聚合持仓雷达] 当前空仓。")
+            logger.info("🎯 [全维度雷达持仓总计] 当前绝对空仓。")
             
+        # 🚀 推送给系统总线
         sync_event = AccountSyncEvent(
             event_id=f"SYNC_{int(time.time()*1000)}",
             source_plugin="FutuBroker",
-            cash=total_cash,
-            market_val=total_assets_merged - total_cash,
-            total_assets=total_assets_merged,
+            cash=total_usd_cash,
+            market_val=total_usd_assets - total_usd_cash,
+            total_assets=total_usd_assets,
             positions=merged_positions
         )
         self.event_bus.publish(sync_event) # type: ignore

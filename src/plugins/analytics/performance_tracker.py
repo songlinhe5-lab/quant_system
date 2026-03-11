@@ -36,7 +36,7 @@ class PerformanceTracker(BaseComponent):
         self.data_points_count += 1
         # 🌟 核心：不仅打印，还要把最后一次的持仓缓存下来，留给关机画图用
         self.current_positions = event.positions
-        logger.debug(f"📸 [ 资产快照 ] 捕获到总线数据: ${event.total_assets:,.2f}")
+        logger.debug(f"📸 [ 资产快照 ] 捕获到总线数据: ${event.total_assets:,.2f} 持仓数: {len(event.positions)} 持仓: {event.positions}")
 
     async def shutdown(self):
         logger.info("📈 系统下线，正在执行最后的 Alpha/Beta 战绩结算...")
