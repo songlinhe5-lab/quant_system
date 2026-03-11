@@ -311,6 +311,7 @@ class AIAgentStrategy(BaseComponent):
                 {"role": "user", "content": user_prompt}
             ],
             "temperature": 0.1,
+            "response_format": {"type": "json_object"} # 🌟 DeepSeek 绝杀：强制返回 JSON
         }
         if require_json:
             payload["response_format"] = {"type": "json_object"}
@@ -339,8 +340,18 @@ class AIAgentStrategy(BaseComponent):
             
         decision_color = "🟢" if action_str == "BUY" else "🔴" if action_str == "SELL" else "⚪"
         
+        # 🌟 提取大模型决策那一刻的“实盘特征快照”用于日志溯源对账
+        curr_price = features.get("current_price", 0.0)
+        rsi = features.get("RSI_14", 0.0)
+        macd_hist = features.get("MACD_Histogram", 0.0)
+        trend = features.get("Trend_Status", "UNKNOWN")
+        vol_surge = features.get("Volume_Surge_Ratio", 0.0)
+        
+        feature_proof = f"现价:${curr_price} | RSI:{rsi} | MACD柱:{macd_hist} | 趋势:{trend} | 量能激增:{vol_surge}x"
+        
         logger.info(
             f"🧠 [ 意识流转译 | 标的: {symbol} ]\n"
+            f"   ├─ 实盘特征溯源: {feature_proof}\n"
             f"   ├─ 潜意识置信度: {confidence}%\n"
             f"   ├─ 逻辑推理回放: 「{reason}」\n"
             f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"

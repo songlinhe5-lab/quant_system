@@ -132,7 +132,7 @@ class USMarketProvider(BaseComponent):
             await self._sleep_until_market_open()
             if not self.running: break  # 如果在睡眠期间系统关机，直接退出
             
-            logger.info("▶️ [时间管制] 纽约早晨 9:30，Finnhub 实时流引擎点火！")
+            logger.debug("▶️ [时间管制] 纽约早晨 9:30，Finnhub 实时流引擎点火！")
             
             # 开盘了，拉起 WS 连接
             if self.ws_task is None or self.ws_task.done():
