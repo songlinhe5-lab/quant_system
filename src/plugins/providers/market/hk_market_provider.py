@@ -62,7 +62,7 @@ class HKMarketProvider(BaseComponent):
             entity=entity
         )
         self.event_bus.publish(event)
-        logger.debug(f"🌊 [Futu 流] {entity.symbol} @ {entity.price}")
+        # logger.debug(f"🌊 [Futu 流] {entity.symbol} @ {entity.price}")
 
     async def _futu_streaming_engine(self):
         """主引擎：管理连接与退避重试"""

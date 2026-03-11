@@ -22,8 +22,8 @@ logger = logging.getLogger("AIAgentStrategy")
 
 class AIAgentStrategy(BaseComponent):
     """
-    赛博华尔街战略指挥部 (v0.6.2)
-    架构：异步多智能体集群 (The Swarm) + 幕僚长动态路由
+    赛博华尔街战略指挥部 (v0.6.3 - 全事件驱动架构)
+    架构：Tick闪电驱动 + 异步多智能体集群 (The Swarm) + 幕僚长动态路由
     """
     
     def on_init(self) -> None:
@@ -33,7 +33,6 @@ class AIAgentStrategy(BaseComponent):
         self.watch_list: List[str] = self.context.config.get("system", {}).get("watch_list", ["HK.00700", "HK.03690", "HK.00772"])
         strategy_config = self.context.config.get("plugin_configs", {}).get("AIAgentStrategy", {})
         
-        self.poll_interval = strategy_config.get("poll_interval", 300) 
         self.model_name = strategy_config.get("model_name", "deepseek-chat")
         
         self.max_position_limit = strategy_config.get("max_position_limit", 100)
@@ -59,13 +58,12 @@ class AIAgentStrategy(BaseComponent):
         self.positions: Dict[str, int] = {sym: 0 for sym in self.watch_list}
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         
-        # 🌟 修复：新增董事会强制冷却锁 (防并发踩踏)
+        # 🌟 核心引擎替换：Tick 级思考冷却锁 (取代了愚蠢的 _pulse_loop)
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        # 强制底线：无论配置填什么，两次会议间隔绝对不能低于 60 秒！
-        self.meeting_cooldown = 60.0
+        # 将配置里的 poll_interval 转为事件驱动的 meeting_cooldown，保底 60 秒防踩踏
+        self.meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
         
         self.is_running = False
-        self._pulse_task: Optional[asyncio.Task] = None
         
         # Gemini Embedding 设定
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
@@ -93,7 +91,7 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         self.event_bus.subscribe(FillEvent, self.on_fill)
         
-        logger.info(f"🤖 AI 战略内阁已就绪 | 模型: {self.model_name} | 思考周期: {self.poll_interval}s | 部署探员: {len(self.agents)}名")
+        logger.info(f"🤖 AI 战略内阁已就绪 (Tick驱动模式) | 模型: {self.model_name} | 思考冷却: {self.meeting_cooldown}s | 部署探员: {len(self.agents)}名")
         
         await asyncio.sleep(1.0)
         
@@ -111,32 +109,61 @@ class AIAgentStrategy(BaseComponent):
             symbols=self.watch_list
         ))
         
-        self._pulse_task = asyncio.create_task(self._pulse_loop())
+        # 🗑️ _pulse_loop 已废弃，完全由 on_tick 接管！
 
     async def shutdown(self) -> None:
         self.is_running = False
-        if self._pulse_task and not self._pulse_task.done():
-            self._pulse_task.cancel()
         if self.session and not self.session.closed:
             await self.session.close()
         logger.info("🤖 AI 战略内阁下线。")
 
     # ==========================================
-    # ⚡ 神经元 1：感知层 (Tick 驱动与持仓同步)
+    # ⚡ 神经元 1：感知与触发层 (事件直接点火)
     # ==========================================
     async def on_tick(self, event: TickEvent) -> None:
+        """🌟 核心修复：纯 Tick 驱动的事件流决策引擎"""
         symbol = event.entity.symbol
+        
         if symbol not in self.watch_list: 
             return
             
         latest = event.entity
-        if latest.price <= 0 or not latest.volume or latest.volume <= 0:
+        # 🚨 陷阱 1 修复：只拦截负价格，绝对不要拦截 volume=0 (纯报价 Tick)
+        if latest.price <= 0:
             return
             
+        # 压入特征引擎
         features = self.feature_engine.push_and_extract(latest)
-        if features:
-            features["current_price"] = latest.price
-            self.latest_features[symbol] = features
+        if not features:
+            return
+            
+        # 更新特征缓存
+        features["current_price"] = latest.price
+        self.latest_features[symbol] = features
+        
+        # ==========================================
+        # 🌟 陷阱 2 修复：神经元即时点火与冷却压制
+        # ==========================================
+        if self.is_thinking.get(symbol, False):
+            return  # 正在思考中，忽略当前 Tick
+            
+        now = time.time()
+        last_time = self.last_meeting_time.get(symbol, 0.0)
+        
+        # 物理防波堤：检查冷却期
+        if now - last_time >= self.meeting_cooldown:
+            # 判断市场是否开盘 (只有在开盘时才浪费 API 钱去思考)
+            if not self._is_market_open(symbol):
+                return
+                
+            # 立即上锁，防止高频 Tick 并发打穿 API
+            self.last_meeting_time[symbol] = now
+            self.is_thinking[symbol] = True
+            
+            logger.info(f"🧠 [{symbol}] 行情跃动！触发阀值达成，唤醒 DeepSeek 探员...")
+            
+            # 使用 create_task 异步派发，绝对不阻塞主流行情总线
+            asyncio.create_task(self._think_and_act(symbol, features.copy()))
 
     async def on_market_history(self, event: MarketHistoryEvent):
         if event.symbol not in self.watch_list:
@@ -170,64 +197,18 @@ class AIAgentStrategy(BaseComponent):
                 logger.info(f"💼 [大脑内账] {symbol} 卖出成交 {event.filled_quantity}，当前持有: {self.positions[symbol]}")
 
     # ==========================================
-    # 🧠 神经元 2：思考层 (Timer 驱动的心跳)
+    # 🧠 神经元 2：思考执行层 (异步脱离)
     # ==========================================
-    async def _pulse_loop(self):
-        # 🌟 修复：系统启动时，不要先睡 5 分钟！先睡 5 秒等历史数据加载完，立刻干活！
-        first_run = True
-        
-        while self.is_running:
-            if first_run:
-                # 首次启动：只等 10 秒，让 YFinance 把所有股票的历史 K 线推完
-                await asyncio.sleep(10.0)
-                first_run = False
-            else:
-                # 后续循环：严格遵守 poll_interval (例如 300 秒)
-                await asyncio.sleep(self.poll_interval)
-                
-            for symbol in self.watch_list:
-                if not self._is_market_open(symbol):
-                    continue
-                
-                if self.is_thinking.get(symbol, False):
-                    continue
-                    
-                features = self.latest_features.get(symbol)
-                if not features: 
-                    continue
-                
-                # 🛡️ 会议冷却锁 (双重保险，防止被外部 TICK 狂暴唤醒)
-                now = time.time()
-                last_meeting = getattr(self, 'last_meeting_time', {}).get(symbol, 0.0)
-                cooldown = getattr(self, 'meeting_cooldown', 60.0)
-                if now - last_meeting < cooldown:
-                    continue
-                if not hasattr(self, 'last_meeting_time'):
-                    self.last_meeting_time = {}
-                self.last_meeting_time[symbol] = now
-                
-                logger.debug(f"⏳ [ 周期性脉冲 ] 准备对 {symbol} 发起内阁会议...")
-                
-                self.is_thinking[symbol] = True
-                asyncio.create_task(self._think_and_act(symbol, features.copy()))
-
     async def _think_and_act(self, symbol: str, features: Dict[str, Any]):
-        # 🌟 物理防波堤：检查是否还在冷却期
-        now = time.time()
-        last_time = self.last_meeting_time.get(symbol, 0.0)
-        if now - last_time < self.meeting_cooldown:
-            return  # 时间没到，探员们闭嘴，CIO 拒绝开会
-        
-        self.last_meeting_time[symbol] = now  # 刷新开会时间
-        
         try:
-            # 🌟 直接触发多智能体董事会，获取最终 CIO 裁决
+            # 触发多智能体董事会，获取最终 CIO 裁决
             decision = await self._conduct_swarm_meeting(symbol, features)
             # 处理信号 (风控对齐、发射)
             await self._process_decision(symbol, decision, features)
         except Exception as e:
             logger.error(f"❌ 内阁会议崩溃 ({symbol}): {e}", exc_info=True)
         finally:
+            # 会议结束，释放思考锁
             self.is_thinking[symbol] = False 
 
     # ==========================================
@@ -390,13 +371,17 @@ class AIAgentStrategy(BaseComponent):
             logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} 信号已出膛，送往风控管线！")
 
     def _is_market_open(self, symbol: str) -> bool:
+        """校验交易时段，防止休市期间白白燃烧 Token"""
         now_utc = datetime.now(timezone.utc)
         if now_utc.weekday() >= 5: 
             return False
         
         current_utc_hm = now_utc.hour * 100 + now_utc.minute
+        # 美股: UTC 13:30 - 20:00 (夏令时) 或 14:30 - 21:00 (冬令时)
+        # 为兼容性放宽至 1300 到 2100
         if symbol.startswith("US."):
-            return 1200 <= current_utc_hm <= 2200
+            return 1300 <= current_utc_hm <= 2100
+        # 港股: UTC 01:30 - 04:00 (早盘) & 05:00 - 08:00 (午盘)
         elif symbol.startswith("HK."):
             return (130 <= current_utc_hm <= 400) or (500 <= current_utc_hm <= 800)
         return True
