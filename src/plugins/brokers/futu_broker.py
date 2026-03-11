@@ -1,4 +1,3 @@
-# src/plugins/brokers/futu_broker.py
 import os
 import logging
 import asyncio
@@ -22,7 +21,7 @@ from futu import (
 import pandas as pd
 
 from src.core.component import BaseComponent
-from src.core.models import AccountSyncEvent, ActionType, ActiveOrdersSyncEvent, OrderEvent, FillEvent
+from src.core.models import AccountSyncEvent, PositionSyncEvent, ActionType, ActiveOrdersSyncEvent, OrderEvent, FillEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
@@ -65,10 +64,13 @@ class FutuDealHandler(TradeDealHandlerBase):
         deal_id = str(row['deal_id'])
         direction = row['trd_side']
         
+        # 🌟 核心提取：捕获这是哪个资金账户成交的
+        acc_id = str(row.get('acc_id', self.broker.acc_id))
+        
         if hasattr(self.broker, 'loop') and not self.broker.loop.is_closed():
             self.broker.loop.call_soon_threadsafe(
                 self.broker._publish_fill_event,
-                symbol, fill_price, fill_qty, direction, order_id, deal_id
+                symbol, fill_price, fill_qty, direction, order_id, deal_id, acc_id
             )
 
 class OrderUpdateHandler(TradeOrderHandlerBase):
@@ -78,29 +80,29 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
 
     def on_recv_rsp(self, rsp_pb):
         ret_code, content = super().on_recv_rsp(rsp_pb)
-        if ret_code == RET_OK:
-            self.broker.loop.call_soon_threadsafe(
-                self.broker._process_futu_order_update, content
-            )
+        # 订单状态更新可以后续拓展，当前仅捕获即可
         return RET_OK, content
+
+def safe_float(value):
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return 0.0
 
 class FutuBroker(BaseComponent):
     def on_init(self) -> None:
         self.config = self.context.config.get("plugin_configs", {}).get("FutuBroker", {})
         self.host = self.config.get("host", "127.0.0.1")
         self.port = self.config.get("port", 11111)
-        # ⚠️ 支持配置多个市场，默认启用 HK 和 US
         self.markets = self.config.get("markets", ["HK", "US"]) 
-        self.acc_id = self.config.get("acc_id", 0)
+        self.acc_id = self.config.get("acc_id", 0) # 默认回退账户
         
         env_str = self.config.get("trd_env", "SIMULATE").upper()
         self.trd_env = TrdEnv.REAL if env_str == "REAL" else TrdEnv.SIMULATE
         self.unlock_pwd = os.getenv("FUTU_UNLOCK_PWD", "")
         
-        # 🌟 核心改造：双核字典，同时存储港股和美股上下文
+        # 🌟 双核字典，同时存储港股和美股上下文
         self.trd_ctxs = {} 
-        
-        self.lot_sizes = {} 
         self.local_to_broker = {}
         self.broker_to_local = {}
         self.loop = asyncio.get_event_loop()
@@ -110,7 +112,7 @@ class FutuBroker(BaseComponent):
         self.loop = asyncio.get_running_loop()
         
         try:
-            # 🌟 后台初始化所有市场通道
+            # 后台初始化所有市场通道
             await asyncio.to_thread(self._init_futu_contexts)
             
             self.event_bus.subscribe(OrderEvent, self._handle_order_event)
@@ -118,15 +120,16 @@ class FutuBroker(BaseComponent):
             if not self.trd_ctxs:
                 raise ValueError("❌ 获取交易上下文失败，未能挂载任何市场通道")
             
-            logger.info("🟢 富途券商通道已打通！成交监听器已挂载...")
-            self._sync_account_and_positions()
-            self._sync_active_orders()
+            logger.info("🟢 富途多账户券商通道已打通！")
+            # 延迟 2 秒执行全量快照拉取，确保事件总线其他监听器已挂载
+            self.loop.call_later(2.0, self._sync_account_and_positions)
+            self.loop.call_later(3.0, self._sync_active_orders)
+            
         except Exception as e:
             logger.error(f"❌ 富途连接失败: {e}", exc_info=True)
             raise
 
     def _init_futu_contexts(self):
-        """🌟 核心修复：同步方法，根据配置同时挂载港股和美股双核"""
         if "HK" in self.markets:
             hk_ctx = OpenHKTradeContext(host=self.host, port=self.port)
             hk_ctx.set_handler(FutuDealHandler(self))
@@ -144,7 +147,6 @@ class FutuBroker(BaseComponent):
             logger.info("🇺🇸 已挂载【美股】专属交易上下文")
 
     def _unlock_ctx(self, ctx, market_name):
-        """内部方法：解锁指定的交易上下文"""
         if self.trd_env == TrdEnv.REAL:
             trade_pwd_md5 = self.config.get("trade_password_md5", "")
             if not trade_pwd_md5:
@@ -182,15 +184,12 @@ class FutuBroker(BaseComponent):
         )
 
     def _place_futu_order(self, local_order_id: str, symbol: str, price: float, qty: int, side: str):
-        """🌟 核心路由：根据前缀，发送到正确的上下文"""
         futu_symbol = symbol
 
-        # 智能分流
-        if symbol.startswith("US."):
-            market_key = "US"
-        elif symbol.startswith("HK."):
+        if symbol.startswith("US."): market_key = "US"
+        elif symbol.startswith("HK."): 
             market_key = "HK"
-            price = align_hk_tick_size(price) # 港股需要特殊对齐
+            price = align_hk_tick_size(price)
         else:
             logger.error(f"❌ 发单失败: 无法识别市场前缀 {symbol}")
             return
@@ -221,103 +220,104 @@ class FutuBroker(BaseComponent):
         else:
             logger.error(f"❌ {market_key} 发单被拒: {data}")
 
+    # ==========================================
+    # 🗄️ v2.0 状态同步引擎 (State Synchronization)
+    # ==========================================
     def _sync_account_and_positions(self):
-        """🌟 全账户 X光扫描：遍历当前环境下的所有子账户并聚合 (修复币种 N/A 与持仓透视)"""
+        """分离式独立账户 X 光扫描，严格遵循 v2.0 数据库架构"""
         if not self.trd_ctxs: return
 
-        logger.info(f"🔄 [账本同步] 正在启动全维度 X光扫描 (环境: {self.trd_env})...")
-        
-        # 1. 设立多币种资金桶
-        wallet = {"HKD": {"cash": 0.0, "assets": 0.0}, "USD": {"cash": 0.0, "assets": 0.0}}
-        merged_positions = {}
-        
-        # 固化参考汇率（本位币 USD）
-        USD_TO_HKD_RATE = 7.82  
+        logger.info(f"🔄 [绝对账本同步] 正在向富途底层发起多账户快照拉取 (环境: {self.trd_env})...")
         processed_acc_ids = set()
         
         for market, ctx in self.trd_ctxs.items():
-            # 获取账户列表
             ret_acc_list, data_acc_list = ctx.get_acc_list()
             
             if ret_acc_list != RET_OK or data_acc_list.empty:
-                logger.warning(f"⚠️ [账本同步] 无法获取 {market} 市场账户列表，降级使用默认 acc_id: {self.acc_id}")
+                logger.warning(f"⚠️ 无法获取 {market} 账户列表，降级使用配置中的 acc_id: {self.acc_id}")
                 valid_accs = [self.acc_id]
             else:
                 env_str = 'SIMULATE' if self.trd_env == TrdEnv.SIMULATE else 'REAL'
                 valid_accs = data_acc_list[data_acc_list['trd_env'] == env_str]['acc_id'].tolist()
 
             for a_id in valid_accs:
+                a_id = str(a_id)
                 if a_id in processed_acc_ids: continue
                 processed_acc_ids.add(a_id)
                 
                 # ==========================================
-                # 💰 查资金 (彻底修复 N/A 幽灵币种)
+                # 💰 1. 抓取该资金账户详情
                 # ==========================================
-                ret_acc, data_acc = ctx.accinfo_query(trd_env=self.trd_env, acc_id=a_id)
-                if ret_acc == 0 and not data_acc.empty:
-                    # 强行提取币种字符串
-                    raw_curr = str(data_acc.iloc[0].get('currency', '')).upper()
+                ret_acc, data_acc = ctx.accinfo_query(trd_env=self.trd_env, acc_id=int(a_id) if a_id.isdigit() else a_id)
+                if ret_acc == RET_OK and not data_acc.empty:
+                    row = data_acc.iloc[0]
+                    raw_curr = str(row.get('currency', '')).upper()
                     
-                    # 强制归类判断
-                    if 'USD' in raw_curr:
-                        currency = 'USD'
-                    elif 'HKD' in raw_curr:
-                        currency = 'HKD'
-                    else:
-                        # 🌟 兜底绝杀：如果富途传回 N/A 或空，根据当前连接的通道强制分配！
-                        currency = 'USD' if market == 'US' else 'HKD'
+                    # 强行纠正 N/A 币种
+                    if 'USD' in raw_curr: currency = 'USD'
+                    elif 'HKD' in raw_curr: currency = 'HKD'
+                    else: currency = 'USD' if market == 'US' else 'HKD'
+
+                    acc_data = {
+                        "account_id": a_id,
+                        "broker_name": "FUTU",
+                        "market": market,
+                        "env": "REAL" if self.trd_env == TrdEnv.REAL else "SIMULATE",
+                        "currency": currency,
+                        "total_assets": safe_float(row.get('total_assets', 0.0)),
+                        "cash": safe_float(row.get('cash', 0.0)),
+                        "buying_power": safe_float(row.get('power', 0.0)),
+                        "frozen_cash": safe_float(row.get('frozen_cash', 0.0)),
+                        "positions_val": safe_float(row.get('market_val', 0.0)),
+                        "unrealized_pnl": safe_float(row.get('unrealized_pl', 0.0))
+                    }
                     
-                    wallet[currency]["cash"] += float(data_acc.iloc[0]['cash'])
-                    wallet[currency]["assets"] += float(data_acc.iloc[0]['total_assets'])
+                    logger.info(f"🏦 [账户锚定] {market}区 | ID: {a_id} | 净值: {currency} {acc_data['total_assets']:,.2f} | 购买力: {acc_data['buying_power']:,.2f}")
                     
-                    logger.debug(f"💰 [资金并入] 市场 {market} | 账户 {a_id} -> 强制识别为 {currency} (现金: {float(data_acc.iloc[0]['cash']):.2f})")
+                    # 发送资金池绝对真理事件
+                    self.event_bus.publish(AccountSyncEvent(
+                        account_data=acc_data,
+                        source_plugin="FutuBroker",
+                        timestamp=self.context.now_ts
+                    ))
 
                 # ==========================================
-                # 📦 查持仓 (增加单账户持仓明细播报)
+                # 📦 2. 抓取该资金账户持仓
                 # ==========================================
-                ret_pos, data_pos = ctx.position_list_query(trd_env=self.trd_env, acc_id=a_id)
-                if ret_pos == 0 and not data_pos.empty:
-                    account_positions = {}
-                    for _, row in data_pos.iterrows():
-                        symbol = row['code']
-                        qty = int(row['qty'])
-                        if qty > 0: 
-                            merged_positions[symbol] = merged_positions.get(symbol, 0) + qty
-                            account_positions[symbol] = qty
+                ret_pos, data_pos = ctx.position_list_query(trd_env=self.trd_env, acc_id=int(a_id) if a_id.isdigit() else a_id)
+                positions_list = []
+                
+                if ret_pos == RET_OK and not data_pos.empty:
+                    for _, prow in data_pos.iterrows():
+                        qty = int(prow.get('qty', 0))
+                        if qty > 0:
+                            positions_list.append({
+                                "symbol": str(prow.get('code', '')),
+                                "qty": qty,
+                                "can_sell_qty": int(prow.get('can_sell_qty', 0)),
+                                "avg_cost": safe_float(prow.get('cost_price', 0.0)),
+                                "market_val": safe_float(prow.get('market_val', 0.0)),
+                                "unrealized_pnl": safe_float(prow.get('unrealized_pl', 0.0))
+                            })
                             
-                    # 🌟 只要这个账户有股票，立刻单独打印出来！
-                    if account_positions:
-                        logger.info(f"📦 [单账户透视] 发现账户 {a_id} ({market}) 藏有股票: {account_positions}")
-                            
-        # ==========================================
-        # 💱 汇率折算与最终播报 (USD本位)
-        # ==========================================
-        total_usd_assets = wallet["USD"]["assets"] + (wallet["HKD"]["assets"] / USD_TO_HKD_RATE)
-        total_usd_cash = wallet["USD"]["cash"] + (wallet["HKD"]["cash"] / USD_TO_HKD_RATE)
-        
-        logger.info(f"💼 [资产分列] 🇺🇸 美元通证: 现金 ${wallet['USD']['cash']:,.2f} | 资产 ${wallet['USD']['assets']:,.2f}")
-        logger.info(f"💼 [资产分列] 🇭🇰 港币通证: 现金 HK${wallet['HKD']['cash']:,.2f} | 资产 HK${wallet['HKD']['assets']:,.2f}")
-        logger.info(f"🌐 [统一账本] 折算总净值 (USD本位): ${total_usd_assets:,.2f}")
-        
-        if merged_positions:
-            logger.info(f"🎯 [全维度雷达持仓总计] {merged_positions}")
-        else:
-            logger.info("🎯 [全维度雷达持仓总计] 当前绝对空仓。")
-            
-        # 🚀 推送给系统总线
-        sync_event = AccountSyncEvent(
-            event_id=f"SYNC_{int(time.time()*1000)}",
-            source_plugin="FutuBroker",
-            cash=total_usd_cash,
-            market_val=total_usd_assets - total_usd_cash,
-            total_assets=total_usd_assets,
-            positions=merged_positions,
-            hk_assets=wallet["HKD"]["assets"],
-            us_assets=wallet["USD"]["assets"]
-        )
-        self.event_bus.publish(sync_event) # type: ignore
+                # 发送持仓绝对真理事件 (注意：即使 positions_list 为空，也必须发送，用于让 DataRecorder 清空数据库中已平仓的记录)
+                self.event_bus.publish(PositionSyncEvent(
+                    account_id=a_id,
+                    positions=positions_list,
+                    source_plugin="FutuBroker",
+                    timestamp=self.context.now_ts
+                ))
+                
+                if positions_list:
+                    pos_summary = {p['symbol']: p['qty'] for p in positions_list}
+                    logger.info(f"🎯 [持仓锚定] 账户 {a_id} 探测到真实底仓: {pos_summary}")
+                else:
+                    logger.info(f"🎯 [持仓锚定] 账户 {a_id} 探测到当前空仓。")
 
-    def _publish_fill_event(self, symbol: str, fill_price: float, fill_qty: int, direction: str, futu_order_id: str, deal_id: str):
+    # ==========================================
+    # 🧾 成交回环与孤儿挂单
+    # ==========================================
+    def _publish_fill_event(self, symbol: str, fill_price: float, fill_qty: int, direction: str, futu_order_id: str, deal_id: str, acc_id: str):
         action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL
         estimated_commission = fill_price * fill_qty * 0.0015 
         local_order_id = self.broker_to_local.get(futu_order_id, futu_order_id)
@@ -332,13 +332,15 @@ class FutuBroker(BaseComponent):
             commission=estimated_commission,
             order_id=local_order_id
         )
+        # 🌟 动态挂载执行账户ID，供 DataRecorder 写入流水表
+        fill_event.account_id = acc_id 
+        
         self.event_bus.publish(fill_event)
         
         action_str = "🟢 买入" if action_enum == ActionType.BUY else "🔴 卖出"
-        logger.info(f"💰 [全球通道成交] {action_str} {symbol} | 成交量: {fill_qty}股 | 成交均价: ${fill_price:.3f} | 预估费用: ${estimated_commission:.2f}")
+        logger.info(f"💰 [全球通道成交] 账户: {acc_id} | {action_str} {symbol} | 成交量: {fill_qty}股 | 成交价: ${fill_price:.3f}")
 
     def _sync_active_orders(self):
-        """🌟 合并所有通道的孤儿挂单"""
         if not self.trd_ctxs: return
 
         active_statuses = [OrderStatus.WAITING_SUBMIT, OrderStatus.SUBMITTING, OrderStatus.SUBMITTED, OrderStatus.FILLED_PART]

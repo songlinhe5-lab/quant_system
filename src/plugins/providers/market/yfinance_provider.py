@@ -5,32 +5,31 @@ import yfinance as yf
 from typing import List, Dict, Any, cast
 
 # 🌟 强行继承刚刚写好的契约
+from src.core.component import BaseComponent
 from src.core.context import SystemContext
 from src.core.event_bus import EventBus
 
 logger = logging.getLogger("YFinanceProvider")
 
-class YFinanceProvider:
+class YFinanceProvider(BaseComponent):
     """
     雅虎财经历史数据穿梭机。
     特点：免费、无需 Token、支持美股/加密货币/部分港A股。
-    架构防护：使用 asyncio.to_thread 彻底隔离 yfinance 的同步阻塞。
+    架构防护：使用 asyncio.to_thread 彻底隔离 yfinance 的同步阻塞，采用 yf.download 规避 Ticker 解析崩溃。
     """
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
+    def on_init(self) -> None:
+        pass
 
     async def startup(self) -> None:
-        logger.info("🟢 YFinanceProvider 已挂载，准备好从雅虎白嫖历史 K 线。")
+        logger.info("🟢 [YFinance] 已挂载，准备好从雅虎白嫖历史 K 线。")
 
     async def shutdown(self) -> None:
-        logger.info("🛑 YFinanceProvider 已下线。")
+        logger.info("🛑 [YFinance] 已下线。")
 
     async def fetch_history(self, symbol: str, timeframe: str, limit: int) -> List[Dict[str, Any]]:
         logger.info(f"⏳ [YFinance] 正在向雅虎请求 {symbol} 的 {limit} 根 {timeframe} K线...")
 
         # 1. 将系统的 Timeframe 翻译成 YFinance 的周期
-        # yfinance 支持: 1m, 2m, 5m, 15m, 30m, 60m, 90m, 1h, 1d, 5d, 1wk, 1mo, 3mo
         tf_map = {
             "1M": "1m", "5M": "5m", "15M": "15m",
             "30M": "30m", "60M": "60m", "1D": "1d"
@@ -49,13 +48,19 @@ class YFinanceProvider:
                 return []
 
             # 2. 数据清洗与降维
-            # yfinance 返回的 index 是 DatetimeIndex
-            data.reset_index(inplace=True)
+            data = data.reset_index()
             
-            # 提取时间列 (可能是 'Datetime' 或 'Date')
-            time_col = 'Datetime' if 'Datetime' in data.columns else 'Date'
+            # 提取时间列 (不同版本的 yfinance 可能返回 Date 或 Datetime)
+            time_col = 'Datetime' if 'Datetime' in data.columns else 'Date' if 'Date' in data.columns else 'index'
             
-            # 格式化为与系统 StockEntity 完全一致的字符串 ("YYYY-MM-DD HH:MM:SS")
+            if time_col not in data.columns:
+                logger.error(f"❌ [YFinance] {symbol} 返回的数据中找不到时间列！")
+                return []
+            
+            # 🌟 强力时区转换防腐层：雅虎的数据带有时区，转换为系统标准时间格式前先剥离
+            if data[time_col].dt.tz is not None:
+                data[time_col] = data[time_col].dt.tz_convert('Asia/Shanghai')
+                
             data['timestamp'] = data[time_col].dt.strftime('%Y-%m-%d %H:%M:%S')
 
             # 重命名雅虎默认的大写列名为系统标准小写
@@ -65,34 +70,64 @@ class YFinanceProvider:
             }
             data.rename(columns=rename_map, inplace=True)
 
-            # 裁切出我们需要的列并降维为 List[Dict]
-            clean_df = data[['timestamp', 'open_price', 'high_price', 'low_price', 'close_price', 'volume']]
-            records = clean_df.to_dict('records')
+            # 裁切出我们需要的列
+            required_cols = ['timestamp', 'open_price', 'high_price', 'low_price', 'close_price', 'volume']
+            
+            # 检查缺失列，防止新版 API 篡改表头
+            missing_cols = [c for c in required_cols if c not in data.columns]
+            if missing_cols:
+                logger.error(f"❌ [YFinance] {symbol} 缺失必要字段: {missing_cols}")
+                return []
+                
+            clean_df = data[required_cols]
+
+            # 🌟 安全类型转换（逐行过滤掉雅虎可能返回的 NaN 脏数据）
+            records = []
+            for _, row in clean_df.iterrows():
+                try:
+                    if pd.isna(row['close_price']):
+                        continue
+                    records.append({
+                        "timestamp": str(row['timestamp']),
+                        "open_price": float(row['open_price']),
+                        "high_price": float(row['high_price']),
+                        "low_price": float(row['low_price']),
+                        "close_price": float(row['close_price']),
+                        "volume": int(row['volume'])
+                    })
+                except Exception:
+                    continue
             
             logger.info(f"✅ [YFinance] 成功捞取 {symbol} 历史残卷 ({len(records)} 根)。")
             return cast(List[Dict[str, Any]], records)
 
         except Exception as e:
-            logger.error(f"❌ [YFinance] 拉取 {symbol} 历史数据时发生异常: {e}")
+            logger.error(f"❌ [YFinance] 拉取 {symbol} 历史数据时发生异常: {e}", exc_info=True)
             return []
 
     async def fetch_fundamentals(self, symbol: str) -> Dict[str, Any]: 
         """获取公司基本面或财报快照"""
         return {}
+
     def _sync_fetch(self, symbol: str, interval: str, limit: int) -> pd.DataFrame:
         """在独立线程中执行的阻塞任务"""
-        ticker = yf.Ticker(symbol)
-        
-        # 雅虎的机制是给定 period 或 start/end。
-        # 为了稳定获取 N 根，我们通常把 period 拉长，然后截取最后 limit 根。
-        # 这里用一个小技巧：如果是分钟线，取近 60 天；如果是日线，取近 1 年。
+        # 巧妙计算抓取区间，避免取太多拖慢速度，取太少不够 limit
         period = "60d" if "m" in interval else "1y"
-        
-        # 💡 注意：雅虎免费版有严格限制：1m 只能查近 7 天，5m 只能查近 60 天
         if interval == "1m":
             period = "7d"
             
-        df = ticker.history(period=period, interval=interval)
+        # 🌟 绝杀改造：使用 yf.download 替代 yf.Ticker(symbol).history() 
+        # download 直接走底层端点，不会因为元数据缺失报 'NoneType' 错误
+        df = yf.download(symbol, period=period, interval=interval, progress=False)
+        
+        if df is None or df.empty:
+            return pd.DataFrame()
+            
+        # 🌟 降维打击：新版 yfinance (>=0.2.40) 返回的是 MultiIndex 列名，比如 ('Close', 'AAPL')
+        # 如果不 droplevel，后面的 df['Close'] 会直接报错引发雪崩
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.droplevel(1)
+            
         return df.tail(limit)
 
     def _format_symbol(self, symbol: str) -> str:
@@ -101,11 +136,8 @@ class YFinanceProvider:
         if len(parts) == 2:
             market, code = parts[0], parts[1]
             if market.upper() == "HK":
-                # 去除港股代码前面的 0 (富途是 00700，雅虎是 0700.HK)
                 clean_code = code.lstrip('0')
-                # 如果去掉 0 变成空了（比如 0000），补回一个 0，不过通常港股代码至少一位非零
                 if not clean_code: clean_code = '0'
-                # 补齐到 4 位 (这是雅虎习惯的港股格式)
                 clean_code = clean_code.zfill(4) 
                 return f"{clean_code}.HK"
             elif market.upper() == "US":

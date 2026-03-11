@@ -4,7 +4,7 @@ from datetime import timezone
 
 def clean_database():
     print("🧹 开始清洗数据库时间戳格式...")
-    conn = sqlite3.connect("data/quant_system.db")
+    conn = sqlite3.connect("../data/quant_system.db")
     cursor = conn.cursor()
 
     # 1. 清洗 account_history 表

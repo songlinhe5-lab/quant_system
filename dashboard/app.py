@@ -51,19 +51,7 @@ DB_PATH = os.path.join(PROJECT_ROOT, "data", "quant_system.db")
 def load_account_history():
     try:
         conn = sqlite3.connect(DB_PATH)
-        
-        # 🛡️ 核心修复：防呆检查，先看看数据库里有没有 positions 这个列
-        cursor = conn.cursor()
-        cursor.execute("PRAGMA table_info(account_history)")
-        columns = [info[1] for info in cursor.fetchall()]
-        
-        if 'positions' in columns:
-            df = pd.read_sql_query("SELECT timestamp, total_assets, cash, positions_value, positions, hk_assets, us_assets FROM account_history", conn)
-        else:
-            # 如果没有这个列，就查旧的，并伪造一个空列防止前端报错
-            df = pd.read_sql_query("SELECT timestamp, total_assets, cash, positions_value FROM account_history", conn)
-            df['positions'] = "{}"
-            
+        df = pd.read_sql_query("SELECT timestamp, total_assets, cash, positions_value FROM account_history", conn)
         conn.close()
         
         if not df.empty:
@@ -84,22 +72,38 @@ def load_account_history():
             df['cummax'] = df['total_assets'].cummax()
             df['drawdown'] = (df['total_assets'] - df['cummax']) / df['cummax']
             
-            # 解析最新的一条持仓 JSON
-            latest_positions = {}
-            if 'positions' in df.columns:
-                last_pos_str = df.iloc[-1]['positions']
-                if pd.notna(last_pos_str) and isinstance(last_pos_str, str):
-                    try:
-                        # SQLite 中可能存的是单引号包裹的字符串，替换为双引号解析
-                        clean_str = last_pos_str.replace("'", '"')
-                        latest_positions = json.loads(clean_str)
-                    except Exception: pass
-            
-            return df, first_asset_today, latest_positions
-        return df, 0, {}
+            return df, first_asset_today
+        return df, 0
     except Exception as e:
         st.error(f"数据库读取失败: {e}")
-        return pd.DataFrame(), 0, {}
+        return pd.DataFrame(), 0
+
+# 🌟 核心修复方案：通过聚合 trade_ledger 动态推导真实持仓
+@st.cache_data(ttl=2)
+def load_active_holdings() -> dict:
+    query = """
+        SELECT 
+            symbol,
+            SUM(CASE WHEN action = 'BUY' THEN qty ELSE -qty END) as current_qty
+        FROM 
+            trade_ledger
+        GROUP BY 
+            symbol
+        HAVING 
+            current_qty > 0
+    """
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        df = pd.read_sql_query(query, conn)
+        conn.close()
+        
+        if df.empty:
+            return {}
+        # 将 DataFrame 转化为字典，如 {'HK.03690': 200}
+        return dict(zip(df['symbol'], df['current_qty']))
+    except Exception as e:
+        print(f"❌ 读取持仓失败: {e}")
+        return {}
 
 @st.cache_data(ttl=2)
 def load_ai_memory():
@@ -153,7 +157,8 @@ def load_stock_intraday(symbol):
 st.title("🌐 QUANT EMPIRE | GLOBAL TELEMETRY HUD")
 st.markdown("<span style='color:#64748B;'>实时监控 DeepSeek 跨洋异构交易网络的心跳与资产折算流向。</span>", unsafe_allow_html=True)
 
-df_account, first_asset_today, current_positions = load_account_history()
+df_account, first_asset_today = load_account_history()
+current_positions = load_active_holdings() # 🌟 调用聚合持仓
 df_memory = load_ai_memory()
 
 # ------------------------------------------
@@ -190,7 +195,7 @@ col_chart, col_feed = st.columns([2.5, 1])
 with col_chart:
     st.markdown("### 📈 ALPHA NAV DYNAMICS & ATTRIBUTION")
     
-    # 🌟 支持多市场标的的归因雷达
+    # 🌟 支持多市场标的归因
     target_pool = {
         "NO ATTRIBUTION (NAV ONLY)": "NONE", 
         "🇺🇸 NVIDIA": "US.NVDA", "🇺🇸 TESLA": "US.TSLA", "🇺🇸 APPLE": "US.AAPL",
@@ -206,20 +211,6 @@ with col_chart:
             x=df_account['datetime'], y=df_account['total_assets'], mode='lines',
             line=dict(color='#2962FF', width=3), name='🌐 Global NAV (USD)'
         ), secondary_y=False)
-
-        # 🔴 主轴: 港股资产 (HKD)
-        if 'hk_assets' in df_account.columns:
-            fig.add_trace(go.Scatter(
-                x=df_account['datetime'], y=df_account['hk_assets'], mode='lines',
-                line=dict(color='#E11D48', width=1.5, dash='solid'), name='🇭🇰 HK Assets (HKD)'
-            ), secondary_y=False)
-
-        # 🔵 主轴: 美股资产 (USD)
-        if 'us_assets' in df_account.columns:
-            fig.add_trace(go.Scatter(
-                x=df_account['datetime'], y=df_account['us_assets'], mode='lines',
-                line=dict(color='#3B82F6', width=1.5, dash='solid'), name='🇺🇸 US Assets (USD)'
-            ), secondary_y=False)
         
         # 🟡 副轴: 个股走势
         if selected_name != "NO ATTRIBUTION (NAV ONLY)":
@@ -270,7 +261,7 @@ with col_feed:
     st.markdown("<span style='color:#3B82F6; font-weight:bold;'>▶ NA REGION (NASDAQ/NYSE)</span>", unsafe_allow_html=True)
     if us_pos:
         for sym, qty in us_pos.items():
-            st.markdown(f"<span style='color:#F8FAFC; font-family:monospace;'>[{sym:&lt;6}] ...... {qty:>6} Shs</span>", unsafe_allow_html=True)
+            st.markdown(f"<span style='color:#F8FAFC; font-family:monospace;'>[{sym:<6}] ...... {qty:>6} Shs</span>", unsafe_allow_html=True)
     else:
         st.markdown("<span style='color:#64748B;'>Empty Operations.</span>", unsafe_allow_html=True)
     st.markdown("</div><br>", unsafe_allow_html=True)
@@ -279,14 +270,13 @@ with col_feed:
     st.markdown("<span style='color:#E11D48; font-weight:bold;'>▶ APAC REGION (HKEX)</span>", unsafe_allow_html=True)
     if hk_pos:
         for sym, qty in hk_pos.items():
-            st.markdown(f"<span style='color:#F8FAFC; font-family:monospace;'>[{sym:&lt;6}] ...... {qty:>6} Shs</span>", unsafe_allow_html=True)
+            st.markdown(f"<span style='color:#F8FAFC; font-family:monospace;'>[{sym:<6}] ...... {qty:>6} Shs</span>", unsafe_allow_html=True)
     else:
         st.markdown("<span style='color:#64748B;'>Empty Operations.</span>", unsafe_allow_html=True)
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown("---")
     
-    # 模拟架构风控状态投射
     st.markdown(f"**RISK ENGINE**: <span class='risk-safe'>[🟢 ONLINE]</span>", unsafe_allow_html=True)
     
     if not df_memory.empty:

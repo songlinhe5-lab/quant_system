@@ -1,114 +1,305 @@
-import os
 import logging
+import json
 import aiosqlite
-from typing import Any, List, Tuple
+from typing import List, Dict, Any
 
-logger = logging.getLogger("database")
+logger = logging.getLogger("DatabaseManager")
 
 class DatabaseManager:
-    """全异步双擎数据库管理器：承载精确财务账本与 AI 进化记忆"""
-    def __init__(self, db_path: str = "data/quant_system.db"):
+    """
+    量化系统全局数据库管家 (异步驱动)
+    采用 DAO 模式，包含自动建表 (自举) 能力与所有 CRUD 操作。
+    """
+    def __init__(self, db_path: str):
         self.db_path = db_path
-        self.conn = None
-        # 确保数据目录存在
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
 
-    async def startup(self):
-        """点火数据库引擎，校验并挂载核心数据表"""
-        logger.info(f"💾 正在挂载本地时空数据库: {self.db_path} ...")
-        self.conn = await aiosqlite.connect(self.db_path)
-        # 开启行级日志与外键支持，提升并发写入性能与数据安全性
-        await self.conn.execute("PRAGMA journal_mode=WAL;")
-        await self.conn.execute("PRAGMA foreign_keys=ON;")
+    # ==========================================
+    # 🏗️ 数据库初始化自举 (Self-Bootstrap)
+    # ==========================================
+    async def init_tables(self):
+        """
+        初始化数据库表结构。如果表不存在则自动创建。
+        建议在 main.py 系统启动的极早期调用此方法。
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                # 开启外键约束
+                await db.execute("PRAGMA foreign_keys = ON")
+                
+                # 1. 资金账户表 (State)
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS broker_accounts (
+                        account_id TEXT PRIMARY KEY,
+                        broker_name TEXT NOT NULL,
+                        market TEXT NOT NULL,
+                        env TEXT NOT NULL,
+                        currency TEXT NOT NULL,
+                        total_assets REAL DEFAULT 0.0,
+                        cash REAL DEFAULT 0.0,
+                        buying_power REAL DEFAULT 0.0,
+                        frozen_cash REAL DEFAULT 0.0,
+                        positions_val REAL DEFAULT 0.0,
+                        unrealized_pnl REAL DEFAULT 0.0,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+                # 2. 资金账户持仓表 (State)
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS account_positions (
+                        account_id TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        qty INTEGER NOT NULL,
+                        can_sell_qty INTEGER NOT NULL,
+                        avg_cost REAL NOT NULL,
+                        market_val REAL DEFAULT 0.0,
+                        unrealized_pnl REAL DEFAULT 0.0,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (account_id, symbol),
+                        FOREIGN KEY (account_id) REFERENCES broker_accounts(account_id) ON DELETE CASCADE
+                    )
+                """)
+
+                # 3. 账户时序历史表 (Stream)
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS account_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        account_id TEXT NOT NULL,
+                        timestamp REAL NOT NULL,
+                        total_assets REAL NOT NULL,
+                        cash REAL NOT NULL,
+                        buying_power REAL NOT NULL,
+                        positions_val REAL NOT NULL,
+                        FOREIGN KEY (account_id) REFERENCES broker_accounts(account_id) ON DELETE CASCADE
+                    )
+                """)
+                # 忽略已存在的索引报错
+                try:
+                    await db.execute("CREATE INDEX idx_history_acc_ts ON account_history(account_id, timestamp)")
+                except Exception:
+                    pass
+
+                # 4. 交易流水表 (Stream)
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS trade_ledger (
+                        order_id TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        price REAL NOT NULL,
+                        qty INTEGER NOT NULL,
+                        commission REAL DEFAULT 0.0,
+                        timestamp REAL NOT NULL,
+                        FOREIGN KEY (account_id) REFERENCES broker_accounts(account_id)
+                    )
+                """)
+
+                # 5. AI 决策记忆表 (Stream)
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS ai_decision_memory (
+                        event_id TEXT PRIMARY KEY,
+                        symbol TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        confidence REAL NOT NULL,
+                        original_reasoning TEXT NOT NULL,
+                        features_json TEXT,
+                        executed_account_id TEXT,
+                        executed_order_id TEXT,
+                        lesson_extracted TEXT,
+                        lesson_embedding TEXT,
+                        pnl_percentage REAL,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (executed_account_id) REFERENCES broker_accounts(account_id),
+                        FOREIGN KEY (executed_order_id) REFERENCES trade_ledger(order_id)
+                    )
+                """)
+
+                await db.commit()
+                logger.info("✨ 数据库核心表结构核对/初始化完成！")
+        except Exception as e:
+            logger.error(f"❌ 数据库初始化致命错误: {e}", exc_info=True)
+            raise
+
+    # ==========================================
+    # 🏦 State (状态表): 资金账户与真实持仓快照
+    # ==========================================
+    async def upsert_broker_account(self, acc_data: Dict[str, Any]) -> bool:
+        sql = """
+            INSERT INTO broker_accounts 
+            (account_id, broker_name, market, env, currency, total_assets, cash, buying_power, frozen_cash, positions_val, unrealized_pnl)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account_id) DO UPDATE SET
+                total_assets=excluded.total_assets,
+                cash=excluded.cash,
+                buying_power=excluded.buying_power,
+                frozen_cash=excluded.frozen_cash,
+                positions_val=excluded.positions_val,
+                unrealized_pnl=excluded.unrealized_pnl,
+                updated_at=CURRENT_TIMESTAMP
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    acc_data.get('account_id'), 
+                    acc_data.get('broker_name', 'UNKNOWN'), 
+                    acc_data.get('market', 'UNKNOWN'), 
+                    acc_data.get('env', 'SIMULATE'), 
+                    acc_data.get('currency', 'USD'), 
+                    acc_data.get('total_assets', 0.0), 
+                    acc_data.get('cash', 0.0), 
+                    acc_data.get('buying_power', 0.0), 
+                    acc_data.get('frozen_cash', 0.0), 
+                    acc_data.get('positions_val', 0.0), 
+                    acc_data.get('unrealized_pnl', 0.0)
+                ))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 写入资金账户状态失败: {e}", exc_info=True)
+            return False
+
+    async def upsert_account_positions(self, account_id: str, positions: List[Dict[str, Any]]) -> bool:
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute("BEGIN TRANSACTION")
+                await db.execute("DELETE FROM account_positions WHERE account_id = ?", (account_id,))
+                
+                if positions:
+                    sql = """
+                        INSERT INTO account_positions 
+                        (account_id, symbol, qty, can_sell_qty, avg_cost, market_val, unrealized_pnl)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """
+                    values = [
+                        (account_id, p.get('symbol'), p.get('qty', 0), p.get('can_sell_qty', 0), 
+                         p.get('avg_cost', 0.0), p.get('market_val', 0.0), p.get('unrealized_pnl', 0.0)) 
+                        for p in positions
+                    ]
+                    await db.executemany(sql, values)
+                
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 批量写入持仓快照失败: {e}", exc_info=True)
+            return False
+
+    # ==========================================
+    # 🌊 Stream (流水表): 时序快照、交易凭证与 AI 记忆
+    # ==========================================
+    async def insert_account_history(self, history_data: Dict[str, Any]) -> bool:
+        sql = """
+            INSERT INTO account_history 
+            (account_id, timestamp, total_assets, cash, buying_power, positions_val)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    history_data.get('account_id'),
+                    history_data.get('timestamp'),
+                    history_data.get('total_assets', 0.0),
+                    history_data.get('cash', 0.0),
+                    history_data.get('buying_power', 0.0),
+                    history_data.get('positions_val', 0.0)
+                ))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 写入账户时序快照失败: {e}")
+            return False
+
+    async def insert_trade_ledger(self, trade_data: Dict[str, Any]) -> bool:
+        sql = """
+            INSERT OR IGNORE INTO trade_ledger 
+            (order_id, account_id, symbol, action, price, qty, commission, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    trade_data.get('order_id'),
+                    trade_data.get('account_id'),
+                    trade_data.get('symbol'),
+                    trade_data.get('action'),
+                    trade_data.get('price', 0.0),
+                    trade_data.get('qty', 0),
+                    trade_data.get('commission', 0.0),
+                    trade_data.get('timestamp')
+                ))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 写入交易流水失败: {e}")
+            return False
+
+    async def insert_ai_memory(self, memory_data: Dict[str, Any]) -> bool:
+        sql = """
+            INSERT OR IGNORE INTO ai_decision_memory 
+            (event_id, symbol, action, confidence, original_reasoning, features_json, lesson_extracted, lesson_embedding, pnl_percentage)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        try:
+            features = memory_data.get('features', {})
+            features_json = json.dumps(features, ensure_ascii=False) if isinstance(features, dict) else str(features)
+            
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    memory_data.get('event_id'),
+                    memory_data.get('symbol'),
+                    memory_data.get('action'),
+                    memory_data.get('confidence', 0.0),
+                    memory_data.get('reasoning', ''),
+                    features_json, 
+                    memory_data.get('lesson_extracted', ''),
+                    memory_data.get('lesson_embedding', ''),
+                    memory_data.get('pnl_percentage', 0.0)
+                ))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 写入 AI 决策记忆失败: {e}")
+            return False
+
+    async def update_ai_memory_execution(self, event_id: str, account_id: str, order_id: str) -> bool:
+        sql = """
+            UPDATE ai_decision_memory 
+            SET executed_account_id = ?, executed_order_id = ?
+            WHERE event_id = ?
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (account_id, order_id, event_id))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 更新 AI 执行回环失败: {e}")
+            return False
+            
+    # ==========================================
+    # 🔍 Read (查询方法)
+    # ==========================================
+    async def get_account_positions(self, account_id: str) -> List[Dict[str, Any]]:
+        sql = "SELECT symbol, qty, can_sell_qty, avg_cost, market_val FROM account_positions WHERE account_id = ?"
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(sql, (account_id,)) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"❌ 读取持仓快照失败: {e}")
+            return []
         
-        await self._create_tables()
-        logger.info("🟢 数据库连接已打通，AI 记忆海马体与财务主账本已就绪。")
-
-    async def shutdown(self):
-        """安全释放数据库连接，确保数据完全落盘"""
-        if self.conn:
-            await self.conn.close()
-            logger.info("💾 数据库引擎已安全关闭，所有突触记忆已封存落盘。")
-
-    async def _create_tables(self):
-        if self.conn is None:
-            return
+    async def fetch_all(self, query: str, parameters: tuple = ()) -> List[Dict[str, Any]]:
         """
-        初始化核心表结构。
-        这里预留了完美的维度，确保未来的 RAG (检索增强生成) 和自我反思能够无缝接入。
+        [新增] 提供给通用分析组件 (如 PerformanceTracker, Dashboard) 的只读聚合查询接口。
         """
-        # ==========================================
-        # 1. 资金净值切片表 (用于渲染曲线图与计算回撤)
-        # ==========================================
-        await self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS account_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp REAL NOT NULL,
-                total_assets REAL NOT NULL,
-                cash REAL NOT NULL,
-                positions_value REAL NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        # ==========================================
-        # 2. 交易流水绝对账本 (防篡改的单据凭证)
-        # ==========================================
-        await self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS trade_ledger (
-                order_id TEXT PRIMARY KEY,
-                symbol TEXT NOT NULL,
-                action TEXT NOT NULL,
-                price REAL NOT NULL,
-                qty INTEGER NOT NULL,
-                commission REAL DEFAULT 0.0,
-                timestamp REAL NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        # ==========================================
-        # 3. AI 决策突触记忆表 (大模型的进化基石)
-        # ==========================================
-        await self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS ai_decision_memory (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_id TEXT UNIQUE NOT NULL,    -- 关联当时的 SignalEvent ID
-                symbol TEXT NOT NULL,
-                action TEXT NOT NULL,             -- BUY/SELL/HOLD
-                confidence REAL,                  -- AI 潜意识置信度
-                market_context TEXT,              -- JSON 格式: 记录当时的均线、动量、激增比等切片
-                original_reasoning TEXT NOT NULL, -- 💡 AI 当时思考的原话 (思维链)
-                
-                -- 盘后复盘与自我进化预留字段
-                trade_order_id TEXT,              -- 如果最终成交了，外键关联 trade_ledger
-                pnl_percentage REAL,              -- 盘后结算的该笔决策实际盈亏
-                post_reflection TEXT,             -- "裁判AI" 盘后给出的无情批判
-                lesson_extracted TEXT,            -- 提炼出的通用交易法则 (如: 缩量不追高)
-                lesson_embedding BLOB,            -- 🌟 终极伏笔: 为未来的 sqlite-vec 向量检索预留的高维数组槽位
-                
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        # 提交建表事务
-        await self.conn.commit()
-
-    # ==========================================
-    # 异步底层 CRUD 接口
-    # ==========================================
-    async def execute(self, sql: str, parameters: tuple = ()) -> None:
-        """执行非查询类 SQL (INSERT/UPDATE/DELETE)"""
-        if not self.conn:
-            raise RuntimeError("数据库引擎未启动")
-        await self.conn.execute(sql, parameters)
-        await self.conn.commit()
-
-    async def fetch_all(self, sql: str, parameters: tuple = ()) -> List[aiosqlite.Row]:
-        """执行查询类 SQL (SELECT) 并获取全部结果"""
-        if not self.conn:
-            raise RuntimeError("数据库引擎未启动")
-        self.conn.row_factory = aiosqlite.Row # 允许通过列名访问数据
-        async with self.conn.execute(sql, parameters) as cursor:
-            rows = await cursor.fetchall()
-            return list(rows)
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(query, parameters) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"❌ 通用查询执行失败 [{query}]: {e}")
+            return []

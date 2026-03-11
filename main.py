@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
 import signal
 import yaml
 import logging
@@ -164,14 +165,32 @@ async def main():
         logger.error(f"❌ 配置读取失败: {e}")
         return
 
-    # 🚨 2. 初始化内核，并把 config 注入到上下文中！(修复空字典的核心)
+    # ==========================================
+    # 2. 挂载全局数据库管家 (Global Database Manager)
+    # ==========================================
+    project_root = Path(__file__).resolve().parent
+    data_dir = os.path.join(project_root, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    db_path = os.path.join(data_dir, "quant_system.db")
+    
+    db_manager = DatabaseManager(db_path)
+    logger.info(f"💾 全局数据库引擎已挂载: {db_path}")
+    
+    # 🌟 关键：启动时自举建表！无论把系统部署到哪里，都不怕表不存在了
+    await db_manager.init_tables()
+
+    # ==========================================
+    # 3. 初始化内核，执行依赖注入 (Dependency Injection)
+    # ==========================================
     bus = EventBus()
-    ctx = SystemContext(config=config)  
-    # 🌟 初始化并启动底层数据库引擎
-    db_manager = DatabaseManager()
-    await db_manager.startup()
-    # 将 db_manager 挂载到全局 context 上，让所有插件都能拿到
+    ctx = SystemContext(config=config)
+    
+    # 🌟 将数据库管家注入全局上下文，所有插件将共享此实例！
     ctx.db = db_manager
+    
+    # ==========================================
+    # 4. 装配并启动所有插件
+    # ==========================================
     reg = PluginRegistry(bus, ctx)
 
     # 3. 注册控制台监听器
@@ -261,8 +280,8 @@ async def main():
             logger.info(f"📱 正在切断移动端战略指挥室连接...")
             await asyncio.wait(gateway_tasks, timeout=3.0)
             
-        if 'db_manager' in locals():
-            await db_manager.shutdown()
+        # if 'db_manager' in locals():
+        #     await db_manager.shutdown()
             
         logger.info("👋 所有层级已安全脱钩。Quant System Out.")
         

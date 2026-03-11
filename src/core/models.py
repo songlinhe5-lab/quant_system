@@ -149,6 +149,7 @@ class OrderEvent(BaseEvent):
 @dataclass(kw_only=True)
 class FillEvent(BaseEvent):
     """成交回报事件 (由执行网关返回)"""
+    account_id: str = ""
     order_id: str   
     symbol: str
     action: ActionType
@@ -158,14 +159,15 @@ class FillEvent(BaseEvent):
     
 @dataclass
 class AccountSyncEvent(BaseEvent):
-    """账户绝对同步事件：携带券商端的真实资金与持仓"""
-    cash: float              # 真实可用现金
-    market_val: float        # 真实持仓市值
-    total_assets: float      # 真实总资产
-    positions: Dict[str, int] # 真实持仓字典，格式: {"HK.00700": 100, "HK.03690": 200}
-    hk_assets: float = 0.0
-    us_assets: float = 0.0
-    
+    """资金账户绝对真理同步事件"""
+    account_data: Dict[str, Any] # 包含 account_id, cash, total_assets 等
+   
+@dataclass 
+class PositionSyncEvent(BaseEvent):
+    """持仓绝对真理同步事件"""
+    account_id: str
+    positions: List[Dict[str, Any]] # 包含 symbol, qty, can_sell_qty 等
+        
 @dataclass
 class PortfolioSnapshotEvent(BaseEvent):
     """资产净值快照事件：用于生成资金曲线"""    # 截屏时间戳
