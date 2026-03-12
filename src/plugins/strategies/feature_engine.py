@@ -43,7 +43,12 @@ class FeatureEngine:
         [流式更新]：接收最新 Tick，合成 K 线并实时提取多维特征
         """
         symbol = tick.symbol
-        current_time = pd.to_datetime(tick.timestamp)
+        # 🌟 1. 修复时间黑洞，并统一转换为 UTC 绝对时间
+        if isinstance(tick.timestamp, (int, float)):
+            # 明确指定 unit='s' 和 utc=True
+            current_time = pd.to_datetime(tick.timestamp, unit='s', utc=True)
+        else:
+            current_time = pd.to_datetime(tick.timestamp, utc=True)
         # 将任意 Tick 时间向下取整到 5 分钟边界
         candle_time = current_time.floor('5min')
 
@@ -124,6 +129,7 @@ class FeatureEngine:
         硬核 Pandas 向量化特征计算 (无需外部 C++ 依赖)
         """
         if len(df) < 20:
+            logger.debug(f"🧮 [FeatureEngine] 缓存数据长度不足 20，无法计算特征。")
             return {}
 
         close = df['close_price']
