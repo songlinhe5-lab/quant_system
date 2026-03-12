@@ -1,0 +1,72 @@
+/* 移除强行覆盖全局背景和文字颜色的硬编码，将其完全交给 Streamlit 自动管理 */
+
+/* 顶部 KPI 卡片样式 */
+div[data-testid="metric-container"] {
+    background-color: var(--secondary-background-color) !important;
+    border-left: 4px solid #2962FF !important;
+    padding: 15px 20px !important;
+    border-radius: 8px !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1) !important;
+}
+
+div[data-testid="metric-container"] label {
+    font-weight: 600 !important;
+    font-family: 'Helvetica Neue', sans-serif !important;
+    /* 不强制指定颜色，跟随主题的次级文本颜色 */
+}
+
+div[data-testid="metric-container"] div[data-testid="stMetricValue"] {
+    font-weight: 800 !important;
+    /* 不强制指定颜色，跟随主题的主文本颜色 */
+}
+
+/* 还原 Metric Delta 的颜色逻辑 */
+div[data-testid="stMetricDelta"] svg,
+div[data-testid="stMetricDelta"] div {
+    color: inherit !important;
+}
+
+/* 区域持仓卡片样式 */
+.region-card-us {
+    border-left: 4px solid #3B82F6 !important;
+    background-color: var(--secondary-background-color) !important;
+    padding: 15px;
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.region-card-hk {
+    border-left: 4px solid #E11D48 !important;
+    background-color: var(--secondary-background-color) !important;
+    padding: 15px;
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+/* 文字颜色调整：使用相对颜色或继承变量，完美适应亮/暗模式 */
+.code-text {
+    font-family: monospace;
+    font-weight: bold;
+    color: var(--text-color) !important;
+}
+
+.text-muted {
+    color: gray !important;
+}
+
+.risk-safe {
+    color: #10B981 !important;
+    font-weight: 800;
+    font-family: monospace;
+}
+
+.risk-danger {
+    color: #EF4444 !important;
+    font-weight: 800;
+    font-family: monospace;
+}
+
+/* 分割线颜色使用系统次级背景色 */
+hr {
+    border-color: var(--secondary-background-color) !important;
+}

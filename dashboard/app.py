@@ -1,97 +1,70 @@
 import os
-import json
 import sqlite3
 import pandas as pd
 import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import yfinance as yf
 
 # ==========================================
-# ⚙️ 全局配置与机构级 UI 样式 (Cyberpunk Dark Theme)
+# ⚙️ 全局配置与外部 CSS 加载
 # ==========================================
 st.set_page_config(
     page_title="Quant Empire | 战略指挥室",
     page_icon="🌌",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded" # 默认展开侧边栏以便控制
 )
 
-st.markdown("""
-<style>
-    /* 赛博朋克深空蓝灰主题 */
-    .stApp { background-color: #0F111A !important; }
-    
-    /* 🌟 核心修复：强制全局基础文字为浅色，彻底解决文字隐形问题 */
-    .stApp, p, label, .stMarkdown, .stText, span { color: #E2E8F0 !important; }
-    h1, h2, h3, h4, h5, h6 { font-family: 'Helvetica Neue', sans-serif; color: #F8FAFC !important; }
-    
-    /* 顶部 KPI 卡片样式 */
-    div[data-testid="metric-container"] {
-        background-color: #1A1D2D !important;
-        border-left: 4px solid #2962FF !important;
-        padding: 15px 20px !important;
-        border-radius: 8px !important;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3) !important;
-    }
-    div[data-testid="metric-container"] label {
-        color: #94A3B8 !important;
-        font-weight: 600 !important;
-        font-family: 'Helvetica Neue', sans-serif !important;
-    }
-    div[data-testid="metric-container"] div[data-testid="stMetricValue"] {
-        color: #F8FAFC !important;
-        font-weight: 800 !important;
-    }
-    
-    /* 还原 Metric Delta 的颜色逻辑，不被全局覆盖 */
-    div[data-testid="stMetricDelta"] svg, div[data-testid="stMetricDelta"] div {
-        color: inherit !important;
-    }
-    
-    /* 区域持仓卡片样式 */
-    .region-card-us { 
-        border-left: 4px solid #3B82F6 !important; 
-        background-color: #1A1D2D !important; 
-        padding: 15px; 
-        border-radius: 8px; 
-        box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-    }
-    .region-card-hk { 
-        border-left: 4px solid #E11D48 !important; 
-        background-color: #1A1D2D !important; 
-        padding: 15px; 
-        border-radius: 8px; 
-        box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-    }
-    
-    /* 文字颜色调整 */
-    .code-text { color: #F8FAFC !important; font-family: monospace; font-weight: bold;}
-    .text-muted { color: #94A3B8 !important; }
-    .risk-safe { color: #10B981 !important; font-weight: 800; font-family: monospace;}
-    .risk-danger { color: #EF4444 !important; font-weight: 800; font-family: monospace;}
-    
-    hr { border-color: #2D3748 !important; }
-</style>
-""", unsafe_allow_html=True)
+def load_local_css(file_name: str):
+    """动态读取并挂载外部 CSS 样式文件"""
+    css_path = Path(__file__).parent / file_name
+    if css_path.exists():
+        with open(css_path, "r", encoding="utf-8") as f:
+            st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+    else:
+        st.warning(f"⚠️ 找不到样式文件: {file_name}")
+
+# 载入外部固定样式
+load_local_css("style.css")
 
 # 自动寻址数据库
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = os.path.join(PROJECT_ROOT, "data", "quant_system.db")
 
 # ==========================================
-# 💽 数据萃取与清洗引擎 (全面适配 v2.0 数据库)
+# 💽 数据萃取与清洗引擎 (全面动态适配多账户)
 # ==========================================
-
 @st.cache_data(ttl=2)
-def load_current_kpi():
-    """🌟 v2.0 新增: 直接从 broker_accounts 读取当前绝对账户状态"""
+def get_available_accounts():
+    """获取所有账户，并补充资产明细字段以供单行卡片展示"""
     try:
         conn = sqlite3.connect(DB_PATH)
-        df = pd.read_sql_query("SELECT SUM(total_assets) as total, SUM(cash) as cash, SUM(positions_val) as pos_val FROM broker_accounts", conn)
+        df = pd.read_sql_query(
+            "SELECT account_id, broker_name, market, env, currency, total_assets, cash, buying_power FROM broker_accounts", 
+            conn
+        )
+        conn.close()
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=2)
+def load_current_kpi(selected_accounts: tuple):
+    if not selected_accounts:
+        return pd.Series({'total': 0.0, 'cash': 0.0, 'pos_val': 0.0})
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        placeholders = ','.join(['?'] * len(selected_accounts))
+        query = f"""
+            SELECT SUM(total_assets) as total, SUM(cash) as cash, SUM(positions_val) as pos_val 
+            FROM broker_accounts 
+            WHERE account_id IN ({placeholders})
+        """
+        df = pd.read_sql_query(query, conn, params=selected_accounts)
         conn.close()
         if not df.empty and pd.notna(df.iloc[0]['total']):
             return df.iloc[0]
@@ -100,55 +73,72 @@ def load_current_kpi():
         return pd.Series({'total': 0.0, 'cash': 0.0, 'pos_val': 0.0})
 
 @st.cache_data(ttl=5) 
-def load_account_history():
-    """v2.0 改造: 从 account_history 中按时间戳聚合所有子账户的资产，画图用"""
+def load_account_history(selected_accounts: tuple):
+    if not selected_accounts:
+        return pd.DataFrame(), pd.DataFrame(), 0
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 按时间戳聚合，适应多账户
-        query = """
+        placeholders = ','.join(['?'] * len(selected_accounts))
+        
+        query_agg = f"""
             SELECT timestamp, SUM(total_assets) as total_assets 
             FROM account_history 
+            WHERE account_id IN ({placeholders})
             GROUP BY timestamp 
             ORDER BY timestamp
         """
-        df = pd.read_sql_query(query, conn)
+        df_agg = pd.read_sql_query(query_agg, conn, params=selected_accounts)
+        
+        query_ind = f"""
+            SELECT account_id, timestamp, total_assets 
+            FROM account_history 
+            WHERE account_id IN ({placeholders})
+            ORDER BY timestamp
+        """
+        df_ind = pd.read_sql_query(query_ind, conn, params=selected_accounts)
         conn.close()
         
-        if not df.empty:
-            df['datetime'] = pd.to_datetime(df['timestamp'], unit='s', errors='coerce')
-            if df['datetime'].dt.tz is None:
-                df['datetime'] = df['datetime'].dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+        first_asset_today = 0
+        if not df_agg.empty:
+            df_agg['datetime'] = pd.to_datetime(df_agg['timestamp'], unit='s', errors='coerce')
+            if df_agg['datetime'].dt.tz is None:
+                df_agg['datetime'] = df_agg['datetime'].dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
             
-            df = df.sort_values('datetime').dropna(subset=['datetime', 'total_assets'])
+            df_agg = df_agg.sort_values('datetime').dropna(subset=['datetime', 'total_assets'])
             
-            # 计算日内收益基准
             today_str = datetime.now().strftime('%Y-%m-%d')
-            today_data = df[df['datetime'].dt.strftime('%Y-%m-%d') == today_str]
-            first_asset_today = today_data.iloc[0]['total_assets'] if not today_data.empty else df.iloc[0]['total_assets']
+            today_data = df_agg[df_agg['datetime'].dt.strftime('%Y-%m-%d') == today_str]
+            first_asset_today = today_data.iloc[0]['total_assets'] if not today_data.empty else df_agg.iloc[0]['total_assets']
             
-            df['cummax'] = df['total_assets'].cummax()
-            df['drawdown'] = (df['total_assets'] - df['cummax']) / df['cummax']
+            df_agg['cummax'] = df_agg['total_assets'].cummax()
+            df_agg['drawdown'] = (df_agg['total_assets'] - df_agg['cummax']) / df_agg['cummax']
             
-            return df, first_asset_today
-        return df, 0
+        if not df_ind.empty:
+            df_ind['datetime'] = pd.to_datetime(df_ind['timestamp'], unit='s', errors='coerce')
+            if df_ind['datetime'].dt.tz is None:
+                df_ind['datetime'] = df_ind['datetime'].dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+            df_ind = df_ind.sort_values('datetime').dropna(subset=['datetime', 'total_assets'])
+            
+        return df_agg, df_ind, first_asset_today
     except Exception as e:
         st.error(f"历史数据库读取失败: {e}")
-        return pd.DataFrame(), 0
+        return pd.DataFrame(), pd.DataFrame(), 0
 
 @st.cache_data(ttl=2)
-def load_active_holdings() -> dict:
-    """🌟 v2.0 终极改造：直接读取 account_positions (State 表)，拒绝算账幻觉"""
-    query = """
+def load_active_holdings(selected_accounts: tuple) -> dict:
+    if not selected_accounts: return {}
+    placeholders = ','.join(['?'] * len(selected_accounts))
+    query = f"""
         SELECT symbol, SUM(qty) as current_qty 
         FROM account_positions 
+        WHERE account_id IN ({placeholders})
         GROUP BY symbol 
         HAVING current_qty > 0
     """
     try:
         conn = sqlite3.connect(DB_PATH)
-        df = pd.read_sql_query(query, conn)
+        df = pd.read_sql_query(query, conn, params=selected_accounts)
         conn.close()
-        
         if df.empty:
             return {}
         return dict(zip(df['symbol'], df['current_qty']))
@@ -159,7 +149,6 @@ def load_active_holdings() -> dict:
 def load_ai_memory():
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 读取时带上新增的 lesson_extracted 反思字段
         df = pd.read_sql_query("""
             SELECT id, symbol, action, confidence, original_reasoning, lesson_extracted, created_at 
             FROM ai_decision_memory 
@@ -196,19 +185,77 @@ def load_stock_intraday(symbol):
     return pd.DataFrame()
 
 # ==========================================
+# 🧠 智能路由：判断当前活跃市场
+# ==========================================
+def get_default_market_accounts(accounts_df: pd.DataFrame) -> list:
+    """根据北京时间，自动匹配当前开盘的资金账户进行默认勾选"""
+    tz_utc_8 = timezone(timedelta(hours=8))
+    now = datetime.now(tz_utc_8)
+    hm = now.hour * 100 + now.minute
+    
+    target_markets = []
+    # 港股时段 (09:30-12:00, 13:00-16:00)
+    if (930 <= hm <= 1200) or (1300 <= hm <= 1600):
+        target_markets.append("HK")
+    # 美股时段 (21:30 - 次日 05:00)
+    if (hm >= 2130) or (hm <= 500):
+        target_markets.append("US")
+        
+    # 周末或盘外时间默认展示所有市场
+    if now.weekday() >= 5 or not target_markets:
+        return accounts_df['account_id'].tolist()
+        
+    active_accs = accounts_df[accounts_df['market'].isin(target_markets)]['account_id'].tolist()
+    return active_accs if active_accs else accounts_df['account_id'].tolist()
+
+# ==========================================
+# 🎛️ 侧边栏：多账户矩阵控制台
+# ==========================================
+st.sidebar.title("🎛️ COMMAND CENTER")
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🏦 资金账户隔离视图")
+
+accounts_df = get_available_accounts()
+selected_acc_ids = []
+show_individual_curves = False
+show_account_cards = False
+
+if not accounts_df.empty:
+    acc_options = accounts_df['account_id'].tolist()
+    default_accs = get_default_market_accounts(accounts_df)
+    
+    def format_acc(acc_id):
+        row = accounts_df[accounts_df['account_id'] == acc_id].iloc[0]
+        return f"[{row['market']}] {row['broker_name']} - {acc_id}"
+        
+    selected_acc_ids = st.sidebar.multiselect(
+        "智能勾选活跃子账户 (可手动修改):",
+        options=acc_options,
+        default=default_accs,  # 🌟 动态计算出的默认活跃账户
+        format_func=format_acc,
+        help="被取消勾选的账户资产和持仓将从仪表盘上隐藏"
+    )
+    
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 📊 看板透视选项")
+    show_account_cards = st.sidebar.checkbox("💳 展示分账户资金明细 (单行)", value=True)
+    show_individual_curves = st.sidebar.checkbox("📈 图表拆解显示单账户资金曲线", value=False)
+else:
+    st.sidebar.warning("⚠️ 尚未探测到活跃资金账户，等待引擎同步...")
+
+# ==========================================
 # 🎨 渲染主界面 (HUD)
 # ==========================================
 st.title("🌌 QUANT EMPIRE | GLOBAL TELEMETRY HUD")
 st.markdown("<span class='text-muted'>实时监控 DeepSeek 跨洋异构交易网络的心跳与资产状态。</span>", unsafe_allow_html=True)
 
-# 聚合最新数据
-kpi_data = load_current_kpi()
-df_account, first_asset_today = load_account_history()
-current_positions = load_active_holdings()
-df_memory = load_ai_memory()
+kpi_data = load_current_kpi(tuple(selected_acc_ids))
+df_account_agg, df_account_ind, first_asset_today = load_account_history(tuple(selected_acc_ids))
+current_positions = load_active_holdings(tuple(selected_acc_ids))
+df_memory = load_ai_memory() 
 
 # ------------------------------------------
-# 1. 战区顶层雷达 (KPI Metrics)
+# 1. 战区顶层雷达 (Global KPI Metrics)
 # ------------------------------------------
 current_total = kpi_data['total']
 cash = kpi_data['cash']
@@ -217,7 +264,7 @@ positions_val = kpi_data['pos_val']
 position_ratio = (positions_val / current_total * 100) if current_total > 0 else 0
 daily_pnl = current_total - first_asset_today if first_asset_today > 0 else 0
 daily_pnl_pct = (daily_pnl / first_asset_today) * 100 if first_asset_today > 0 else 0
-max_drawdown = df_account['drawdown'].min() * 100 if not df_account.empty else 0
+max_drawdown = df_account_agg['drawdown'].min() * 100 if not df_account_agg.empty else 0
 
 col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("GLOBAL AUM (USD)", f"$ {current_total:,.2f}", f"{daily_pnl_pct:+.2f}% (Daily)")
@@ -225,6 +272,32 @@ col2.metric("DAILY PNL (USD)", f"$ {daily_pnl:+,.2f}")
 col3.metric("FREE CASH (USD)", f"$ {cash:,.2f}")
 col4.metric("EXPOSURE WEIGHT", f"{position_ratio:.1f}%")
 col5.metric("SYSTEM MAX DD", f"{max_drawdown:.2f}%", delta_color="inverse")
+
+# 🌟 新增：动态分账户明细展示单行卡片
+if show_account_cards and selected_acc_ids:
+    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+    acc_cols = st.columns(len(selected_acc_ids))
+    for i, acc_id in enumerate(selected_acc_ids):
+        acc_info = accounts_df[accounts_df['account_id'] == acc_id].iloc[0]
+        market = acc_info['market']
+        # 匹配 CSS 中的机构色
+        border_color = "#3B82F6" if market == "US" else "#E11D48" 
+        
+        with acc_cols[i]:
+            st.markdown(f"""
+            <div style='background-color: var(--secondary-background-color); padding: 12px 16px; border-radius: 8px; border-left: 4px solid {border_color}; box-shadow: 0 2px 4px rgba(0,0,0,0.05); margin-bottom: 10px;'>
+                <div style='color: gray; font-size: 0.85em; font-weight: 600; margin-bottom: 4px;'>
+                    [{market}] {acc_info['broker_name']} - {acc_id}
+                </div>
+                <div style='font-size: 1.25em; font-weight: 800; color: var(--text-color);'>
+                    {acc_info['currency']} {acc_info['total_assets']:,.2f}
+                </div>
+                <div style='font-size: 0.85em; color: var(--text-color); margin-top: 4px;'>
+                    <span style='color: gray;'>可用现金:</span> {acc_info['cash']:,.2f} &nbsp;&nbsp; 
+                    <span style='color: gray;'>购买力:</span> {acc_info['buying_power']:,.2f}
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
 
 st.markdown("<br>", unsafe_allow_html=True)
 
@@ -243,16 +316,28 @@ with col_chart:
     }
     selected_name = st.radio("🔍 波动归因 (Volatility Attribution):", list(target_pool.keys()), horizontal=True)
     
-    if not df_account.empty:
+    if not df_account_agg.empty:
         fig = make_subplots(specs=[[{"secondary_y": True}]])
         
-        # 🟢 主轴: 全局折算总资产 (USD)
+        # 🟢 主轴: 选定账户的全局聚合净值
         fig.add_trace(go.Scatter(
-            x=df_account['datetime'], y=df_account['total_assets'], mode='lines',
-            line=dict(color='#2962FF', width=3), name='🌐 Global NAV'
+            x=df_account_agg['datetime'], y=df_account_agg['total_assets'], mode='lines',
+            line=dict(color='#2962FF', width=4), name='🌐 合并聚合净值 (Aggregated)'
         ), secondary_y=False)
         
-        # 🟡 副轴: 个股走势
+        # 📊 拆分图表透视
+        if show_individual_curves and not df_account_ind.empty:
+            colors = ['#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4']
+            for i, acc_id in enumerate(selected_acc_ids):
+                acc_df = df_account_ind[df_account_ind['account_id'] == acc_id]
+                if not acc_df.empty:
+                    fig.add_trace(go.Scatter(
+                        x=acc_df['datetime'], y=acc_df['total_assets'], mode='lines',
+                        line=dict(color=colors[i % len(colors)], width=1.5, dash='dash'), 
+                        name=f'💳 账户 {acc_id}'
+                    ), secondary_y=False)
+        
+        # 🟡 副轴: 个股走势归因
         if selected_name != "NO ATTRIBUTION (NAV ONLY)":
             sym = target_pool[selected_name]
             df_stock = load_stock_intraday(sym)
@@ -268,27 +353,26 @@ with col_chart:
             df_signals = df_memory[df_memory['action'].isin(['BUY', 'SELL'])].copy()
             if not df_signals.empty:
                 df_signals = df_signals.sort_values('datetime')
-                merged_signals = pd.merge_asof(df_signals, df_account[['datetime', 'total_assets']], on='datetime', direction='backward')
+                merged_signals = pd.merge_asof(df_signals, df_account_agg[['datetime', 'total_assets']], on='datetime', direction='backward')
                 buys = merged_signals[merged_signals['action'] == 'BUY']
                 sells = merged_signals[merged_signals['action'] == 'SELL']
                 
                 if not buys.empty:
-                    fig.add_trace(go.Scatter(x=buys['datetime'], y=buys['total_assets'], mode='markers', name='BUY SIGNAL', marker=dict(symbol='triangle-up', size=14, color='#10B981', line=dict(width=1, color='#0F111A'))), secondary_y=False)
+                    fig.add_trace(go.Scatter(x=buys['datetime'], y=buys['total_assets'], mode='markers', name='BUY SIGNAL', marker=dict(symbol='triangle-up', size=14, color='#10B981')), secondary_y=False)
                 if not sells.empty:
-                    fig.add_trace(go.Scatter(x=sells['datetime'], y=sells['total_assets'], mode='markers', name='SELL SIGNAL', marker=dict(symbol='triangle-down', size=14, color='#EF4444', line=dict(width=1, color='#0F111A'))), secondary_y=False)
+                    fig.add_trace(go.Scatter(x=sells['datetime'], y=sells['total_assets'], mode='markers', name='SELL SIGNAL', marker=dict(symbol='triangle-down', size=14, color='#EF4444')), secondary_y=False)
 
-        # 赛博朋克深黑主题设置 (Dark Mode)
-        y_min, y_max = df_account['total_assets'].min() * 0.999, df_account['total_assets'].max() * 1.001
+        # 图表主题自适应
+        y_min, y_max = df_account_agg['total_assets'].min() * 0.995, df_account_agg['total_assets'].max() * 1.005
         fig.update_layout(
-            template="plotly_dark", plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
             height=450, margin=dict(l=0, r=0, t=10, b=0),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#94A3B8"))
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
         )
-        fig.update_yaxes(title_text="Total Assets (USD)", range=[y_min, y_max], showgrid=True, gridcolor='#1E293B', secondary_y=False)
+        fig.update_yaxes(title_text="Total Assets (USD)", range=[y_min, y_max], showgrid=True, secondary_y=False)
         if selected_name != "NO ATTRIBUTION (NAV ONLY)":
             fig.update_yaxes(title_text=f"Price ({currency_sym})", showgrid=False, secondary_y=True)
             
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, use_container_width=True, theme="streamlit")
 
 with col_feed:
     st.markdown("### 🛡️ ACTIVE HOLDINGS & FEED")
@@ -323,9 +407,9 @@ with col_feed:
         for _, row in df_actions.iterrows():
             color = "#10B981" if row['action'] == 'BUY' else "#EF4444"
             st.markdown(f"""
-            <div style='border-left: 2px solid {color}; padding: 4px 10px; margin-bottom: 6px; background-color:#1A1D2D; border-radius:4px; box-shadow: 0 2px 4px rgba(0,0,0,0.2);'>
+            <div style='border-left: 2px solid {color}; padding: 4px 10px; margin-bottom: 6px; background-color: var(--secondary-background-color); border-radius:4px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);'>
                 <div style='color: {color}; font-weight: bold; font-family: monospace;'>{row['action']} {row['symbol']} (CONF: {row['confidence']}%)</div>
-                <div style='color: #94A3B8; font-size: 0.85em;'>{row['time_str']}</div>
+                <div style='color: gray; font-size: 0.85em;'>{row['time_str']}</div>
             </div>
             """, unsafe_allow_html=True)
 
@@ -341,7 +425,7 @@ if not df_memory.empty:
     def color_action_col(val):
         if val == 'BUY': return 'color: #10B981; font-weight: bold'
         elif val == 'SELL': return 'color: #EF4444; font-weight: bold'
-        return 'color: #94A3B8'
+        return '' 
 
     styled_df = display_df.style.map(color_action_col, subset=['action'])
     

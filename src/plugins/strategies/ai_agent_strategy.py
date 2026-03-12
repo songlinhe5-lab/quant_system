@@ -14,7 +14,7 @@ from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, 
 from src.core.component import BaseComponent
 from src.core.models import (
     HistoryDataRequestEvent, MarketHistoryEvent, PortfolioSnapshotEvent, StockEntity, SubscribeRequestEvent, 
-    TickEvent, SignalEvent, ActionType, FillEvent
+    TickEvent, SignalEvent, ActionType, FillEvent, NewsEvent
 )
 from src.plugins.strategies.feature_engine import FeatureEngine
 
@@ -22,7 +22,7 @@ logger = logging.getLogger("AIAgentStrategy")
 
 class AIAgentStrategy(BaseComponent):
     """
-    赛博华尔街战略指挥部 (v0.6.3 - 全事件驱动架构)
+    赛博华尔街战略指挥部 (v0.6.4 - 增加全链路 Debug 与新闻感知)
     架构：Tick闪电驱动 + 异步多智能体集群 (The Swarm) + 幕僚长动态路由
     """
     
@@ -58,9 +58,8 @@ class AIAgentStrategy(BaseComponent):
         self.positions: Dict[str, int] = {sym: 0 for sym in self.watch_list}
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         
-        # 🌟 核心引擎替换：Tick 级思考冷却锁 (取代了愚蠢的 _pulse_loop)
+        # Tick 级思考冷却锁
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        # 将配置里的 poll_interval 转为事件驱动的 meeting_cooldown，保底 60 秒防踩踏
         self.meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
         
         self.is_running = False
@@ -90,8 +89,10 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.subscribe(TickEvent, self.on_tick)
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         self.event_bus.subscribe(FillEvent, self.on_fill)
-        # 🌟 修复脑裂：强制大脑监听中央账本快照
         self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_portfolio_snapshot)
+        
+        # 🌟 新增：订阅新闻事件，让新闻能够触发 AI 思考！
+        self.event_bus.subscribe(NewsEvent, self.on_news_received)
         
         logger.info(f"🤖 AI 战略内阁已就绪 (Tick驱动模式) | 模型: {self.model_name} | 思考冷却: {self.meeting_cooldown}s | 部署探员: {len(self.agents)}名")
         
@@ -110,8 +111,6 @@ class AIAgentStrategy(BaseComponent):
             event_id=f"subscribe_req_{int(time.time())}", 
             symbols=self.watch_list
         ))
-        
-        # 🗑️ _pulse_loop 已废弃，完全由 on_tick 接管！
 
     async def shutdown(self) -> None:
         self.is_running = False
@@ -123,49 +122,80 @@ class AIAgentStrategy(BaseComponent):
     # ⚡ 神经元 1：感知与触发层 (事件直接点火)
     # ==========================================
     async def on_tick(self, event: TickEvent) -> None:
-        """🌟 核心修复：纯 Tick 驱动的事件流决策引擎"""
         symbol = event.entity.symbol
         
-        if symbol not in self.watch_list: 
+        if symbol not in self.watch_list:
+            logger.debug(f"🔇 [{symbol}] 忽略非监控标的 Tick 事件...")
             return
             
         latest = event.entity
-        # 🚨 陷阱 1 修复：只拦截负价格，绝对不要拦截 volume=0 (纯报价 Tick)
         if latest.price <= 0:
+            logger.warning(f"⚠️ [行情] {symbol} | 零价格 | 时间: {event.datetime_str}")
             return
             
         # 压入特征引擎
         features = self.feature_engine.push_and_extract(latest)
         if not features:
+            # 🔍 DEBUG: 大量历史数据未就绪时，经常在这里被拦截
+            logger.debug(f"🔇 [{symbol}] 特征计算未就绪 (K线数量不足20根)，无法唤醒大脑...")
             return
             
         # 更新特征缓存
         features["current_price"] = latest.price
         self.latest_features[symbol] = features
         
-        # ==========================================
-        # 🌟 陷阱 2 修复：神经元即时点火与冷却压制
-        # ==========================================
+        # 判断是否正在思考
         if self.is_thinking.get(symbol, False):
-            return  # 正在思考中，忽略当前 Tick
+            logger.debug(f"🔇 [{symbol}] CIO 正在开会中，忽略当前 Tick 触发...")
+            return 
             
         now = time.time()
         last_time = self.last_meeting_time.get(symbol, 0.0)
         
         # 物理防波堤：检查冷却期
-        if now - last_time >= self.meeting_cooldown:
-            # 判断市场是否开盘 (只有在开盘时才浪费 API 钱去思考)
-            if not self._is_market_open(symbol):
-                return
-                
-            # 立即上锁，防止高频 Tick 并发打穿 API
-            self.last_meeting_time[symbol] = now
-            self.is_thinking[symbol] = True
+        if now - last_time < self.meeting_cooldown:
+            logger.debug(f"🔇 [{symbol}] 处于 {self.meeting_cooldown}s 思考冷却期内，静默...")
+            return
             
-            logger.info(f"🧠 [{symbol}] 行情跃动！触发阀值达成，唤醒 DeepSeek 探员...")
+        # 判断市场是否开盘
+        if not self._is_market_open(symbol):
+            logger.debug(f"🔇 [{symbol}] 市场未开盘 (不在核心交易时段)，阻止点火...")
+            return
             
-            # 使用 create_task 异步派发，绝对不阻塞主流行情总线
-            asyncio.create_task(self._think_and_act(symbol, features.copy()))
+        # 立即上锁，防止高频 Tick 并发打穿 API
+        self.last_meeting_time[symbol] = now
+        self.is_thinking[symbol] = True
+        
+        logger.info(f"🧠 [{symbol}] 行情跃动！条件满足，唤醒 DeepSeek 探员...")
+        asyncio.create_task(self._think_and_act(symbol, features.copy()))
+
+    async def on_news_received(self, event: NewsEvent) -> None:
+        """🌟 新增：由新闻事件直接触发的突发性会议"""
+        symbol = event.symbol
+        if symbol not in self.watch_list:
+            return
+            
+        logger.info(f"🔔 [新闻刺激] 接收到 {symbol} 的突发新闻: {event.title}")
+        
+        features = self.latest_features.get(symbol, {})
+        if not features:
+            logger.warning(f"⚠️ [{symbol}] 新闻触发时，底层特征引擎尚无数据缓存！")
+            return
+            
+        if self.is_thinking.get(symbol, False):
+            logger.warning(f"⚠️ [{symbol}] 新闻到达，但 CIO 正在处理其他会议，忽略本次刺激。")
+            return
+            
+        # 新闻刺激属于高优事件，直接绕过 meeting_cooldown (但仍需记录最新时间防止并发)
+        self.last_meeting_time[symbol] = time.time()
+        self.is_thinking[symbol] = True
+        
+        # 把新闻内容塞入特征字典，让 Agent 看到
+        features_copy = features.copy()
+        features_copy["Latest_News"] = f"Title: {event.title} | Content: {event.content}"
+        
+        logger.info(f"🚨 [{symbol}] 启动紧急新闻分析局...")
+        asyncio.create_task(self._think_and_act(symbol, features_copy))
 
     async def on_market_history(self, event: MarketHistoryEvent):
         if event.symbol not in self.watch_list:
@@ -185,8 +215,9 @@ class AIAgentStrategy(BaseComponent):
             if features:
                 features["current_price"] = latest_mock_tick.price
                 self.latest_features[event.symbol] = features
-                
-        logger.info(f"🔋 [记忆重载] {event.symbol} 的历史切片已熔铸至海马体！")
+                logger.info(f"🔋 [记忆重载] {event.symbol} 的历史切片已熔铸至海马体！特征已就绪。")
+            else:
+                logger.warning(f"⚠️ [记忆重载] {event.symbol} 获取的历史数据不足 20 根，特征无法生成！")
 
     async def on_fill(self, event: FillEvent) -> None:
         symbol = event.symbol
@@ -198,18 +229,12 @@ class AIAgentStrategy(BaseComponent):
                 self.positions[symbol] -= event.filled_quantity
                 logger.info(f"💼 [大脑内账] {symbol} 卖出成交 {event.filled_quantity}，当前持有: {self.positions[symbol]}")
 
-    # ==========================================
-    # 🧠 神经元 1.5：大脑记忆与真实账本强制对齐
-    # ==========================================
     async def on_portfolio_snapshot(self, event: PortfolioSnapshotEvent) -> None:
-        """📸 接收系统账本快照，纠正大脑持仓记忆（解决幽灵空仓问题）"""
         if not hasattr(event, 'positions'):
             return
             
         for sym in self.watch_list:
             real_pos = event.positions.get(sym, 0)
-            
-            # 如果发现大脑的记忆和真实账本不一致，强行纠正！
             if self.positions.get(sym) != real_pos:
                 logger.debug(f"🔄 [记忆同步] 纠正 {sym} 认知仓位: {self.positions.get(sym)} -> 真实仓位: {real_pos}")
                 self.positions[sym] = real_pos
@@ -219,28 +244,26 @@ class AIAgentStrategy(BaseComponent):
     # ==========================================
     async def _think_and_act(self, symbol: str, features: Dict[str, Any]):
         try:
-            # 触发多智能体董事会，获取最终 CIO 裁决
             decision = await self._conduct_swarm_meeting(symbol, features)
-            # 处理信号 (风控对齐、发射)
             await self._process_decision(symbol, decision, features)
         except Exception as e:
             logger.error(f"❌ 内阁会议崩溃 ({symbol}): {e}", exc_info=True)
         finally:
-            # 会议结束，释放思考锁
             self.is_thinking[symbol] = False 
 
     # ==========================================
     # 🗣️ 神经元 3：多智能体并发调度 (幕僚长机制)
     # ==========================================
     async def _conduct_swarm_meeting(self, symbol: str, features: dict) -> dict:
-        """核心会议流：召集专家 -> 并发辩论 -> CIO裁决"""
-        
-        # 1. 👔 幕僚长出场：基于行情特征，动态点名唤醒对应的探员
         active_agents = [a for a in self.agents if a.should_wake_up(symbol, features)]
         agent_names = [a.name for a in active_agents]
         logger.info(f"👔 [幕僚长调度] {symbol} 触发唤醒序列，参会专家: {agent_names}")
         
-        # 2. ⚡ 专家组与海马体并发执行 (Async Gather)
+        # 🔍 DEBUG: 如果没有专家醒来，直接中断
+        if not active_agents:
+            logger.warning(f"⚠️ [{symbol}] 没有专家接单，会议强制流会。")
+            return {"action": "HOLD", "reason": "No agents activated", "confidence": 0}
+
         tasks = [
             agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session) 
             for agent in active_agents
@@ -249,7 +272,6 @@ class AIAgentStrategy(BaseComponent):
         
         meeting_results = await asyncio.gather(*tasks, return_exceptions=True)
         
-        # 3. 收集并过滤报告
         memory_report = meeting_results[-1]
         if isinstance(memory_report, Exception) or memory_report is None:
             memory_report = ""
@@ -264,11 +286,9 @@ class AIAgentStrategy(BaseComponent):
                 continue
             reports_summary.append(result)
         
-        # 4. ⚖️ 提交 CIO 做出终极裁决
         return await self._ask_cio_judge(symbol, reports_summary, memory_report)
 
     async def _ask_cio_judge(self, symbol: str, reports: list, memory: str) -> dict:
-        """CIO 议长：权衡所有人的意见，输出终极 JSON"""
         debate_context = ""
         for agent_name, report in reports:
             debate_context += f"--- [{agent_name}] Report ---\n{report}\n\n"
@@ -311,7 +331,7 @@ class AIAgentStrategy(BaseComponent):
                 {"role": "user", "content": user_prompt}
             ],
             "temperature": 0.1,
-            "response_format": {"type": "json_object"} # 🌟 DeepSeek 绝杀：强制返回 JSON
+            "response_format": {"type": "json_object"}
         }
         if require_json:
             payload["response_format"] = {"type": "json_object"}
@@ -340,7 +360,6 @@ class AIAgentStrategy(BaseComponent):
             
         decision_color = "🟢" if action_str == "BUY" else "🔴" if action_str == "SELL" else "⚪"
         
-        # 🌟 提取大模型决策那一刻的“实盘特征快照”用于日志溯源对账
         curr_price = features.get("current_price", 0.0)
         rsi = features.get("RSI_14", 0.0)
         macd_hist = features.get("MACD_Histogram", 0.0)
@@ -400,17 +419,13 @@ class AIAgentStrategy(BaseComponent):
             logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} 信号已出膛，送往风控管线！")
 
     def _is_market_open(self, symbol: str) -> bool:
-        """校验交易时段，防止休市期间白白燃烧 Token"""
         now_utc = datetime.now(timezone.utc)
         if now_utc.weekday() >= 5: 
             return False
         
         current_utc_hm = now_utc.hour * 100 + now_utc.minute
-        # 美股: UTC 13:30 - 20:00 (夏令时) 或 14:30 - 21:00 (冬令时)
-        # 为兼容性放宽至 1300 到 2100
         if symbol.startswith("US."):
             return 1300 <= current_utc_hm <= 2100
-        # 港股: UTC 01:30 - 04:00 (早盘) & 05:00 - 08:00 (午盘)
         elif symbol.startswith("HK."):
             return (130 <= current_utc_hm <= 400) or (500 <= current_utc_hm <= 800)
         return True
@@ -444,7 +459,7 @@ class AIAgentStrategy(BaseComponent):
                 return None
 
     async def _retrieve_past_lessons(self, symbol: str, current_context_str: str) -> str:
-        if self.api_circuit_breaker_active or not self.context.db or not self.gemini_api_key:
+        if self.api_circuit_breaker_active or not getattr(self.context, 'db', None) or not self.gemini_api_key:
             return ""
         
         now = time.time()
