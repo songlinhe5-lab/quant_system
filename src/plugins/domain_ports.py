@@ -27,11 +27,11 @@ class IHistoricalProvider(IPlugin, Protocol):
 class IStreamingProvider(IPlugin, Protocol):
     """实时流式数据订阅契约 (Push-based, 如 FutuOpenD, WebSocket)"""
     
-    async def subscribe(self, symbols: List[str]) -> bool: 
+    async def subscribe(self, symbols: List[str]) -> None: 
         """向底层发起真实订阅，成功后将源源不断产生 TickEvent 推入总线"""
         ...
         
-    async def unsubscribe(self, symbols: List[str]) -> bool: 
+    async def unsubscribe(self, symbols: List[str]) -> None: 
         """取消底层订阅，释放连接资源"""
         ...
 
@@ -39,7 +39,7 @@ class IStreamingProvider(IPlugin, Protocol):
 class INewsProvider(IPlugin, Protocol):
     """实时新闻与另类数据订阅契约"""
     
-    async def subscribe_news(self, symbols: List[str]) -> bool:
+    async def subscribe_news(self, symbols: List[str]) -> None:
         """监听标的关联的突发新闻，产生 NewsEvent 推入总线"""
         ...
 

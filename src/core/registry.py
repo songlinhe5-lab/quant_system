@@ -44,7 +44,7 @@ class PluginRegistry:
                         self.context.clock = instance
                         logger.info(f"⚙️ [内核装配] 成功将时钟引擎 [{class_name}] 接入系统总线。")
                     # ---------------------------------------------------------
-                                        # 3. 统一注册到生命周期管理器
+                    # 3. 统一注册到生命周期管理器
                     self.plugins[path] = instance
                     self.context.plugins = self.plugins
                     logger.info(f"✅ 成功加载插件: [{category}] {class_name}")
