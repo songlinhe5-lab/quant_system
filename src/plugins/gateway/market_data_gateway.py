@@ -1,55 +1,60 @@
 import logging
 import asyncio
-import time
 from typing import Dict, Any
 
 from src.core.event_bus import EventBus
+from src.core.component import BaseComponent
+
 from src.plugins.domain_events import (
     SubscribeRequestEvent, 
     HistoryDataRequestEvent, 
     MarketHistoryEvent
 )
-from src.core.ports import IStreamingProvider, IHistoricalProvider, INewsProvider, IPlugin
+from src.core.ports import IPlugin
+from src.plugins.domain_ports import IStreamingProvider, IHistoricalProvider, INewsProvider
 
 logger = logging.getLogger("MarketGateway")
 
-class MarketDataGateway:
+class MarketDataGateway(BaseComponent):
     """
-    量化帝国中枢神经：统一市场数据路由网关。
-    职责：拦截策略的数据请求，动态路由给底层的 Provider，并将结果统管投递。
+    量化帝国中枢神经：统一市场数据路由网关 (v3.0 纯净注入版)
+    职责：拦截策略的数据请求，动态路由给底层的 Provider。
+    特性：彻底告别 context.plugins，完全依靠外部依赖注入 (DI) 装配底层兵营。
     """
-    def __init__(self, event_bus: EventBus, context: Any):
-        self.event_bus = event_bus
-        self.context = context
-        
-        # 📌 兵营：按协议能力分类管理底层 Provider
+    def on_init(self) -> None:
+        # 📌 兵营：按协议能力分类管理底层 Provider (初始为空)
         self.streaming_providers: Dict[str, IStreamingProvider] = {}
         self.historical_providers: Dict[str, IHistoricalProvider] = {}
         self.news_providers: Dict[str, INewsProvider] = {}
 
+    # =========================================================
+    # 🌟 核心修正：敞开大门，接受注册表 (PluginRegistry) 的外部注入
+    # 完美实现 domain_ports.py 中的 IMarketDataGateway 契约
+    # =========================================================
+    def register_provider(self, provider_type: str, provider_instance: IPlugin) -> None:
+        """接收外部注入的底层驱动"""
+        registered = False
+        
+        if isinstance(provider_instance, IStreamingProvider):
+            self.streaming_providers[provider_type] = provider_instance
+            logger.info(f"🔌 [网关装配] 挂载实时行情源: {provider_type}")
+            registered = True
+            
+        if isinstance(provider_instance, IHistoricalProvider):
+            self.historical_providers[provider_type] = provider_instance
+            logger.info(f"🔌 [网关装配] 挂载历史数据源: {provider_type}")
+            registered = True
+            
+        if isinstance(provider_instance, INewsProvider):
+            self.news_providers[provider_type] = provider_instance
+            logger.info(f"🔌 [网关装配] 挂载资讯雷达源: {provider_type}")
+            registered = True
+            
+        if not registered:
+            logger.debug(f"🔇 [网关忽略] {provider_type} 未实现 Provider 协议，跳过挂载。")
+
     async def startup(self):
         logger.info("🌌 行情路由网关 (MarketDataGateway) 正在接管系统请求流...")
-        
-        # =========================================================
-        # 🌟 终极架构魔法：基于鸭子类型 (Duck Typing) 的运行时自发现！
-        # =========================================================
-        for name, plugin in self.context.plugins.items():
-            # 跳过自己
-            if plugin is self: 
-                continue
-                
-            if isinstance(plugin, IStreamingProvider):
-                self.streaming_providers[name] = plugin
-                logger.info(f"🔌 [网关招募] 捕获实时行情源: {name}")
-                
-            elif isinstance(plugin, IHistoricalProvider):
-                self.historical_providers[name] = plugin
-                logger.info(f"🔌 [网关招募] 捕获历史数据源: {name}")
-                
-            elif isinstance(plugin, INewsProvider):
-                self.news_providers[name] = plugin
-                logger.info(f"🔌 [网关招募] 捕获资讯雷达源: {name}")
-        # =========================================================
         
         # 🚨 核心职责：监听策略发出的“拉取”和“订阅”请求
         self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
@@ -74,7 +79,6 @@ class MarketDataGateway:
 
         # 2. 唤醒资讯源 (如 AKShareNewsProvider) 去监听新闻
         for name, provider in self.news_providers.items():
-            # 假设你的 INewsProvider 定义了 subscribe_news 协议
             if hasattr(provider, "subscribe_news"):
                 asyncio.create_task(provider.subscribe_news(symbols))
 

@@ -7,7 +7,8 @@ import logging
 from typing import Dict, List, Any
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.ports import IPlugin, IStreamingProvider, IHistoricalProvider, INewsProvider  # 🌟 引入协议
+from src.core.ports import IPlugin  # 🌟 引入协议
+from src.plugins.domain_ports import IStreamingProvider, IHistoricalProvider, INewsProvider
 from src.plugins.gateway.market_data_gateway import MarketDataGateway
 
 logger = logging.getLogger(__name__)

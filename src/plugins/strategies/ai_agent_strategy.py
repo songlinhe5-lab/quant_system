@@ -10,15 +10,13 @@ from typing import List, Dict, Any, Optional
 
 import numpy as np
 
-# 💡 确保引入了相关的探员与特征引擎
+# 💡 探员与特征引擎
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
 from src.core.component import BaseComponent
 from src.plugins.strategies.feature_engine import FeatureEngine
 
-# 🌟 核心引擎事件：底层的绝对真理与物理状态
-from src.core.models import (
-    StockEntity, TickEvent, SignalEvent, ActionType, FillEvent, PositionSyncEvent
-)
+# 🌟 核心引擎事件：底层的绝对真理与物理状态 (注意：已移除了 FillEvent 和 PositionSyncEvent)
+from src.core.models import StockEntity, TickEvent, SignalEvent, ActionType
 
 # 🌟 业务领域事件：高级路由、新闻感知与微服务 RPC 通信
 from src.plugins.domain_events import (
@@ -30,15 +28,12 @@ logger = logging.getLogger("AIAgentStrategy")
 
 class AIAgentStrategy(BaseComponent):
     """
-    赛博华尔街战略指挥部 (v2.0.1 - 纯事件驱动 & 领域驱动重构版)
+    赛博华尔街战略指挥部 (v3.0 - 依赖倒置 & 黑板直读版)
     架构：Tick闪电驱动 + 异步多智能体集群 + 幕僚长动态路由
-    特性：完全剥离上下文强依赖。核心事件与业务事件解耦。持仓通过事件对齐，RAG 记忆检索通过 Event-based RPC 异步完成。
+    特性：彻底剥离自身记账逻辑，决策瞬间穿透抽象接口 (IPortfolioService) 获取全域聚合状态。
     """
     
     def on_init(self) -> None:
-        # ==========================================
-        # 🌟 1. 配置寻址与初始化
-        # ==========================================
         self.watch_list: List[str] = self.context.config.get("system", {}).get("watch_list", ["HK.00700", "HK.03690", "HK.00772"])
         strategy_config = self.context.config.get("plugin_configs", {}).get("AIAgentStrategy", {})
         
@@ -50,43 +45,44 @@ class AIAgentStrategy(BaseComponent):
         self.api_url = "https://api.deepseek.com/chat/completions"
         self.session: Optional[aiohttp.ClientSession] = None
         
-        # ==========================================
-        # 🧠 2. 核心状态与特征引擎
-        # ==========================================
         self.feature_engine = FeatureEngine(max_window=20)
         self.latest_features: Dict[str, dict] = {sym: {} for sym in self.watch_list}
         self.is_thinking: Dict[str, bool] = {sym: False for sym in self.watch_list}
         
-        # 海马体缓存与熔断
         self.rag_cache: Dict[str, str] = {}
         self.rag_cache_time: Dict[str, float] = {}
         self.api_circuit_breaker_active = False
         
-        # 🌟 Event-based RPC 等待队列：用于存储等待数据库响应的 Future 对象
         self._pending_queries: Dict[str, asyncio.Future] = {}
         
-        # 🌟 纯内存状态机：只信任事件总线推过来的状态
-        self.positions: Dict[str, int] = {sym: 0 for sym in self.watch_list}
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
         
         self.is_running = False
         
-        # Gemini Embedding 设定
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
         embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
         self.clean_embed_model = embed_model.replace("models/", "")
         
-        # ==========================================
-        # 👔 3. 实例化内阁探员 (The Roster)
-        # ==========================================
         self.agents = [
             TrendFollowerAgent(),
             MeanReversionAgent(),
             BreakoutSniperAgent()
         ]
+
+    @property
+    def positions(self) -> Dict[str, int]:
+        """
+        🌟 【核心重构：安全降级直读】
+        通过抽象接口读取聚合仓位。如果资管插件离线/未挂载，则静默返回空字典。
+        """
+        if self.context.portfolio is not None:
+            return self.context.portfolio.global_positions
+        else:
+            # 仅做 DEBUG 提醒，防刷屏
+            logger.debug("⚠️ 资管网关 (IPortfolioService) 未挂载，暂无可用底仓数据。")
+            return {}
 
     async def startup(self) -> None:
         if not self.api_key:
@@ -96,26 +92,15 @@ class AIAgentStrategy(BaseComponent):
         self.is_running = True
         self.session = aiohttp.ClientSession()
         
-        # 🌟 挂载全量事件监听体系
+        # 仅订阅与 AI 决策强相关的事件，不再订阅 Fill 和 PositionSync
         self.event_bus.subscribe(TickEvent, self.on_tick)
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         self.event_bus.subscribe(NewsEvent, self.on_news_received)
-        self.event_bus.subscribe(FillEvent, self.on_fill)
-        self.event_bus.subscribe(PositionSyncEvent, self.on_position_sync)
-        
-        # 🌟 挂载 RPC 响应监听器
         self.event_bus.subscribe(MemoryQueryResponseEvent, self.on_memory_query_response)
         
-        logger.info(f"🤖 AI 战略内阁已就绪 (纯事件驱动版) | 模型: {self.model_name}")
+        logger.info(f"🤖 AI 战略内阁已就绪 (接口直读版) | 模型: {self.model_name}")
         
         await asyncio.sleep(1.0)
-        
-        # 主动向总线大喊：把当前所有持仓同步给我！
-        self.event_bus.publish(SubscribeRequestEvent(
-            source_plugin="AIAgentStrategy",
-            timestamp=self.context.now_ts,
-            symbols=["SYNC_ALL_POSITIONS"]
-        ))
         
         for sym in self.watch_list:
             self.event_bus.publish(HistoryDataRequestEvent(
@@ -200,35 +185,9 @@ class AIAgentStrategy(BaseComponent):
                 self.latest_features[event.symbol] = features
 
     # ==========================================
-    # 🛡️ 状态管理层 (流式对齐)
-    # ==========================================
-    async def on_fill(self, event: FillEvent) -> None:
-        symbol = event.symbol
-        if symbol in self.watch_list:
-            if event.action == ActionType.BUY:
-                self.positions[symbol] = self.positions.get(symbol, 0) + event.filled_quantity
-                logger.debug(f"💼 [大脑内账] {symbol} 买入，当前持有: {self.positions[symbol]}")
-            elif event.action == ActionType.SELL:
-                self.positions[symbol] = max(0, self.positions.get(symbol, 0) - event.filled_quantity)
-                logger.debug(f"💼 [大脑内账] {symbol} 卖出，当前持有: {self.positions[symbol]}")
-
-    async def on_position_sync(self, event: PositionSyncEvent) -> None:
-        """接收底层网关发来的绝对真理，纠正内存漂移"""
-        if not hasattr(event, 'positions'): return
-        
-        real_positions = {pos.get("symbol"): pos.get("qty", 0) for pos in event.positions if pos.get("symbol") in self.watch_list}
-                
-        for sym in self.watch_list:
-            true_qty = real_positions.get(sym, 0)
-            if self.positions.get(sym, 0) != true_qty:
-                logger.info(f"🔄 [记忆同步] 触发 {sym} 认知纠偏: {self.positions.get(sym, 0)} -> 真理底仓: {true_qty}")
-                self.positions[sym] = true_qty
-
-    # ==========================================
     # 📡 RPC 响应捕获器
     # ==========================================
     async def on_memory_query_response(self, event: MemoryQueryResponseEvent) -> None:
-        """接收 DataRecorder 返回的查询结果，唤醒挂起的 Future"""
         corr_id = event.correlation_id
         future = self._pending_queries.pop(corr_id, None)
         if future and not future.done():
@@ -312,7 +271,6 @@ class AIAgentStrategy(BaseComponent):
             "response_format": {"type": "json_object"} if require_json else None
         }
         
-        # 移除 payload 中可能因为 require_json=False 导致 None 的 key
         payload = {k: v for k, v in payload.items() if v is not None}
 
         try:
@@ -327,7 +285,7 @@ class AIAgentStrategy(BaseComponent):
             return f'{{"action": "HOLD", "reason": "Network Error [{err_type}]", "confidence": 0}}'
 
     # ==========================================
-    # 🎯 神经元 4：决策解析与信号发射 (完美 O(1) 状态访问)
+    # 🎯 神经元 4：决策解析与信号发射 (黑板直读)
     # ==========================================
     async def _process_decision(self, symbol: str, decision: Dict[str, Any], features: Dict[str, Any]):
         action_str = str(decision.get("action", "HOLD")).upper()
@@ -350,6 +308,11 @@ class AIAgentStrategy(BaseComponent):
             if curr_price <= 0: return
             curr_price = round(float(curr_price), 3)
             
+            # 🌟 前置物理拦截：没有挂载账本模块，AI 强制放弃任何暴露敞口的动作
+            if self.context.portfolio is None:
+                logger.error(f"🛑 [系统保护] 资管网关服务 (IPortfolioService) 离线，拒绝签发任何 {action_str} 信号！")
+                return
+            
             lot_sizes_cache = getattr(self.context, 'lot_sizes', {})
             symbol_lot_size = lot_sizes_cache.get(symbol, 100)
             
@@ -361,13 +324,11 @@ class AIAgentStrategy(BaseComponent):
                 logger.debug(f"⏳ {symbol} 处于策略发射冷却期，拦截信号。")
                 return
                 
-            # ==========================================
-            # 🌟 零延迟决策：直接读取纯净的本地状态机
-            # ==========================================
+            # 🌟 零延迟决策：直接穿透读取内存抽象接口
             current_pos = self.positions.get(symbol, 0)
 
             if action_str == "BUY" and current_pos >= self.max_position_limit:
-                logger.info(f"🛑 {symbol} 内存核实已达上限仓位 ({current_pos})，休眠 BUY。")
+                logger.info(f"🛑 {symbol} 内存核实已达目标上限仓位 ({current_pos})，休眠 BUY。")
                 return
             if action_str == "SELL" and current_pos <= 0:
                 logger.info(f"🛑 {symbol} 内存核实底仓为 0，休眠 SELL。")
@@ -428,12 +389,10 @@ class AIAgentStrategy(BaseComponent):
             current_vector = await self._get_embedding_rest(current_context_str)
             if current_vector is None: return ""
 
-            # 1. 生成一次性 RPC 追踪令牌
             corr_id = str(uuid.uuid4())
             loop = asyncio.get_running_loop()
             future = loop.create_future()
             
-            # 2. 存入待办队列，并向总线抛出查库请求 (由 DataRecorder 响应)
             self._pending_queries[corr_id] = future
             self.event_bus.publish(MemoryQueryRequestEvent(
                 timestamp=self.context.now_ts,
@@ -442,7 +401,6 @@ class AIAgentStrategy(BaseComponent):
                 query_type="RAG_LESSONS"
             ))
             
-            # 3. 挂起自身，等待总线传回对应的 Response (最高等 5 秒)
             try:
                 response: MemoryQueryResponseEvent = await asyncio.wait_for(future, timeout=5.0)
                 if not response.success:
@@ -456,7 +414,6 @@ class AIAgentStrategy(BaseComponent):
 
             if not rows: return ""
 
-            # 4. 拿到数据后，在本地 CPU 继续计算向量相似度
             best_similarity, best_lesson, best_pnl = -1.0, "", 0.0
 
             for row in rows:
