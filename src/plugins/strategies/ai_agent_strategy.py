@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional
 import numpy as np
 
 # 💡 探员与特征引擎
+from src.plugins.risk.rules import LogicPositionRule, MarketTimeRule, MeetingCooldownRule, PreFlightContext, SignalCooldownRule
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
 from src.core.component import BaseComponent
@@ -32,6 +33,7 @@ class AIAgentStrategy(BaseComponent):
     赛博华尔街战略指挥部 (v3.0 - 依赖倒置 & 黑板直读版)
     架构：Tick闪电驱动 + 异步多智能体集群 + 幕僚长动态路由
     特性：彻底剥离自身记账逻辑，决策瞬间穿透抽象接口 (IPortfolioService) 获取全域聚合状态。
+        利用统一风控引擎协议，前置阻挡无效推理，彻底告别硬编码的 if-else 防线。
     """
     
     def on_init(self) -> None:
@@ -40,7 +42,8 @@ class AIAgentStrategy(BaseComponent):
         
         self.model_name = strategy_config.get("model_name", "deepseek-chat")
         self.max_position_limit = strategy_config.get("max_position_limit", 100)
-        self.signal_cooldown = strategy_config.get("signal_cooldown", 60.0)
+        signal_cooldown = strategy_config.get("signal_cooldown", 60.0)
+        meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
         
         self.api_key = os.getenv("DEEPSEEK_API_KEY", "")
         self.api_url = "https://api.deepseek.com/chat/completions"
@@ -58,7 +61,7 @@ class AIAgentStrategy(BaseComponent):
         
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        self.meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
+        # self.meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
         
         self.is_running = False
         
@@ -71,6 +74,22 @@ class AIAgentStrategy(BaseComponent):
             MeanReversionAgent(),
             BreakoutSniperAgent()
         ]
+        
+        # ==========================================
+        # 🛡️ 组装本地前置/意向风控矩阵 (The Matrix)
+        # ==========================================
+        # 防线1：挡在 AI 唤醒前，拦截盘外时间或冷却中的无效跳动，省钱！
+        self.pre_inference_rules = [
+            MarketTimeRule(),
+            MeetingCooldownRule(meeting_cooldown, self.last_meeting_time)
+        ]
+        
+        # 防线2：挡在信号发出前，防范 AI 产生“持仓幻觉”或频繁发单！
+        self.pre_signal_rules = [
+            SignalCooldownRule(signal_cooldown, self.last_signal_time),
+            LogicPositionRule(self.max_position_limit)
+        ]
+
         
     # ==========================================
     # 🔍 动态寻址自愈机制 (Lazy Service Locator)
@@ -158,11 +177,14 @@ class AIAgentStrategy(BaseComponent):
         
         if self.is_thinking.get(symbol, False): return 
             
+        # 🌟 运行防线1：唤醒前拦截 (优雅替换所有 if-else)
         now = time.time()
-        last_time = self.last_meeting_time.get(symbol, 0.0)
-        
-        if now - last_time < self.meeting_cooldown: return
-        if not self._is_market_open(symbol): return
+        ctx = PreFlightContext(symbol, now)
+        for rule in self.pre_inference_rules:
+            rule.evaluate(ctx)
+            if ctx.is_rejected: 
+                # 被规则管线拦截，静默返回，大模型继续休眠
+                return
             
         self.last_meeting_time[symbol] = now
         self.is_thinking[symbol] = True
@@ -333,28 +355,19 @@ class AIAgentStrategy(BaseComponent):
                 logger.error(f"🛑 [系统保护] 资管网关服务 (IPortfolioService) 离线，拒绝签发任何 {action_str} 信号！")
                 return
             
-            lot_sizes_cache = getattr(self.context, 'lot_sizes', {})
-            symbol_lot_size = lot_sizes_cache.get(symbol, 100)
-            
-            target_quantity = getattr(self, 'max_position_limit', 100) 
-            aligned_quantity = max(1, round(target_quantity / symbol_lot_size)) * symbol_lot_size
-                
+            # 🌟 运行防线2：信号意向拦截 (依靠规则引擎接管所有的条件计算)
             now = time.time()
-            if now - self.last_signal_time.get(symbol, 0.0) < self.signal_cooldown:
-                logger.debug(f"⏳ {symbol} 处于策略发射冷却期，拦截信号。")
-                return
-                
-            # 🌟 零延迟决策：直接穿透读取内存抽象接口
-            current_pos = self.positions.get(symbol, 0)
-
-            if action_str == "BUY" and current_pos >= self.max_position_limit:
-                logger.info(f"🛑 {symbol} 内存核实已达目标上限仓位 ({current_pos})，休眠 BUY。")
-                return
-            if action_str == "SELL" and current_pos <= 0:
-                logger.info(f"🛑 {symbol} 内存核实底仓为 0，休眠 SELL。")
-                return
+            ctx = PreFlightContext(symbol, now, action=action_str, positions=self.positions)
+            for rule in self.pre_signal_rules:
+                rule.evaluate(ctx)
+                if ctx.is_rejected:
+                    logger.info(f"🛑 [策略内务拦截] {symbol} | {ctx.reject_reason}，阻断信号上报总线。")
+                    return
 
             self.last_signal_time[symbol] = now
+            
+            symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
+            aligned_quantity = max(1, round(self.max_position_limit / symbol_lot_size)) * symbol_lot_size
             
             sig = SignalEvent(
                 timestamp=self.context.now_ts,
@@ -368,14 +381,6 @@ class AIAgentStrategy(BaseComponent):
             )
             self.event_bus.publish(sig)
             logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} 信号已出膛，送往风控管线！")
-
-    def _is_market_open(self, symbol: str) -> bool:
-        now_utc = datetime.now(timezone.utc)
-        if now_utc.weekday() >= 5: return False
-        current_utc_hm = now_utc.hour * 100 + now_utc.minute
-        if symbol.startswith("US."): return 1300 <= current_utc_hm <= 2100
-        elif symbol.startswith("HK."): return (130 <= current_utc_hm <= 400) or (500 <= current_utc_hm <= 800)
-        return True
     
     async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
         if not self.gemini_api_key: return None
