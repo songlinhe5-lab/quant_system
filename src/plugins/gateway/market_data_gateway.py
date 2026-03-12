@@ -17,10 +17,10 @@ logger = logging.getLogger("MarketGateway")
 
 class MarketDataGateway(BaseComponent):
     """
-    量化帝国中枢神经：统一市场数据路由网关 (v6.0 分市场弹性路由版)
+    量化帝国中枢神经：统一市场数据路由网关 (v6.4 防抖断路器版)
     特性：
-    1. 市场隔离路由 (Market-Aware Routing)：根据标的后缀(US/HK)匹配不同的首选供应商集群。
-    2. 细粒度流量调拨：某供应商宕机时，仅将其名下的标的无缝转交备选节点，不影响全盘。
+    1. 引入双梯队路由机制，彻底根除因节点重连 (CONNECTING) 导致的状态抖动和虚假流量抢占。
+    2. 支持插件显式声明 plugin_id 别名，防命名冲突。
     """
     def on_init(self) -> None:
         self.streaming_providers: Dict[str, IStreamingProvider] = {}
@@ -55,21 +55,31 @@ class MarketDataGateway(BaseComponent):
 
         for name, plugin in self.context.plugins.items():
             if plugin is self: continue
+            
+            # 🌟 核心升级：企业级命名防冲突机制 (Alias Support)
+            # 优先读取插件自己定义的 plugin_id，如果没有，再用类名兜底。
+            short_name = getattr(plugin, "plugin_id", plugin.__class__.__name__)
                 
             if isinstance(plugin, IHistoricalProvider):
-                self.historical_providers[name] = plugin
-                logger.info(f"🔌 [网关编队] 挂载历史源节点: {name}")
+                if short_name in self.historical_providers:
+                    logger.warning(f"⚠️ 命名冲突警告：历史节点 [{short_name}] 已存在，将被覆盖！建议配置唯一的 plugin_id。")
+                self.historical_providers[short_name] = plugin
+                logger.info(f"🔌 [网关编队] 挂载历史源节点: {short_name}")
                 
             if isinstance(plugin, IStreamingProvider):
-                self.streaming_providers[name] = plugin
-                self.provider_allocations[name] = set()
+                if short_name in self.streaming_providers:
+                    logger.warning(f"⚠️ 命名冲突警告：流式节点 [{short_name}] 已存在，将被覆盖！建议配置唯一的 plugin_id。")
+                self.streaming_providers[short_name] = plugin
+                self.provider_allocations[short_name] = set()
                 # 初始假设它是可用的，直到它主动抛出 ERROR
-                self.provider_statuses[name] = ConnectionStatus.DISCONNECTED 
-                logger.info(f"🔌 [网关编队] 挂载流式源节点: {name}")
+                self.provider_statuses[short_name] = ConnectionStatus.DISCONNECTED 
+                logger.info(f"🔌 [网关编队] 挂载流式源节点: {short_name}")
                 
             if isinstance(plugin, INewsProvider):
-                self.news_providers[name] = plugin
-                logger.info(f"🔌 [网关编队] 挂载舆情源节点: {name}")
+                if short_name in self.news_providers:
+                    logger.warning(f"⚠️ 命名冲突警告：舆情节点 [{short_name}] 已存在，将被覆盖！建议配置唯一的 plugin_id。")
+                self.news_providers[short_name] = plugin
+                logger.info(f"🔌 [网关编队] 挂载舆情源节点: {short_name}")
         
         self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
         self.event_bus.subscribe(HistoryDataRequestEvent, self.on_history_request)
@@ -102,7 +112,7 @@ class MarketDataGateway(BaseComponent):
        
         old_status = self.provider_statuses.get(name)
         self.provider_statuses[name] = new_status
-        
+       
         # 状态发生关键实质性变化时，触发流量再平衡
         if old_status != new_status:
             if new_status == ConnectionStatus.ERROR:
@@ -126,18 +136,29 @@ class MarketDataGateway(BaseComponent):
             priority_list = self.routing_rules.get(market, self.routing_rules.get("US", []))
             
             assigned = False
+            
+            # 🥇 第一梯队：优先分配给处于绝对 CONNECTED (连通) 的健康节点
             for p_name in priority_list:
-                # 检查该节点是否在编
                 if p_name not in self.streaming_providers:
                     continue
                     
                 status = self.provider_statuses.get(p_name, ConnectionStatus.DISCONNECTED)
-                
-                # 只要该节点没有明确上报 ERROR (即处于 CONNECTED, CONNECTING 或 初始 DISCONNECTED)，就派发给它！
-                if status != ConnectionStatus.ERROR:
+                if status == ConnectionStatus.CONNECTED:
                     new_allocations[p_name].add(symbol)
                     assigned = True
                     break
+            
+            # 🥈 第二梯队：若第一梯队全军覆没，退而求其次寻找未明确报错的节点 (如 CONNECTING 试探期)
+            if not assigned:
+                for p_name in priority_list:
+                    if p_name not in self.streaming_providers:
+                        continue
+                        
+                    status = self.provider_statuses.get(p_name, ConnectionStatus.DISCONNECTED)
+                    if status != ConnectionStatus.ERROR:
+                        new_allocations[p_name].add(symbol)
+                        assigned = True
+                        break
             
             if not assigned:
                 logger.error(f"❌ [路由黑洞] 标的 {symbol} 的所有备选数据源 (如 {priority_list}) 均已阵亡，进入盲飞区！")

@@ -111,7 +111,7 @@ class YFinanceMarketProvider(BaseComponent):
                             price=float(latest['Close']),
                             volume=int(latest['Volume']),
                             timestamp=self.context.now_ts,
-                            engine="YFinanceFallback"
+                            engine="YFinanceMarketProvider"
                         )
                         self.event_bus.publish(TickEvent(
                             timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider", entity=entity

@@ -102,7 +102,7 @@ async def main():
     # 注册一个简单的控制台行情监听器用于可视化调试
     async def on_tick_debug(event: TickEvent):
         e = event.entity
-        logging.debug(f"⚡ [行情流] {e.symbol:5} | 现价: {e.price:8.2f} | 时间: {e.datetime_str}")
+        logging.debug(f"⚡ [行情流] {e.symbol:5} |现价: {e.price:8.2f} | 引擎: {e.engine:5} | 时间: {e.datetime_str}")
     
     bus.subscribe(TickEvent, on_tick_debug)
 
