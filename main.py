@@ -22,7 +22,7 @@ from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
 from src.core.models import TickEvent, NotificationEvent
 
-VERSION = "v1.0.0"
+VERSION = "v0.6.3"
 
 # ==========================================
 # 🛡️ 日志系统配置 (维持渗透式设计)
