@@ -21,6 +21,7 @@ class MarketDataGateway(BaseComponent):
     特性：
     1. 引入双梯队路由机制，彻底根除因节点重连 (CONNECTING) 导致的状态抖动和虚假流量抢占。
     2. 支持插件显式声明 plugin_id 别名，防命名冲突。
+    3. 降级数据自愈：备机接管时自动触发历史回填，防止下游 FeatureEngine 数据饥饿。
     """
     def on_init(self) -> None:
         self.streaming_providers: Dict[str, IStreamingProvider] = {}
@@ -43,8 +44,9 @@ class MarketDataGateway(BaseComponent):
         self.routing_rules = {
             "US": ["FinnhubMarketProvider", "YFinanceMarketProvider"],
             "HK": ["FutuMarketProvider", "YFinanceMarketProvider"],
-            "CRYPTO": ["BinanceMarketProvider"] # 预留
+            # "CRYPTO": ["BinanceMarketProvider"] # 预留
         }
+        self.initial_scan_done = False
 
     async def startup(self):
         logger.info("🌌 行情路由网关 (MarketDataGateway v6.0) 接管请求流，启动智能路由矩阵...")
@@ -52,7 +54,7 @@ class MarketDataGateway(BaseComponent):
         if not getattr(self.context, "plugins", None):
             logger.error("❌ 致命缺陷：self.context.plugins 为空！")
             return
-
+        
         for name, plugin in self.context.plugins.items():
             if plugin is self: continue
             
@@ -80,6 +82,27 @@ class MarketDataGateway(BaseComponent):
                     logger.warning(f"⚠️ 命名冲突警告：舆情节点 [{short_name}] 已存在，将被覆盖！建议配置唯一的 plugin_id。")
                 self.news_providers[short_name] = plugin
                 logger.info(f"🔌 [网关编队] 挂载舆情源节点: {short_name}")
+                
+        # ==========================================
+        # 🌟 V6.6 核心强化：幽灵舰队健康自检雷达
+        # ==========================================
+        missing_providers = set()
+        for market, p_list in self.routing_rules.items():
+            for p_name in p_list:
+                if p_name not in self.streaming_providers:
+                    missing_providers.add(p_name)
+        
+        if missing_providers:
+            logger.error("=" * 60)
+            logger.error(f"🚨 严重路由配置遗漏：网关矩阵期望调度备用节点，但系统未加载它们！")
+            logger.error(f"   缺失节点 (幽灵舰队): {list(missing_providers)}")
+            logger.error(f"👉 修复方案：请务必检查 config.yaml 文件的 `plugins:` 列表，将其补齐！")
+            logger.error("=" * 60)
+            
+        
+        # 尝试进行第一波初始化扫描
+        self._scan_providers()
+        self.initial_scan_done = True
         
         self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
         self.event_bus.subscribe(HistoryDataRequestEvent, self.on_history_request)
@@ -87,11 +110,65 @@ class MarketDataGateway(BaseComponent):
 
     async def shutdown(self):
         logger.info("🌌 行情路由网关已休眠。")
+        
+    # ==========================================
+    # 🔍 动态寻址核心：免疫配置文件顺序
+    # ==========================================
+    def _scan_providers(self) -> bool:
+        """扫描并动态挂载新增的 Provider。返回是否有新节点加入。"""
+        if not getattr(self.context, "plugins", None): return False
+        
+        new_mounted = False
+        for full_name, plugin in self.context.plugins.items():
+            if plugin is self: continue
+                
+            short_name = getattr(plugin, "plugin_id", plugin.__class__.__name__)
+            
+            # 动态挂载历史节点
+            if hasattr(plugin, "fetch_history") and short_name not in self.historical_providers:
+                self.historical_providers[short_name] = plugin
+                logger.info(f"🔌 [网关编队] 捕获并挂载历史源节点: {short_name}")
+                new_mounted = True
+                
+            # 动态挂载流式节点
+            if hasattr(plugin, "subscribe") and short_name not in self.streaming_providers:
+                self.streaming_providers[short_name] = plugin
+                self.provider_allocations[short_name] = set()
+                self.provider_statuses[short_name] = ConnectionStatus.CONNECTED 
+                logger.info(f"🔌 [网关编队] 捕获并挂载流式源节点: {short_name}")
+                new_mounted = True
+                
+            # 动态挂载资讯节点
+            if hasattr(plugin, "subscribe_news") and short_name not in self.news_providers:
+                self.news_providers[short_name] = plugin
+                logger.info(f"🔌 [网关编队] 捕获并挂载舆情源节点: {short_name}")
+                new_mounted = True
+
+        # 如果这是第一次扫描且有缺失，打印柔性警告
+        if not self.initial_scan_done and new_mounted:
+            missing_providers = set()
+            for market, p_list in self.routing_rules.items():
+                for p_name in p_list:
+                    if p_name not in self.streaming_providers:
+                        missing_providers.add(f"[{market}] {p_name}")
+            
+            if missing_providers:
+                logger.warning("=" * 60)
+                logger.warning(f"🚨 路由矩阵自检提示：以下预设的备选节点目前未被加载:")
+                logger.warning(f"   缺失节点: {list(missing_providers)}")
+                logger.warning(f"👉 如果它们在配置文件中位于网关之后，稍后将被自动捕获。")
+                logger.warning("=" * 60)
+                
+        return new_mounted
 
     # ==========================================
     # 🚦 核心控制流：流量接管与再平衡
     # ==========================================
     async def on_subscribe_request(self, event: SubscribeRequestEvent):
+        # 🌟 惰性防御：收到请求时，如果发现兵力不足，再次扫描收编后加载的部队！
+        if self._scan_providers():
+            logger.info("✨ [动态扩军] 探测到新编入列的数据源节点，矩阵已更新。")
+            
         """外部系统申请监控新标的"""
         logger.info(f"🚦 [网关路由] 接收实盘监控清单: {event.symbols}")
         self.active_symbols.update(event.symbols)
@@ -108,6 +185,13 @@ class MarketDataGateway(BaseComponent):
         name = event.provider_name
         new_status = event.status
         
+         # 🌟 惰性防御：收到陌生部队的心跳？马上尝试扫描收编它！
+        if name not in self.streaming_providers: 
+            if self._scan_providers() and name in self.streaming_providers:
+                logger.info(f"✨ [动态扩军] 收到陌生心跳，已成功将 {name} 编入网关矩阵。")
+            else:
+                return
+        
         if name not in self.streaming_providers: return
        
         old_status = self.provider_statuses.get(name)
@@ -117,10 +201,10 @@ class MarketDataGateway(BaseComponent):
         if old_status != new_status:
             if new_status == ConnectionStatus.ERROR:
                 logger.warning(f"🚨 [防线击穿] 节点 {name} 报告异常宕机！网关正在执行流量剥离与降级转置...")
-                await self._rebalance_routing()
             elif new_status == ConnectionStatus.CONNECTED and old_status in [ConnectionStatus.ERROR, ConnectionStatus.DISCONNECTED]:
                 logger.info(f"🛡️ [防线恢复] 节点 {name} 重新上线，参与高优流量抢占计算...")
-                await self._rebalance_routing()
+            
+            await self._rebalance_routing()
 
     async def _rebalance_routing(self):
         """
@@ -170,12 +254,31 @@ class MarketDataGateway(BaseComponent):
             
             # 如果该节点的任务发生了变化，重新下发最新的完整任务书
             if old_symbols != new_symbols:
-                added = len(new_symbols - old_symbols)
-                removed = len(old_symbols - new_symbols)
+                added_symbols = new_symbols - old_symbols
+                removed_symbols = old_symbols - new_symbols
+                added = len(added_symbols)
+                removed = len(removed_symbols)
                 logger.info(f"🔄 [运力调拨] {p_name:22s} | 最新承载量: {len(new_symbols):3d} (新增: {added}, 移除: {removed})")
                 
                 # 如果分配了任务，通知底层驱动刷新 (即便 new_symbols 为空，也通知底层清空)
                 asyncio.create_task(provider.subscribe(list(new_symbols)))
+                
+                # 🌟 【降级数据自愈策略】(针对 FeatureEngine 数据不足)
+                # 当备用节点接管（或初次冷启动分配）时，行情流可能已经出现了断层。
+                # 此时网关主动向总线发射历史数据拉取请求，触发历史源(如 YFinance)去拉最新 K 线，
+                # 让策略层的 FeatureEngine (bulk_load) 瞬间填补数据空洞，彻底解决“不足20根”的报错！
+                for sym in added_symbols:
+                    self.event_bus.publish(HistoryDataRequestEvent(
+                        timestamp=self.context.now_ts,
+                        source_plugin="MarketDataGateway_Failover",
+                        symbol=sym,
+                        timeframe="5M",  # 补齐 5分钟 级别
+                        limit=100        # 拉取充足的历史以预热 MA/MACD 
+                    ))
+                
+                # 如果底层实现了 unsubscribe，则触发退订逻辑释放资源
+                if removed > 0 and hasattr(provider, "unsubscribe"):
+                    asyncio.create_task(provider.unsubscribe(list(removed_symbols)))
                 
         # 更新记录底册
         self.provider_allocations = new_allocations
@@ -184,6 +287,10 @@ class MarketDataGateway(BaseComponent):
     # 🗄️ 历史数据路由 (优先首选源)
     # ==========================================
     async def on_history_request(self, event: HistoryDataRequestEvent):
+        # 🌟 惰性防御：拉取历史数据前也扫描一次
+        if not self.historical_providers: 
+            self._scan_providers()
+            
         if not self.historical_providers: return
         
         # 简单取编队里的第一个历史数据源 (YFinanceMarketProvider)

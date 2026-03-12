@@ -48,13 +48,18 @@ class YFinanceMarketProvider(BaseComponent):
         period = "60d" if "m" in yf_interval else "1y"
 
         try:
-            df: pd.DataFrame | None = await asyncio.to_thread(
-                yf.download, yf_symbol, period=period, interval=yf_interval, progress=False, auto_adjust=True, group_by='ticker'
-            )
+            # 🌟 核心修复：弃用 yf.download，改用 Ticker().history() 确保一维列名的绝对稳定！
+            def _fetch_data():
+                ticker = yf.Ticker(yf_symbol)
+                return ticker.history(period=period, interval=yf_interval)
+                
+            df = await asyncio.to_thread(_fetch_data)
+            
             if df is None or df.empty: return []
 
+            # 兼容性抹平：如果仍有极小概率出现 MultiIndex，强制拍平
             if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
+                df.columns = [col[-1] if isinstance(col, tuple) else col for col in df.columns]
             df.columns = [c.lower() for c in df.columns]
             
             records = []
@@ -63,13 +68,16 @@ class YFinanceMarketProvider(BaseComponent):
                 ts = pd.to_datetime(str(raw_ts))
                 records.append({
                     "timestamp": ts.timestamp() if hasattr(ts, 'timestamp') else 0.0,
-                    "open_price": float(row['open']), "high_price": float(row['high']),
-                    "low_price": float(row['low']), "close_price": float(row['close']),
-                    "volume": int(row['volume'])
+                    "open_price": float(row.get('open', row.get('close', 0.0))), # 即使 open 异常，用 close 兜底
+                    "high_price": float(row.get('high', row.get('close', 0.0))),
+                    "low_price": float(row.get('low', row.get('close', 0.0))),
+                    "close_price": float(row.get('close', 0.0)),
+                    "volume": int(row.get('volume', 0))
                 })
+            logger.debug(f"✅ YFinance 成功拉取 {symbol} 的 {len(records)} 根 {timeframe} 历史K线。")
             return records
         except Exception as e:
-            logger.error(f"❌ YFinance 拉取历史失败: {e}")
+            logger.error(f"❌ YFinance 拉取历史失败 ({symbol}): {e}")
             return []
 
     # ==========================================
