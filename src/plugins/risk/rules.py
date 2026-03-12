@@ -3,7 +3,8 @@ from abc import ABC, abstractmethod
 from typing import Dict
 from collections import OrderedDict
 
-from src.core.models import OrderRequestEvent
+# 🌟 核心修复 1：适配最新架构，从业务领域事件库导入
+from src.plugins.domain_events import OrderRequestEvent
 
 logger = logging.getLogger("RiskRules")
 
@@ -11,17 +12,30 @@ logger = logging.getLogger("RiskRules")
 # 📦 1. 管线上下文 (Context)
 # ==========================================
 class OrderContext:
-    """风控管线贯穿的上下文包裹"""
-    request: OrderRequestEvent
-    cash: float
-    total_assets: float
-    positions: Dict[str, int]
-    lot_sizes: Dict[str, int]
-    current_time: float
-    
-    approved_shares: int = 0
-    is_rejected: bool = False
-    reject_reason: str = ""
+    """
+    风控管线贯穿的上下文包裹
+    🌟 核心修复 2：显式编写 __init__ 构造函数，彻底杜绝实例化传参崩溃
+    """
+    def __init__(
+        self, 
+        request: OrderRequestEvent, 
+        cash: float, 
+        total_assets: float, 
+        positions: Dict[str, int], 
+        lot_sizes: Dict[str, int], 
+        current_time: float
+    ):
+        self.request = request
+        self.cash = cash
+        self.total_assets = total_assets
+        self.positions = positions
+        self.lot_sizes = lot_sizes
+        self.current_time = current_time
+        
+        # 结果状态 (由各个 Rule 在管线中修改)
+        self.approved_shares: int = 0
+        self.is_rejected: bool = False
+        self.reject_reason: str = ""
 
     def reject(self, reason: str):
         self.is_rejected = True
@@ -52,6 +66,7 @@ class FrequencyLimitRule(BaseRiskRule):
         if ctx.is_rejected: return
         sym = ctx.request.symbol
         last_time = self.last_trade_times.get(sym, 0)
+        
         if ctx.current_time - last_time < self.cooldown:
             ctx.reject(f"频率拦截: 距上次发单不足 {self.cooldown}秒")
         else:
@@ -130,4 +145,4 @@ class NakedShortRule(BaseRiskRule):
         if action_str == "SELL":
             current_qty = ctx.positions.get(ctx.request.symbol, 0)
             if current_qty <= 0:
-                ctx.reject(f"裸空拦截: 数据库核实该标的真实底仓为 0 (可能处于T+1锁定或已平仓)")
+                ctx.reject(f"裸空拦截: 数据库/缓存核实该标的真实底仓为 0 (可能处于T+1锁定或已平仓)")

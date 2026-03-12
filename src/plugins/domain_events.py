@@ -1,0 +1,90 @@
+"""
+业务领域与扩展事件契约 (Domain & Plugin Events)
+包含特定插件交互、路由请求、RPC通信、数据回放等业务级事件。
+"""
+from dataclasses import dataclass
+from typing import List, Dict, Any
+from functools import cached_property
+import pandas as pd
+
+# 引入核心层的基类与枚举
+from src.core.models import BaseEvent, ActionType
+
+# ==========================================
+# 📡 路由与数据请求事件 (业务级事件)
+# ==========================================
+
+@dataclass
+class SubscribeRequestEvent(BaseEvent):
+    """策略请求订阅实时行情，或索取系统状态"""
+    symbols: List[str]
+
+@dataclass
+class HistoryDataRequestEvent(BaseEvent):
+    """策略冷启动请求拉取历史 K 线"""
+    symbol: str
+    timeframe: str = "1m"
+    limit: int = 100
+
+@dataclass
+class MarketHistoryEvent(BaseEvent):
+    """历史数据回拨事件"""
+    symbol: str
+    timeframe: str  
+    data: List[Dict[str, Any]]  
+    
+    @cached_property
+    def df(self) -> pd.DataFrame:
+        df = pd.DataFrame(self.data)
+        if 'timestamp' in df.columns:
+            df['timestamp'] = pd.to_datetime(df['timestamp'])
+        return df
+    
+    @property
+    def closes(self) -> List[float]:
+        return [float(bar.get("close", 0.0)) for bar in self.data]
+        
+    @property
+    def volumes(self) -> List[float]:
+        return [float(bar.get("volume", 0.0)) for bar in self.data]
+
+@dataclass
+class NewsEvent(BaseEvent):
+    """非结构化新闻与情绪事件"""
+    symbol: str
+    title: str
+    content: str
+    source: str  
+    impact_level: str = "NORMAL"  
+    published_ts: float = 0.0
+    
+@dataclass
+class OrderRequestEvent(BaseEvent):
+    """风控管线处理前的意向订单请求"""
+    symbol: str
+    action: ActionType     
+    target_weight: float   
+    confidence: float      
+    current_price: float   
+
+# ==========================================
+# 🌟 微服务 RPC 专属事件 (Event-based RPC)
+# ==========================================
+
+@dataclass(kw_only=True)
+class MemoryQueryRequestEvent(BaseEvent):
+    """
+    基于事件的 RPC 请求：业务组件向总线请求查询历史数据
+    """
+    correlation_id: str
+    query_type: str  # 例如: "RAG_LESSONS"
+
+@dataclass(kw_only=True)
+class MemoryQueryResponseEvent(BaseEvent):
+    """
+    基于事件的 RPC 响应：数据管家返回查询结果
+    """
+    correlation_id: str
+    data: List[Dict[str, Any]]
+    success: bool = True
+    error_msg: str = ""

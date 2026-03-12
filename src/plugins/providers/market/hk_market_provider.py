@@ -2,8 +2,9 @@ import logging
 import asyncio
 from typing import List
 
+from src.plugins.domain_events import SubscribeRequestEvent
 from src.core.component import BaseComponent
-from src.core.models import TickEvent, SubscribeRequestEvent
+from src.core.models import TickEvent 
 from src.plugins.providers.market.parsers.hk_market_parser import HKMarketParser
 from src.plugins.providers.market.clients.futu_lv2_client import FutuLV2Client
 from src.plugins.providers.market.clients.hk_rest_clients import AKShareHKClient, YFinanceHKClient

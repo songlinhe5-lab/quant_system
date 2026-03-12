@@ -25,6 +25,13 @@ class EventBus:
         except RuntimeError:
             self.loop = None
             logger.warning("⚠️ EventBus 初始化时未找到运行中的事件循环。")
+            
+    async def stop(self):
+        """停止所有正在处理的任务"""
+        for task in self._active_tasks:
+            task.cancel()
+        self._active_tasks.clear()
+
 
     def subscribe(self, event_type: Type[T], handler: Handler):
         """订阅特定类型的事件"""

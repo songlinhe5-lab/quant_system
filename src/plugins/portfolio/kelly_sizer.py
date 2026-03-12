@@ -1,7 +1,8 @@
 import logging
 import time
+from src.plugins.domain_events import OrderRequestEvent
 from src.core.component import BaseComponent
-from src.core.models import SignalEvent, OrderRequestEvent, PortfolioSnapshotEvent
+from src.core.models import SignalEvent, PortfolioSnapshotEvent
 
 logger = logging.getLogger("KellySizer")
 
@@ -33,6 +34,9 @@ class KellyPositionSizer(BaseComponent):
         # 监听 AI 的交易信号
         self.event_bus.subscribe(SignalEvent, self._on_signal)
         logger.info("🧮 凯利资金分配引擎 (Kelly Sizer) 已挂载 | 模式: 1/4 Kelly | 预估盈亏比: 1.5")
+        
+    async def shutdown(self):
+        logger.info("🧮 凯利资金分配引擎已下线。")
 
     async def _on_snapshot(self, event: PortfolioSnapshotEvent):
         """实时更新当前帝国总资产"""

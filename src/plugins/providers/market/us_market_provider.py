@@ -6,9 +6,10 @@ from typing import List
 from dotenv import load_dotenv
 import pytz
 
+from src.plugins.domain_events import SubscribeRequestEvent
 from src.plugins.providers.market.clients.akshare_us_client import AkShareUSClient
 from src.core.component import BaseComponent
-from src.core.models import SubscribeRequestEvent, TickEvent
+from src.core.models import TickEvent
 from src.plugins.providers.market.clients.finnhub_ws_client import FinnhubWSClient
 from src.plugins.providers.market.clients.yfinance_rest_client import YFinanceRestClient
 from src.plugins.providers.market.parsers.us_market_parser import USMarketParser

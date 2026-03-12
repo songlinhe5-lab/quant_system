@@ -3,39 +3,87 @@ import json
 import logging
 from pathlib import Path
 from src.core.component import BaseComponent
-from src.core.models import SignalEvent, FillEvent, PortfolioSnapshotEvent, AccountSyncEvent, PositionSyncEvent
-# 引入我们刚刚打造的全局数据库管家
+
+# 🌟 核心引擎事件：底层的绝对真理与物理状态
+from src.core.models import (
+    SignalEvent, FillEvent, PortfolioSnapshotEvent, AccountSyncEvent, PositionSyncEvent
+)
+
+# 🌟 业务领域事件：微服务 RPC 通信
+from src.plugins.domain_events import (
+    MemoryQueryRequestEvent, MemoryQueryResponseEvent  
+)
+
 from src.core.database import DatabaseManager
 
 logger = logging.getLogger("DataRecorder")
 
 class DataRecorder(BaseComponent):
     """
-    机构级全自动数据刻录机 (v2.0 状态分离架构)
-    监听总线事件，异步持久化落盘，所有底层 SQL 交由 DatabaseManager 处理。
+    机构级全自动数据刻录机 (v3.0 纯净事件驱动架构)
+    彻底移除组件间强依赖，所有读写操作(包括历史数据索取)100%通过 EventBus 流转。
     """
     def on_init(self) -> None:
         # 自动寻址挂载数据库
         project_root = Path(__file__).resolve().parent.parent.parent.parent
         db_path = os.path.join(project_root, "data", "quant_system.db")
         self.db_manager = DatabaseManager(db_path)
+        
+        # 🚫 已彻底移除 self.context.plugins["DatabaseManager"] = self.db_manager 的违建强耦合！
+        # 现在的 DataRecorder 是一座真正的孤岛，仅通过事件总线与外界通讯。
 
     async def startup(self):
-        # 像一个史官一样，默默订阅所有需要被记录的事件
-        
-        # 1. 订阅时序流事件 (Stream)
+        # 1. 订阅时序流事件 (Stream - 写入)
         self.event_bus.subscribe(SignalEvent, self.on_signal)
         self.event_bus.subscribe(FillEvent, self.on_fill)
         self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_snapshot)
         
-        # 2. 订阅绝对真理状态同步事件 (State)
+        # 2. 订阅绝对真理状态同步事件 (State - 写入)
         self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
         self.event_bus.subscribe(PositionSyncEvent, self.on_position_sync)
         
-        logger.info("💽 数据刻录机 (DataRecorder v2.0) 已点火！多账户高速存储管道已就绪。")
+        # 🌟 3. 订阅业务层发来的异步查询请求 (RPC Query - 读取)
+        self.event_bus.subscribe(MemoryQueryRequestEvent, self.on_memory_query_request)
+        
+        logger.info("💽 数据刻录机 (DataRecorder v3.0) 已点火！全事件驱动读写分离管道已就绪。")
 
     async def shutdown(self):
         logger.info("💽 数据刻录机已安全脱钩。")
+
+    # ==========================================
+    # 🔍 数据查询服务 (Event-based RPC / 响应大脑 RAG 请求)
+    # ==========================================
+    async def on_memory_query_request(self, event: MemoryQueryRequestEvent):
+        """
+        拦截策略大脑等组件发来的查询请求，查库后通过 EventBus 将结果抛回。
+        实现了业务逻辑与数据库底层的绝对物理隔离。
+        """
+        try:
+            # 针对 AI RAG 记忆检索的专门路由
+            if event.query_type == "RAG_LESSONS":
+                logger.debug(f"🔍 [RPC 服务] 收到关联ID [{event.correlation_id}] 的 RAG 海马体检索请求...")
+                
+                query = "SELECT lesson_extracted, lesson_embedding, pnl_percentage FROM ai_decision_memory WHERE lesson_embedding IS NOT NULL"
+                rows = await self.db_manager.fetch_all(query)
+                
+                # 组装响应事件，将数据抛回给总线
+                response = MemoryQueryResponseEvent(
+                    correlation_id=event.correlation_id,  # 🌟 原样奉还，供呼叫方核对身份
+                    data=rows,
+                    success=True,
+                    error_msg=""
+                )
+                self.event_bus.publish(response)
+                
+        except Exception as e:
+            logger.error(f"❌ [RPC 服务] 处理查询请求 {event.correlation_id} 失败: {e}", exc_info=True)
+            # 失败时也必须抛回响应，防止调用方死锁挂起
+            self.event_bus.publish(MemoryQueryResponseEvent(
+                correlation_id=event.correlation_id,
+                data=[],
+                success=False,
+                error_msg=str(e)
+            ))
 
     # ==========================================
     # 🏦 记录资金账户与持仓快照 (State - 绝对真理)

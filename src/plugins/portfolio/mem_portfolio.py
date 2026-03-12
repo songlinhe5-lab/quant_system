@@ -1,128 +1,135 @@
-# src/plugins/portfolio/mem_portfolio.py
 import asyncio
-from datetime import datetime
 import logging
 import time
-from typing import Dict
+from typing import Dict, Any, List
 from src.core.component import BaseComponent
 from src.plugins.portfolio.fee_models import FeeEngine
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
-from src.core.models import AccountSyncEvent, FillEvent, PortfolioSnapshotEvent, TickEvent, ActionType
+# 注意：业务事件从 domain_events 导入，核心事件从 models 导入
+from src.core.models import (
+    AccountSyncEvent, FillEvent, PortfolioSnapshotEvent, TickEvent, 
+    ActionType, PositionSyncEvent
+)
+from src.plugins.domain_events import SubscribeRequestEvent
 
-logger = logging.getLogger("mem_portfolio")
+logger = logging.getLogger("MemoryPortfolio")
 
 class MemoryPortfolio(BaseComponent):
+    """
+    资管中心与状态网关 (MemoryPortfolio v3.0)
+    职责:
+    1. 维护全系统唯一鲜活的内存账本 (L1 状态机)。
+    2. 彻底剥离数据库读写逻辑（存储逻辑已转移至 DataRecorder 旁路监听）。
+    3. 响应业务组件(如 AIAgentStrategy) 的索取请求，提供零延迟状态对齐。
+    """
     def on_init(self) -> None:
-        # 从配置读取，默认 100万 初始资金
         config = self.context.config.get("plugin_configs", {}).get("MemoryPortfolio", {})
-        self.initial_cash = config.get("initial_cash", 1_000_000.0)
-        self.snapshot_interval = config.get("snapshot_interval", 60.0)
         
-        self.initial_cash = self.context.config.get("initial_cash", 1000000.0)
-        self.cash = self.initial_cash
-        self.positions: Dict[str, int] = {}      # 股票持仓
-        self.current_prices: Dict[str, float] = {} # 最新行情缓存
+        # 🟢 核心内存状态
+        self.account_data: Dict[str, Any] = {}          # 包含 cash, total_assets 等
+        self.positions: Dict[str, int] = {}             # 持仓字典 {symbol: qty}
+        self.current_prices: Dict[str, float] = {}      # 最新成交价缓存
+        
         self.fee_engine = FeeEngine()
-        self._snapshot_task = None
-        self.hk_assets = 0.0
-        self.us_assets = 0.0
-        
-        # 🌟 增加这一行，订阅券商的真实账本同步事件
-        self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
 
     async def startup(self) -> None:
+        # 1. 订阅券商/网关层发出的绝对真理（用于对齐内存）
+        self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
+        self.event_bus.subscribe(PositionSyncEvent, self.on_position_sync)
+        
+        # 2. 订阅成交回报（用于实时增量计算内存）
         self.event_bus.subscribe(FillEvent, self.on_fill)
+        
+        # 3. 订阅行情（用于实时折算市值）
         self.event_bus.subscribe(TickEvent, self.on_tick)
-        self._snapshot_task = asyncio.create_task(self._snapshot_loop())
-        logger.info(f"💼 内存账本已启动 | 初始资金: ${self.initial_cash:,.2f} | 快照频率: {self.snapshot_interval}s")
+        
+        # 4. 🌟 核心：响应业务层的拉取请求 (The RPC Responder)
+        self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
+        
+        logger.info("💼 资管状态网关已启动 | 模式: 纯内存极速同步 | 数据库存储: 走总线旁路")
 
     async def shutdown(self) -> None:
-        logger.info("💼 内存账本准备下线...")
-        
-        # 🌟 核心修复：死前大喊一声，确保最后一刻的资产状态被绝对定格
-        await self._broadcast_snapshot(is_immediate=True)
-        
-        if self._snapshot_task:
-            self._snapshot_task.cancel()
-        self._print_status() # 退出前打印最后状态
-        logger.info("💼 内存账本已保存并关闭。")
+        logger.info("💼 资管状态网关安全下线。")
 
+    # ==========================================
+    # 📡 业务交互层：响应 AI 大脑或风控的索取请求
+    # ==========================================
+    async def on_subscribe_request(self, event: SubscribeRequestEvent):
+        """
+        当业务组件需要对齐数据时，本组件作为内存源，将当前状态打包抛回总线。
+        """
+        if "SYNC_ALL_POSITIONS" in event.symbols:
+            logger.info("📡 [状态分发] 收到业务层索取请求，正在广播当前内存持仓快照...")
+            
+            # 将内存字典转换为标准的 List[Dict] 传输格式
+            pos_list = [
+                {"symbol": sym, "qty": qty} 
+                for sym, qty in self.positions.items() if qty > 0
+            ]
+            
+            # 封装对齐事件并重新抛回总线
+            sync_event = PositionSyncEvent(
+                timestamp=self.context.now_ts,
+                account_id=self.account_data.get("account_id", "DEFAULT_ACC"),
+                positions=pos_list,
+                source_plugin="MemoryPortfolio" # 标记来源，防止循环回流
+            )
+            self.event_bus.publish(sync_event)
+
+    # ==========================================
+    # 📥 状态更新层：监听总线事件维护 L1 缓存
+    # ==========================================
     async def on_account_sync(self, event: AccountSyncEvent):
-        """接收富途券商的真实账本，强制覆盖本地沙盒数据！"""
-        self.cash = event.cash
-        self.positions = event.positions 
-        
-        # 修正：通过动态方法计算总资产，避免覆盖类属性
-        current_assets = self.get_total_assets()
-        self.hk_assets = getattr(event, 'hk_assets', 0.0)
-        self.us_assets = getattr(event, 'us_assets', 0.0)
-        logger.info(f"💼 [账本强制对齐] 内存账本已接管真实账户数据 | 总资产: HK${current_assets:,.2f} | 美元: ${self.us_assets:,.2f} | 港币: HK${self.hk_assets:,.2f} | 持仓位标的: {list(self.positions.keys())}")
-        
-    def get_positions_value(self) -> float:
-        """【核心】实时计算当前总持仓市值"""
-        return sum(qty * self.current_prices.get(sym, 0.0) for sym, qty in self.positions.items())
+        """接收底层的绝对资金真理，校准内存"""
+        self.account_data = event.account_data
+        logger.debug(f"🏦 [内存同步] 账户资金已对齐: {self.account_data.get('account_id')}")
 
-    def get_total_assets(self) -> float:
-        """【核心】实时计算当前账户总权益"""
-        return self.cash + self.get_positions_value()
+    async def on_position_sync(self, event: PositionSyncEvent):
+        """接收底层的绝对持仓真理，校准内存"""
+        # ⚠️ 屏蔽自己发出的“响应请求”广播，只处理来自 FutuBroker 等真实底层的对齐
+        if event.source_plugin == "MemoryPortfolio":
+            return
+            
+        new_positions = {}
+        for pos in event.positions:
+            sym = pos.get("symbol")
+            qty = pos.get("qty", 0)
+            if qty > 0:
+                new_positions[sym] = qty
+                
+        self.positions.clear()
+        self.positions.update(new_positions)
+        logger.info(f"🎯 [内存同步] 底仓已与券商绝对真理对齐: {list(self.positions.keys())}")
 
-    async def on_tick(self, event: TickEvent) -> None:
-        self.current_prices[event.entity.symbol] = event.entity.price
-
-    async def on_fill(self, event: FillEvent) -> None:
+    async def on_fill(self, event: FillEvent):
+        """
+        [增量更新] 订单成交后，立刻在内存里预演资金和持仓变化。
+        这样业务组件在下一毫秒查询时，就能拿到由于成交导致的变化，无需等待数据库写入。
+        """
         symbol, qty, price, action = event.symbol, event.filled_quantity, event.filled_price, event.action
         
-        # 1. 计费
-        gross_value = price * qty
+        # 1. 模拟计费
         fee_result = self.fee_engine.compute(symbol, price, qty, action.name)
-        event.commission = fee_result.total_fee # 注入 commission 供 DataRecorder 使用
+        # 顺手把估算的佣金回填到事件，供 DataRecorder 异步存储
+        event.commission = fee_result.total_fee 
         
-        # 2. 物理结算
-        old_cash = self.cash
+        # 2. 内存物理结算
+        gross_value = price * qty
+        current_cash = self.account_data.get("cash", 0.0)
+        
         if action == ActionType.BUY:
             net_flow = -(gross_value + fee_result.total_fee)
             self.positions[symbol] = self.positions.get(symbol, 0) + qty
         else: # SELL
             net_flow = gross_value - fee_result.total_fee
             self.positions[symbol] = self.positions.get(symbol, 0) - qty
-            if self.positions[symbol] <= 0: del self.positions[symbol]
+            if self.positions[symbol] <= 0: 
+                self.positions.pop(symbol, None)
 
-        self.cash += net_flow
-        
-        # 3. 🌟 核心日志：带有 order_id 的平账核销证明
-        logger.info(
-            f"🧾 [ 结算核心 ] 发票核销完成 ──▶ 关联订单: {event.order_id}\n"
-            f"   ├─ 标的动作: {symbol} | {action.name} {qty} 股\n"
-            f"   ├─ 资金变动: ${old_cash:,.2f} ──▶ ${self.cash:,.2f}\n"
-            f"   └─ 摩擦损耗: ${fee_result.total_fee:.2f}"
-        )
-        
-        # 💡 4. 成交后立刻强制广播一次快照，确保数据录入数据库
-        await self._broadcast_snapshot(is_immediate=True)
+        self.account_data["cash"] = current_cash + net_flow
+        logger.debug(f"🧾 [内存增量更新] {symbol} {action.name} 成交，现金变动: {net_flow:,.2f}")
 
-    async def _snapshot_loop(self):
-        """周期性心跳快照"""
-        while True:
-            await asyncio.sleep(self.snapshot_interval)
-            await self._broadcast_snapshot()
-
-    async def _broadcast_snapshot(self, is_immediate=False):
-        p_val = self.get_positions_value()
-        t_assets = self.cash + p_val
-        snapshot = PortfolioSnapshotEvent(
-            source_plugin="MemoryPortfolio",
-            timestamp=self.context.now_ts,
-            total_assets=t_assets,
-            cash=self.cash,
-            positions_value=p_val,
-            positions=self.positions.copy(),  # 🌟 核心新增：让快照事件携带持仓字典！
-            hk_assets=self.hk_assets,
-            us_assets=self.us_assets
-        )
-        self.event_bus.publish(snapshot)
-        if is_immediate:
-            logger.debug(f"📸 [ 实时快照 ] 交易触发净值存盘: ${t_assets:,.2f}")
-
-    def _print_status(self):
-        logger.info(f"📊 [账户透视] 总净值: ${self.get_total_assets():,.2f} | 现金: ${self.cash:,.2f} | 美元: ${self.us_assets:,.2f} | 港币: HK${self.hk_assets:,.2f}")
+    async def on_tick(self, event: TickEvent):
+        """更新价格缓存，用于后续扩展的市值折算"""
+        self.current_prices[event.entity.symbol] = event.entity.price

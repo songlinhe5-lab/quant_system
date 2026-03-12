@@ -6,7 +6,7 @@ from dateutil import parser
 import pandas as pd
 from typing import List
 from src.core.context import SystemContext
-from src.core.models import NewsEvent
+from src.plugins.domain_events import NewsEvent
 
 class AKShareNewsParser:
     """纯函数：将 AKShare 的脏数据洗成高洁净度的 NewsEvent"""

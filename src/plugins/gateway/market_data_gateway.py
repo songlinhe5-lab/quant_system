@@ -4,7 +4,7 @@ import time
 from typing import Dict, Any
 
 from src.core.event_bus import EventBus
-from src.core.models import (
+from src.plugins.domain_events import (
     SubscribeRequestEvent, 
     HistoryDataRequestEvent, 
     MarketHistoryEvent

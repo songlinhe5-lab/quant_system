@@ -6,10 +6,10 @@ import time
 import os
 from datetime import datetime, time as dt_time
 import pytz
-from typing import Dict, List
+from typing import Dict
+from src.plugins.domain_events import SubscribeRequestEvent
 from src.core.component import BaseComponent
-from src.core.event_bus import EventBus
-from src.core.models import NewsEvent, ProviderStatusEvent, ConnectionStatus, SubscribeRequestEvent
+from src.core.models import ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.akshare_news_parser import AKShareNewsParser
 from src.plugins.providers.market.clients.akshare_news_client import AKShareNewsClient
 
