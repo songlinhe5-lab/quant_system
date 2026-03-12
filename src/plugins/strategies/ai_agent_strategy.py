@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional
 import numpy as np
 
 # 💡 探员与特征引擎
+from src.plugins.domain_ports import IPortfolioService
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
 from src.core.component import BaseComponent
 from src.plugins.strategies.feature_engine import FeatureEngine
@@ -70,6 +71,23 @@ class AIAgentStrategy(BaseComponent):
             MeanReversionAgent(),
             BreakoutSniperAgent()
         ]
+        
+    # ==========================================
+    # 🔍 动态寻址自愈机制 (Lazy Service Locator)
+    # ==========================================
+    def _get_portfolio(self) -> Optional[Any]:
+        """动态寻找系统中活跃的资管网关，防范生命周期时序错位"""
+        if self.context.portfolio is not None:
+            return self.context.portfolio
+            
+        if hasattr(self.context, 'plugins'):
+            for plugin in self.context.plugins.values():
+                # 🌟 严谨的接口校验：检查对象是否实现了 IPortfolioService 协议
+                if isinstance(plugin, IPortfolioService):
+                    self.context.portfolio = plugin
+                    logger.info("🔧 [动态自愈] AI 战略内阁已自动寻址并挂载资管网关 (IPortfolioService)！")
+                    return plugin
+        return None
 
     @property
     def positions(self) -> Dict[str, int]:
@@ -77,8 +95,9 @@ class AIAgentStrategy(BaseComponent):
         🌟 【核心重构：安全降级直读】
         通过抽象接口读取聚合仓位。如果资管插件离线/未挂载，则静默返回空字典。
         """
-        if self.context.portfolio is not None:
-            return self.context.portfolio.global_positions
+        portfolio = self._get_portfolio()
+        if portfolio is not None:
+            return portfolio.global_positions
         else:
             # 仅做 DEBUG 提醒，防刷屏
             logger.debug("⚠️ 资管网关 (IPortfolioService) 未挂载，暂无可用底仓数据。")
@@ -308,8 +327,9 @@ class AIAgentStrategy(BaseComponent):
             if curr_price <= 0: return
             curr_price = round(float(curr_price), 3)
             
-            # 🌟 前置物理拦截：没有挂载账本模块，AI 强制放弃任何暴露敞口的动作
-            if self.context.portfolio is None:
+            # 🌟 前置物理拦截：使用动态寻址防范空指针
+            portfolio = self._get_portfolio()
+            if portfolio is None:
                 logger.error(f"🛑 [系统保护] 资管网关服务 (IPortfolioService) 离线，拒绝签发任何 {action_str} 信号！")
                 return
             

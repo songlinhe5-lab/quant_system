@@ -34,6 +34,10 @@ class MemoryPortfolio(BaseComponent):
         self.fee_engine = FeeEngine()
 
     async def startup(self) -> None:
+        # 🌟 依赖倒置核心：主动将自己暴露给上下文的抽象槽位
+        # 即使这里因为毫秒级时序错位挂载晚了，AI 那边的 _get_portfolio 也会通过鸭子类型主动把它嗅探出来！
+        self.context.portfolio = self
+        
         # 1. 订阅券商/网关层发出的绝对真理（用于对齐内存）
         self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
         self.event_bus.subscribe(PositionSyncEvent, self.on_position_sync)
@@ -51,6 +55,31 @@ class MemoryPortfolio(BaseComponent):
 
     async def shutdown(self) -> None:
         logger.info("💼 资管状态网关安全下线。")
+        
+    # ==========================================
+    # 🦆 鸭子类型实现：严格遵循 IPortfolioService 协议
+    # 只要有了下面这些属性，系统里的任何探员都能“闻”出它是资管网关！
+    # ==========================================
+    @property
+    def global_positions(self) -> Dict[str, int]:
+        """获取全域标的持仓聚合字典"""
+        return self.positions
+        
+    @property
+    def global_total_assets(self) -> float:
+        """获取全域总资产"""
+        # 富途接口返回的一般包含 total_assets，如果是其他模拟数据可用 cash 兜底
+        return float(self.account_data.get("total_assets", self.account_data.get("cash", 0.0)))
+
+    @property
+    def global_buying_power(self) -> float:
+        """获取全域可用购买力"""
+        # 富途返回购买力一般为 power，没有则降级为 cash
+        return float(self.account_data.get("power", self.account_data.get("cash", 0.0)))
+
+    def get_global_symbol_qty(self, symbol: str) -> int:
+        """快速查询单一标的的全域持有量"""
+        return self.positions.get(symbol, 0)
 
     # ==========================================
     # 📡 业务交互层：响应 AI 大脑或风控的索取请求
