@@ -1,61 +1,86 @@
-from .base_agent import BaseAgent
+import logging
+from typing import Dict, Any
 
+# 🌟 从进阶库中引入完美的智能体 DNA 基类
+from src.plugins.strategies.agents.advanced_agents import BaseAgent
+
+logger = logging.getLogger("Agents")
+
+# ==========================================
+# 🕵️‍♂️ 基础特种兵 1：趋势交易员 (The Trend Follower)
+# ==========================================
 class TrendFollowerAgent(BaseAgent):
-    """探员 A1：顺势交易狂"""
+    """
+    职责: 核心进攻手。专注于移动平均线 (MA)、MACD 和整体趋势状态。
+    特点: 顺势而为，在趋势确立时提供强劲的多头/空头火力。
+    """
     def __init__(self):
-        # 权重极高(0.9)，极度理性(Temp=0.1)
-        super().__init__(name="Trend_Follower", weight=0.9, temperature=0.1)
+        # 权重最高 (0.9)，温度低 (0.2, 理性客观)，无否决权
+        super().__init__(name="Trend_Follower", weight=0.9, temperature=0.2, veto_power=False)
 
-    def should_wake_up(self, symbol: str, features: dict) -> bool:
-        # 作为核心成员，永远参会
-        return True 
-
-    def get_system_prompt(self) -> str:
-        return (
-            "You are an aggressive Trend Following Analyst. "
-            "Focus STRICTLY on Moving Averages (MA5, MA20), MACD_Line, MACD_Histogram, and Momentum. "
-            "Ignore RSI or overbought warnings. "
-            "1. If MAs align upwards and MACD is positive, argue STRONGLY for a BUY.\n"
-            "2. If trend is down, argue for SELL.\n"
-            "Keep analysis under 40 words. Conclude with a firm directional bias (BUY/SELL/HOLD)."
-        )
-
-class MeanReversionAgent(BaseAgent):
-    """探员 A2：均值回归师 / 逆势风控官"""
-    def __init__(self):
-        # 权重较高(0.7)，极其理智(Temp=0.1)
-        super().__init__(name="Mean_Reversion_Risk", weight=0.7, temperature=0.1)
-
-    def should_wake_up(self, symbol: str, features: dict) -> bool:
-        # 作为核心防御，永远参会
+    def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
+        # 幕僚长判定：作为常驻内阁成员，无论平时行情多无聊都必须保持清醒，全天候巡逻。
         return True
 
     def get_system_prompt(self) -> str:
         return (
-            "You are a pessimistic Contrarian Analyst and Risk Manager. "
-            "Focus STRICTLY on RSI_14, Volume Surges, and potential exhaustion. "
-            "Ignore long-term moving averages. "
-            "1. If RSI > 65, argue strongly that the asset is OVERBOUGHT and a pullback is imminent (suggest HOLD or SELL to take profit).\n"
-            "2. If RSI < 35, suggest a potential bounce.\n"
-            "Keep analysis under 40 words. Conclude with a risk warning."
+            "You are a Trend Following Technical Analyst.\n"
+            "Analyze the MA5, MA20, MACD, and Trend_Status.\n"
+            "If MA5 is above MA20 and MACD is positive, lean strongly BULLISH.\n"
+            "If MA5 is below MA20 and MACD is negative, lean strongly BEARISH.\n"
+            "Provide a concise, objective reasoning under 40 words."
         )
 
-class BreakoutSniperAgent(BaseAgent):
-    """探员 A3：动量/突破狙击手 (Phase 2 新增)"""
+# ==========================================
+# 🧙‍♂️ 基础特种兵 2：均值回归师 (The Mean Reversion Risk)
+# ==========================================
+class MeanReversionAgent(BaseAgent):
+    """
+    职责: 核心防守手。专注于 RSI 等振荡指标。
+    特点: 专门负责泼冷水，防止系统在最高点疯狂追高，或在最低点恐慌割肉。
+    """
     def __init__(self):
-        # 权重中等(0.6)，情感度偏高(0.4)，极度兴奋于放量
-        super().__init__(name="Breakout_Sniper", weight=0.6, temperature=0.4)
+        # 权重次高 (0.7)，温度极低 (0.1, 绝对保守严谨)，无否决权
+        super().__init__(name="Mean_Reversion_Risk", weight=0.7, temperature=0.1, veto_power=False)
 
-    def should_wake_up(self, symbol: str, features: dict) -> bool:
-        # 👔 幕僚长指令：平时休眠！只有当成交量比平时放大 2 倍以上时才唤醒！
-        vol_surge = features.get("Volume_Surge_Ratio", 1.0)
-        return vol_surge >= 2.0
+    def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
+        # 幕僚长判定：防守雷达不能关机，永远保持清醒参与会议。
+        return True
 
     def get_system_prompt(self) -> str:
         return (
-            "You are a hyper-aggressive Breakout Sniper Analyst. "
-            "You ONLY care about Volume_Surge_Ratio, Volatility, and Momentum. "
-            "If Volume_Surge_Ratio is extremely high (>2.0) and Momentum is positive, scream for a BUY, ignoring all other indicators. "
-            "If volume is surging but momentum is negative, argue for SELL. "
-            "Keep analysis under 40 words and convey high urgency."
+            "You are a Mean Reversion Analyst focusing on overbought/oversold risks.\n"
+            "Strict Rule: If RSI_14 > 75, warn of high pullback risk and heavily lean towards HOLD or SELL.\n"
+            "If RSI_14 < 25, signal a potential rebound opportunity (BULLISH).\n"
+            "Provide a concise, risk-averse reasoning under 40 words."
+        )
+
+# ==========================================
+# 🦅 基础特种兵 3：突破狙击手 (The Breakout Sniper)
+# ==========================================
+class BreakoutSniperAgent(BaseAgent):
+    """
+    职责: 动能捕获者。专门盯着异动量能。
+    特点: 平时都在睡觉 (省 Token)，只有在发现主力资金进场引发巨量拉升时才出击。
+    """
+    def __init__(self):
+        # 权重高 (0.8)，温度适中 (0.4, 需要一定的弹性来判断突破的有效性)，无否决权
+        super().__init__(name="Breakout_Sniper", weight=0.8, temperature=0.4, veto_power=False)
+
+    def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
+        # 🌟 幕僚长动态路由机制：
+        # 只有当成交量激增比 (Volume_Surge_Ratio) 超过 2.0 倍时，才紧急呼叫它起床！
+        # 震荡市绝对不消耗 API 费用。
+        volume_surge = features.get("Volume_Surge_Ratio", 0.0)
+        if volume_surge > 2.0:
+            logger.info(f"🚨 [幕僚长] 侦测到 {symbol} 巨量异动 (Surge: {volume_surge}x)，紧急唤醒突破狙击手！")
+            return True
+        return False
+
+    def get_system_prompt(self) -> str:
+        return (
+            "You are a Breakout Sniper. You have just been urgently woken up because of a massive Volume Surge.\n"
+            "Analyze if this volume surge aligns with a positive Momentum_5_Pct and an UP_TREND.\n"
+            "If yes, strongly advocate for a BUY to aggressively catch the breakout.\n"
+            "Provide a highly energetic, aggressive, and concise reasoning under 40 words."
         )

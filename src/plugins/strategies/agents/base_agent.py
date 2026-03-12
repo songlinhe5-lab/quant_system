@@ -17,7 +17,7 @@ class BaseAgent(ABC):
         self.veto_power = veto_power
 
     @abstractmethod
-    def should_wake_up(self, symbol: str, features: dict) -> bool:
+    def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
         """
         幕僚长判定函数：根据当前特征，该 Agent 是否需要被唤醒参会？
         (必须是纯同步的高速判定逻辑，返回 True 唤醒)
@@ -31,7 +31,7 @@ class BaseAgent(ABC):
         """
         pass
 
-    async def analyze(self, symbol: str, features: dict, api_url: str, api_key: str, model_name: str, session: aiohttp.ClientSession) -> Tuple[str, str]:
+    async def analyze(self, symbol: str, features: Dict[str, Any], api_url: str, api_key: str, model_name: str, session: aiohttp.ClientSession) -> Tuple[str, str]:
         """
         执行推理，返回 (Agent名字, 分析报告)
         """
