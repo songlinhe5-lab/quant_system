@@ -71,7 +71,9 @@ class DataRecorder(BaseComponent):
                     correlation_id=event.correlation_id,  # 🌟 原样奉还，供呼叫方核对身份
                     data=rows,
                     success=True,
-                    error_msg=""
+                    error_msg="",
+                    source_plugin="DataRecorder",
+                    timestamp=self.context.now_ts
                 )
                 self.event_bus.publish(response)
                 
@@ -79,6 +81,8 @@ class DataRecorder(BaseComponent):
             logger.error(f"❌ [RPC 服务] 处理查询请求 {event.correlation_id} 失败: {e}", exc_info=True)
             # 失败时也必须抛回响应，防止调用方死锁挂起
             self.event_bus.publish(MemoryQueryResponseEvent(
+                source_plugin="DataRecorder",
+                timestamp=self.context.now_ts,
                 correlation_id=event.correlation_id,
                 data=[],
                 success=False,

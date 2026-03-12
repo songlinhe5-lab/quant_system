@@ -112,7 +112,8 @@ class AIAgentStrategy(BaseComponent):
         
         # 主动向总线大喊：把当前所有持仓同步给我！
         self.event_bus.publish(SubscribeRequestEvent(
-            event_id=f"sync_req_{int(time.time())}", 
+            source_plugin="AIAgentStrategy",
+            timestamp=self.context.now_ts,
             symbols=["SYNC_ALL_POSITIONS"]
         ))
         
@@ -124,7 +125,8 @@ class AIAgentStrategy(BaseComponent):
             ))
             
         self.event_bus.publish(SubscribeRequestEvent(
-            event_id=f"subscribe_req_{int(time.time())}", 
+            source_plugin="AIAgentStrategy", 
+            timestamp=self.context.now_ts,
             symbols=self.watch_list
         ))
 
@@ -434,6 +436,8 @@ class AIAgentStrategy(BaseComponent):
             # 2. 存入待办队列，并向总线抛出查库请求 (由 DataRecorder 响应)
             self._pending_queries[corr_id] = future
             self.event_bus.publish(MemoryQueryRequestEvent(
+                timestamp=self.context.now_ts,
+                source_plugin="AIAgentStrategy",
                 correlation_id=corr_id,
                 query_type="RAG_LESSONS"
             ))

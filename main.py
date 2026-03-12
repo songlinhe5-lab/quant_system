@@ -118,7 +118,8 @@ async def main():
             source_plugin="Main",
             msg_type="INFO",
             title="🚀 Quant Empire 引擎点火成功",
-            content=f"核心交易总线已完全挂载。\n\n📊 实时监控入口：{dashboard_url}"
+            content=f"核心交易总线已完全挂载。\n\n📊 实时监控入口：{dashboard_url}",
+            timestamp=ctx.now_ts
         )
         bus.publish(startup_notice)
         

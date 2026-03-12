@@ -18,7 +18,7 @@ class AKShareNewsParser:
         
         events = []
         # 以系统当前时间作为极端情况下的兜底时间
-        fallback_ts = context.now 
+        fallback_ts = context.now_ts
         
         # AKShare 东方财富接口通常包含：'新闻标题', '新闻内容', '发布时间', '新闻链接'
         for _, row in raw_df.iterrows():
