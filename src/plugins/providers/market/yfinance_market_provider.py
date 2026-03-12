@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import logging
 import asyncio
 import pandas as pd
@@ -36,6 +37,32 @@ class YFinanceMarketProvider(BaseComponent):
         self.running = False
         if self.polling_task:
             self.polling_task.cancel()
+            
+    # ==========================================
+    # 🕒 市场生物钟判定
+    # ==========================================
+    def _is_market_open(self, symbol: str) -> bool:
+        """极简市场时间过滤器，防止盘外时间无限请求死水行情"""
+        tz_utc_8 = timezone(timedelta(hours=8)) # 以北京时间为准
+        now = datetime.now(tz_utc_8)
+        
+        # 周末不开盘 (暂时忽略调休与法定节假日)
+        if now.weekday() >= 5: 
+            return False
+            
+        hm = now.hour * 100 + now.minute
+        
+        if symbol.startswith("US."):
+            # 美股交易时间：北京时间 21:30 - 次日 04:00 (夏) 或 22:30 - 次日 05:00 (冬)
+            # 宽泛囊括盘前盘后核心时段，跨夜比较用 OR
+            return hm >= 2130 or hm <= 500
+            
+        elif symbol.startswith("HK."):
+            # 港股交易时间：北京时间 09:30 - 12:00, 13:00 - 16:00
+            # 放宽几分钟吸收盘后竞价数据
+            return (930 <= hm <= 1215) or (1300 <= hm <= 1615)
+            
+        return True
 
     # ==========================================
     # 历史数据核心能力 (IHistoricalProvider)
@@ -48,31 +75,50 @@ class YFinanceMarketProvider(BaseComponent):
         period = "60d" if "m" in yf_interval else "1y"
 
         try:
-            # 🌟 核心修复：弃用 yf.download，改用 Ticker().history() 确保一维列名的绝对稳定！
+            # 🌟 修复：换回具备底层防崩溃重试机制的 yf.download
             def _fetch_data():
-                ticker = yf.Ticker(yf_symbol)
-                return ticker.history(period=period, interval=yf_interval)
+                return yf.download(tickers=yf_symbol, period=period, interval=yf_interval, progress=False)
                 
             df = await asyncio.to_thread(_fetch_data)
             
             if df is None or df.empty: return []
 
-            # 兼容性抹平：如果仍有极小概率出现 MultiIndex，强制拍平
+            # 🌟 终极防弹解析：动态寻找真正的列名层级，彻底消灭 KeyError
             if isinstance(df.columns, pd.MultiIndex):
-                df.columns = [col[-1] if isinstance(col, tuple) else col for col in df.columns]
-            df.columns = [c.lower() for c in df.columns]
+                level_0 = [str(c).lower() for c in df.columns.get_level_values(0)]
+                level_1 = [str(c).lower() for c in df.columns.get_level_values(1)]
+                
+                # 动态嗅探 'close' 到底藏在哪一层
+                if 'close' in level_0:
+                    df.columns = df.columns.get_level_values(0)
+                elif 'close' in level_1:
+                    df.columns = df.columns.get_level_values(1)
+                else:
+                    # 如果找不到，强行拍平为元组的最后项
+                    df.columns = [col[-1] for col in df.columns]
+                
+            # 强制全部转为小写，完美对接我们系统的 'open', 'high' 等取值逻辑
+            df.columns = [str(c).lower() for c in df.columns]
             
             records = []
             for raw_ts, row in df.tail(limit).iterrows():
                 # 显式转换为 pd.Timestamp，确保类型兼容
                 ts = pd.to_datetime(str(raw_ts))
+                # 🌟 终极防弹提取：应对重复列名导致的 Series 返回异常
+                def _get(key, default_val=0.0):
+                    val = row.get(key, default_val)
+                    if isinstance(val, pd.Series): 
+                        val = val.iloc[0] # 强制提取第一个标量
+                    return float(val) if pd.notna(val) else float(default_val)
+
+                close_price = _get('close', 0.0)
                 records.append({
-                    "timestamp": ts.timestamp() if hasattr(ts, 'timestamp') else 0.0,
-                    "open_price": float(row.get('open', row.get('close', 0.0))), # 即使 open 异常，用 close 兜底
-                    "high_price": float(row.get('high', row.get('close', 0.0))),
-                    "low_price": float(row.get('low', row.get('close', 0.0))),
-                    "close_price": float(row.get('close', 0.0)),
-                    "volume": int(row.get('volume', 0))
+                    "timestamp": ts.timestamp() if pd.notna(ts) else 0.0,
+                    "open_price": _get('open', close_price), 
+                    "high_price": _get('high', close_price),
+                    "low_price": _get('low', close_price),
+                    "close_price": close_price,
+                    "volume": int(_get('volume', 0))
                 })
             logger.debug(f"✅ YFinance 成功拉取 {symbol} 的 {len(records)} 根 {timeframe} 历史K线。")
             return records
@@ -103,27 +149,56 @@ class YFinanceMarketProvider(BaseComponent):
     async def _polling_loop(self):
         while self.running and self.subscribed_symbols:
             for symbol in list(self.subscribed_symbols):
+                # 🌟 核心拦截：盘外时间直接静默跳过，保护 API 并过滤死水行情
+                if not self._is_market_open(symbol):
+                    continue
+                
                 try:
                     yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
                     ticker = yf.Ticker(yf_symbol)
                     
-                    def fetch_snap():
-                        return ticker.history(period="1d", interval="1m")
+                    def _fetch_snap():
+                        # 同步使用防弹的 download 机制
+                        return yf.download(tickers=yf_symbol, period="1d", interval="1m", progress=False)
                         
-                    data = await asyncio.to_thread(fetch_snap)
+                    data = await asyncio.to_thread(_fetch_snap)
                     
-                    if not data.empty:
+                    if data is not None and not data.empty:
+                        # 共享相同的智能嗅探拍平逻辑
+                        if isinstance(data.columns, pd.MultiIndex):
+                            level_0 = [str(c).lower() for c in data.columns.get_level_values(0)]
+                            level_1 = [str(c).lower() for c in data.columns.get_level_values(1)]
+                            if 'close' in level_0:
+                                data.columns = data.columns.get_level_values(0)
+                            elif 'close' in level_1:
+                                data.columns = data.columns.get_level_values(1)
+                            else:
+                                data.columns = [col[-1] for col in data.columns]
+                                
+                        data.columns = [str(c).lower() for c in data.columns]
                         latest = data.iloc[-1]
-                        entity = StockEntity(
-                            symbol=symbol,
-                            price=float(latest['Close']),
-                            volume=int(latest['Volume']),
-                            timestamp=self.context.now_ts,
-                            engine="YFinanceMarketProvider"
-                        )
-                        self.event_bus.publish(TickEvent(
-                            timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider", entity=entity
-                        ))
+                        
+                        # 🌟 轮询引擎也同步应用防弹提取器
+                        def _get(key, default_val=0.0):
+                            val = latest.get(key, default_val)
+                            if isinstance(val, pd.Series): val = val.iloc[0]
+                            return float(val) if pd.notna(val) else float(default_val)
+                        
+                        close_price = _get('close', 0.0)
+                        vol = int(latest.get('volume', 0))
+                        
+                        if close_price > 0:
+                            entity = StockEntity(
+                                symbol=symbol,
+                                price=close_price,
+                                volume=vol,
+                                timestamp=self.context.now_ts,
+                                engine="YFinanceFallback"
+                            )
+                            self.event_bus.publish(TickEvent(
+                                timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider", entity=entity
+                            ))
                 except Exception:
+                    # 轮询探测的异常静默放过，避免刷屏
                     pass
             await asyncio.sleep(self.poll_interval)
