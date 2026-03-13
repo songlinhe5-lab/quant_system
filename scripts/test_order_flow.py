@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 sys.path.append(os.getcwd())
 load_dotenv(override=True)
 
+from src.plugins.domain_events import NewsEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.models import OrderEvent, ActionType, FillEvent, BaseEvent
@@ -62,6 +63,18 @@ async def main():
 
     await recorder.startup()
     await broker.startup()
+    
+    # fake_news = NewsEvent(
+    #     timestamp=ctx.now_ts,
+    #     source_plugin="TestSandbox",
+    #     symbol="US.AAPL",  # 确保苹果在您的 watch_list 里
+    #     title="BREAKING: Apple Announces $500 Billion Stock Buyback Program",
+    #     content="Apple Inc. announced today a massive $500 billion share repurchase authorization, the largest in corporate history, signaling extreme confidence in future cash flows.",
+    #     source="Bloomberg",
+    #     published_ts=ctx.now_ts
+    # )
+    # logger.info("🚀 强行注入核弹级利好新闻测试...")
+    # bus.publish(fake_news)
 
     fill_received = asyncio.Event()
     async def on_fill(event: FillEvent):

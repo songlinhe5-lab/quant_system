@@ -113,6 +113,20 @@ class DatabaseManager:
                         FOREIGN KEY (executed_order_id) REFERENCES trade_ledger(order_id)
                     )
                 """)
+                
+                # 6. 🌟 市场新闻情报表 (News Feed)
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS market_news (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        symbol TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        content TEXT,
+                        source TEXT,
+                        published_ts REAL,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(symbol, title)
+                    )
+                """)
 
                 await db.commit()
                 logger.info("✨ 数据库核心表结构核对/初始化完成！")
@@ -273,6 +287,30 @@ class DatabaseManager:
             return True
         except Exception as e:
             logger.error(f"❌ 更新 AI 执行回环失败: {e}")
+            return False
+        
+    # ==========================================
+    # 📰 市场新闻入库 (Market News)
+    # ==========================================
+    async def insert_market_news(self, news_data: Dict[str, Any]) -> bool:
+        sql = """
+            INSERT OR IGNORE INTO market_news 
+            (symbol, title, content, source, published_ts)
+            VALUES (?, ?, ?, ?, ?)
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    news_data.get('symbol'),
+                    news_data.get('title'),
+                    news_data.get('content', ''),
+                    news_data.get('source', 'Unknown'),
+                    news_data.get('published_ts', 0.0)
+                ))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 写入市场新闻失败: {e}")
             return False
             
     # ==========================================

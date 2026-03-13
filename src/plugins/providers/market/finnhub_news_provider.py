@@ -33,7 +33,11 @@ class FinnhubNewsProvider(BaseComponent):
         self.subscribed_symbols = set()
         self.running = False
         self._polling_task = None
-        self.seen_news_ids: List[str] = [] 
+        self.seen_news_ids: List[str] = []
+        
+        # 🌟 挂载翻译引擎大模型凭证
+        self.llm_api_key = os.getenv("DEEPSEEK_API_KEY", "")
+        self.llm_api_url = "https://api.deepseek.com/chat/completions" 
         
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
         self.cache_file = os.path.join(project_root, "data", "finnhub_news_state.json")
@@ -69,9 +73,11 @@ class FinnhubNewsProvider(BaseComponent):
     async def startup(self):
         self._load_state()
         self.running = True
-        if not self.api_key or self.api_key == "demo":
-            logger.error("🚨 [配置警告] FinnhubNews 缺少 api_key！")
+        if not self.api_key or self.api_key == "demo" or self.api_key.strip() == "":
+            self.running = False
+            logger.error("🚨 [配置拦截] FinnhubNews 未检测到有效的 api_key！已切断此情报泵的动力，停止抓取。")
         else:
+            self.running = True
             logger.info("📰 Finnhub 三层架构情报泵已挂载...")
             self.event_bus.publish(ProviderStatusEvent(
                 provider_name=self.plugin_id, status=ConnectionStatus.CONNECTED, timestamp=self.context.now_ts
@@ -85,11 +91,38 @@ class FinnhubNewsProvider(BaseComponent):
         logger.info("📰 Finnhub 新闻情报泵已断开。")
 
     async def subscribe_news(self, symbols: List[str]):
+        # 🌟 核心修复：如果组件处于熔断离线状态，拒绝接收网关分发的任务
+        if not self.running:
+            return
+        
         us_symbols = [s for s in symbols if s.startswith("US.")]
         if not us_symbols: return
         self.subscribed_symbols.update(us_symbols)
         if not self._polling_task or self._polling_task.done():
             self._polling_task = asyncio.create_task(self._news_polling_loop())
+    
+    async def _translate_to_chinese(self, text: str, session: aiohttp.ClientSession) -> str:
+        """异步调用 DeepSeek 进行极速神经汉化"""
+        if not self.llm_api_key or not text.strip():
+            return text
+            
+        headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": "deepseek-chat",
+            "messages": [
+                {"role": "system", "content": "你是一个专业的金融同传翻译员。请将以下英文财经新闻标题或摘要翻译成流畅的中文。只返回中文翻译结果，不要任何解释。"},
+                {"role": "user", "content": text}
+            ],
+            "temperature": 0.1
+        }
+        try:
+            async with session.post(self.llm_api_url, headers=headers, json=payload, timeout=8) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.debug(f"神经翻译断链，回退至纯文本: {e}")
+        return text
 
     # ==========================================
     # ⚙️ 核心嗅探引擎 (调用 Client -> 传给 Parser -> 分发 Event)
@@ -129,6 +162,15 @@ class FinnhubNewsProvider(BaseComponent):
                             
                             self.seen_news_ids.append(news_id)
                             has_new_items = True
+                            
+                            # 🌟 [黑科技]: 在向系统广播前，拦截英文并将其超光速汉化
+                            translated_title = await self._translate_to_chinese(ev.title, session)
+                            if translated_title and translated_title != ev.title:
+                                ev.title = f"🇨🇳 [汉化] {translated_title}"
+                                # 对于摘要，如果太长我们一并翻译
+                                if ev.content:
+                                    ev.content = await self._translate_to_chinese(ev.content, session)
+                                    
                             self.event_bus.publish(ev)
                             # 🌟 优化：将时间戳格式化为直观的字符串展示
                             pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')

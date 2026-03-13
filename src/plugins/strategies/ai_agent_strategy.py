@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional
 import numpy as np
 
 # 💡 探员与特征引擎
+from src.plugins.strategies.agents.advanced_agents import BlackSwanProphetAgent, SentimentHoundAgent
 from src.plugins.risk.rules import LogicPositionRule, MarketTimeRule, MeetingCooldownRule, PreFlightContext, SignalCooldownRule
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
@@ -62,6 +63,10 @@ class AIAgentStrategy(BaseComponent):
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         # self.meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
+        self.last_news_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list} # 🌟 新增：专属新闻风暴冷却阀
+        
+        # 🌟 蓄水池：用于暂存高频并发或冷却期内的突发新闻
+        self.news_buffer: Dict[str, List[str]] = {sym: [] for sym in self.watch_list}
         
         self.is_running = False
         
@@ -72,7 +77,9 @@ class AIAgentStrategy(BaseComponent):
         self.agents = [
             TrendFollowerAgent(),
             MeanReversionAgent(),
-            BreakoutSniperAgent()
+            BreakoutSniperAgent(),
+            BlackSwanProphetAgent(),
+            SentimentHoundAgent()
         ]
         
         # ==========================================
@@ -187,36 +194,58 @@ class AIAgentStrategy(BaseComponent):
                 # 被规则管线拦截，静默返回，大模型继续休眠
                 return
             
+        # 🌟 Tick 唤醒时，检查蓄水池是否有积压的新闻一并带上！
+        has_news = False
+        if self.news_buffer.get(symbol):
+            # 最多取最新5条防止超长
+            batch = self.news_buffer[symbol][-5:]
+            self.news_buffer[symbol].clear()
+            features["Latest_News"] = "\n".join(batch)
+            has_news = True
+            logger.info(f"🌊 [{symbol}] Tick触发冲水，携带 {len(batch)} 条积压新闻进入分析。")
+            
         self.last_meeting_time[symbol] = now
         self.is_thinking[symbol] = True
         
         logger.info(f"🧠 [{symbol}] 行情跃动且通过唤醒防线！唤醒 DeepSeek 探员...")
-        asyncio.create_task(self._think_and_act(symbol, features.copy()))
+        asyncio.create_task(self._think_and_act(symbol, features.copy(), has_news=has_news))
 
     async def on_news_received(self, event: NewsEvent) -> None:
         symbol = event.symbol
         if symbol not in self.watch_list: return
         
         features = self.latest_features.get(symbol, {})
-        if not features or self.is_thinking.get(symbol, False): return
         
-        # 🌟 核心修复：突发新闻也必须遵守市场生物钟，防止盘外时间燃烧 Token
+        # 🌟 入池：不管三七二十一，新闻先存入蓄水池
+        time_str = datetime.fromtimestamp(event.published_ts).strftime('%H:%M')
+        self.news_buffer[symbol].append(f"[{time_str}] {event.title} - {event.content}")
+        
+        # AI 正在思考，或者距离上次突发新闻不到 60 秒 -> 静默蓄水
         now = self.context.now_ts
+        if self.is_thinking.get(symbol, False) or (now - self.last_news_time.get(symbol, 0) < 60.0):
+            logger.debug(f"💧 [{symbol}] 新闻已存入蓄水池待批处理。")
+            return
+        
         ctx = PreFlightContext(symbol, now)
         for rule in self.pre_inference_rules:
             if isinstance(rule, MarketTimeRule):
                 rule.evaluate(ctx)
                 if ctx.is_rejected:
                     return
-            
+                
+        # 🌟 冲水：释放蓄水池触发 AI
+        batch = self.news_buffer[symbol][-5:]
+        self.news_buffer[symbol].clear()
+        
+        self.last_news_time[symbol] = now
         self.last_meeting_time[symbol] = self.context.now_ts
         self.is_thinking[symbol] = True
         
         features_copy = features.copy()
-        features_copy["Latest_News"] = f"Title: {event.title} | Content: {event.content}"
+        features_copy["Latest_News"] = "\n".join(batch)
         
         logger.info(f"🚨 [{symbol}] 接收突发新闻，启动紧急分析局...")
-        asyncio.create_task(self._think_and_act(symbol, features_copy))
+        asyncio.create_task(self._think_and_act(symbol, features_copy, has_news=True))
 
     async def on_market_history(self, event: MarketHistoryEvent):
         if event.symbol not in self.watch_list: return
@@ -247,7 +276,7 @@ class AIAgentStrategy(BaseComponent):
     # ==========================================
     # 🧠 神经元 2 & 3：执行层与调度层
     # ==========================================
-    async def _think_and_act(self, symbol: str, features: Dict[str, Any]):
+    async def _think_and_act(self, symbol: str, features: Dict[str, Any], has_news=True):
         try:
             decision = await self._conduct_swarm_meeting(symbol, features)
             await self._process_decision(symbol, decision, features)
@@ -282,12 +311,24 @@ class AIAgentStrategy(BaseComponent):
         analyst_results = meeting_results[:-1]
         reports_summary = []
         for result in analyst_results:
-            if isinstance(result, Exception): continue
+            if isinstance(result, Exception):
+                logger.warning(f"⚠️ Agent 执行异常：{result}")
+                continue
+            # 🌟 一票否决权处理：如果有专家提交了 VETO，立刻阻断后续判断
+            if not isinstance(result, tuple) or len(result) != 2:
+                logger.warning(f"⚠️ Agent 返回结果格式错误：{result}")
+                continue
+            agent_name, report = result
+            # 🌟 精准防误杀：只认准 <VETO_EXECUTED> 这个特定的严谨标签！
+            if "<VETO_EXECUTED>" in str(report).upper():
+                logger.warning(f"🛑 [{agent_name}] 行使一票否决权！侦测到极端系统风险，强制阻断做多计划。")
+                return {"action": "HOLD", "reason": f"VETO triggered by {agent_name}. Crash detected.", "confidence": 100}
+                
             reports_summary.append(result)
         
         return await self._ask_cio_judge(symbol, reports_summary, memory_report)
 
-    async def _ask_cio_judge(self, symbol: str, reports: list, memory: str) -> dict:
+    async def _ask_cio_judge(self, symbol: str, reports: list, memory: str, has_news: bool = False) -> dict:
         debate_context = ""
         for agent_name, report in reports:
             debate_context += f"--- [{agent_name}] Report ---\n{report}\n\n"
@@ -296,6 +337,20 @@ class AIAgentStrategy(BaseComponent):
             "You are the Chief Investment Officer (CIO) of an elite quant fund. "
             "You will receive reports from your specialized analysts. "
             "Your job is to weigh their arguments, consider the System Memory, and make the FINAL decision.\n"
+        )
+        
+        # 🌟 情绪提权核心：突发新闻时的强制导向
+        if has_news:
+            system_prompt += (
+                "🚨 CRITICAL: This is an EMERGENCY meeting triggered by BREAKING NEWS.\n"
+                "Pay EXTREME ATTENTION to the 'Sentiment_Hound' report.\n"
+                "If the news is highly actionable (e.g., HIGHLY BULLISH or HIGHLY BEARISH), "
+                "you MUST strongly favor executing a directional trade (BUY/SELL) with high confidence (e.g., 85+), "
+                "unless the technical agents warn of immediate severe crash risks.\n"
+                "Do NOT default to HOLD when there is a clear directional news catalyst.\n"
+            )
+
+        system_prompt += (
             "Rules:\n"
             "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), heavily lean towards HOLD or SELL.\n"
             "2. If Breakout_Sniper reports a massive volume surge matching the trend, assign high confidence to BUY.\n"

@@ -179,6 +179,24 @@ def load_trade_ledger(selected_accounts: tuple):
     except Exception as e:
         return pd.DataFrame()
 
+# 🌟 新增：读取全域落地的市场新闻情报
+@st.cache_data(ttl=5)
+def load_market_news():
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        # 读取最新 100 条新闻，按时间倒序
+        query = "SELECT symbol, title, content, source, published_ts FROM market_news ORDER BY published_ts DESC LIMIT 100"
+        df = pd.read_sql_query(query, conn)
+        conn.close()
+        
+        if not df.empty:
+            df['datetime'] = pd.to_datetime(df['published_ts'], unit='s')
+            df['datetime'] = df['datetime'].dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+            df['time_str'] = df['datetime'].dt.strftime('%m-%d %H:%M')
+        return df
+    except Exception as e:
+        return pd.DataFrame()
+
 @st.cache_data(ttl=60)
 def load_stock_intraday(symbol):
     try:
@@ -457,7 +475,7 @@ with col_feed:
 # 3. 底部探照灯：双轨制监控矩阵
 # ------------------------------------------
 st.markdown("---")
-tab1, tab2 = st.tabs(["🧠 AI DECISION MATRIX (意向)", "🧾 REAL EXECUTIONS (交割)"])
+tab1, tab2, tab3 = st.tabs(["🧠 AI DECISION MATRIX (意向)", "🧾 REAL EXECUTIONS (交割)", "📰 MARKET INTELLIGENCE (情报)"])
 
 with tab1:
     if not df_memory.empty:
@@ -511,3 +529,33 @@ with tab2:
         )
     else:
         st.info("暂无来自券商通道的真实成交回报 (Trade Ledger)。")
+
+with tab3:
+    st.markdown("### 📡 实时个股情报流")
+    st.markdown("<span class='text-muted'>由 Finnhub & AKShare 提供实时突发侦测，已接入 DeepSeek 神经翻译网络。</span>", unsafe_allow_html=True)
+    
+    df_news = load_market_news()
+    if not df_news.empty:
+        # 按照股票代码进行分组
+        grouped = df_news.groupby('symbol')
+        
+        for symbol, group in grouped:
+            # 提取该标的最新的一条新闻时间作为折叠面板摘要
+            latest_time = group.iloc[0]['time_str']
+            
+            # 使用手风琴控件 (Expander) 优雅折叠
+            with st.expander(f"📌 {symbol} | 截获 {len(group)} 条最新情报 (最后活跃: {latest_time})", expanded=True):
+                for _, row in group.iterrows():
+                    st.markdown(f"**{row['title']}**")
+                    st.caption(f"🕒 {row['time_str']} &nbsp;&nbsp;|&nbsp;&nbsp; 📡 来源: `{row['source']}`")
+                    
+                    # 如果有正文内容，将其包裹在一个引用的区块中增强视觉层级
+                    if row['content'] and str(row['content']) != 'nan' and row['content'] != row['title']:
+                        st.markdown(
+                            f"<div style='background-color: var(--secondary-background-color); padding: 10px; border-radius: 5px; font-size: 0.9em; border-left: 3px solid #10B981; color: var(--text-color); margin-bottom: 8px;'>"
+                            f"{row['content']}</div>", 
+                            unsafe_allow_html=True
+                        )
+                    st.markdown("<div style='height: 5px;'></div>", unsafe_allow_html=True)
+    else:
+        st.info("🕸️ 暂无捕获到任何最新的市场突发情报。")

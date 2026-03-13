@@ -11,7 +11,7 @@ from src.core.models import (
 
 # 🌟 业务领域事件：微服务 RPC 通信
 from src.plugins.domain_events import (
-    MemoryQueryRequestEvent, MemoryQueryResponseEvent  
+    MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent  
 )
 
 from src.core.database import DatabaseManager
@@ -44,11 +44,26 @@ class DataRecorder(BaseComponent):
         
         # 🌟 3. 订阅业务层发来的异步查询请求 (RPC Query - 读取)
         self.event_bus.subscribe(MemoryQueryRequestEvent, self.on_memory_query_request)
-        
+        self.event_bus.subscribe(NewsEvent, self.on_news) # 🌟 订阅情报流落盘
         logger.info("💽 数据刻录机 (DataRecorder v3.0) 已点火！全事件驱动读写分离管道已就绪。")
 
     async def shutdown(self):
         logger.info("💽 数据刻录机已安全脱钩。")
+        
+    async def on_news(self, event: NewsEvent):
+        try:
+            news_data = {
+                "symbol": event.symbol,
+                "title": event.title,
+                "content": event.content,
+                "source": getattr(event, 'source', 'Unknown'),
+                "published_ts": getattr(event, 'published_ts', self.context.now_ts)
+            }
+            success = await self.db_manager.insert_market_news(news_data)
+            if success:
+                logger.debug(f"💾 [情报落盘] {event.symbol} 新闻已记录。")
+        except Exception as e:
+            logger.error(f"❌ [数据刻录] 入库 NewsEvent 失败: {e}")
 
     # ==========================================
     # 🔍 数据查询服务 (Event-based RPC / 响应大脑 RAG 请求)
