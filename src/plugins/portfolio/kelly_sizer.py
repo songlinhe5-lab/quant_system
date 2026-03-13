@@ -1,5 +1,7 @@
 import logging
 import time
+from typing import Optional
+from src.plugins.domain_ports import IPortfolioService
 from src.plugins.domain_events import OrderRequestEvent
 from src.core.component import BaseComponent
 from src.core.models import SignalEvent, PortfolioSnapshotEvent
@@ -8,39 +10,44 @@ logger = logging.getLogger("KellySizer")
 
 class KellyPositionSizer(BaseComponent):
     """
-    动态资金分配官：基于带校准的分数凯利公式 (Fractional Kelly Criterion)
+    🧮 凯利资金分配引擎 (Kelly Position Sizer v4.0)
+    职责：
+    1. 拦截 AI 大脑发出的抽象 SignalEvent。
+    2. 结合 AI 置信度与当前全局总资产，运用凯利公式动态计算注码。
+    3. 将信号转化为具象的 OrderRequestEvent 送入 RiskPipeline。
     """
     def on_init(self) -> None:
+        config = self.context.config.get("plugin_configs", {}).get("KellyPositionSizer", {})
         # --- 凯利公式核心参数 ---
         # 预估盈亏比 (Reward-to-Risk Ratio)，短线一般设为 1.5 到 2.0
-        self.b_ratio = self.context.config.get("kelly_b_ratio", 1.5)
-        
-        # 分数凯利乘数 (Fractional Multiplier)，用于降低波动率，通常用 1/4 (0.25)
-        self.kelly_fraction = self.context.config.get("kelly_fraction", 0.25)
-        
+        # 预估盈亏比 (b): 假设每次交易承担 1% 亏损，期望获取 1.5% 利润
+        self.win_loss_ratio = config.get("win_loss_ratio", 1.5)
+        # 凯利乘数: 默认使用 1/4 凯利 (Quarter Kelly)，防止回撤过大
+        self.kelly_fraction_multiplier = config.get("kelly_fraction_multiplier", 0.25)
         # LLM 置信度校准因子 (0.0~1.0)
         # 如果 DeepSeek 说 90% 胜率，我们打个 5 折，实际按 70% 算：0.5 + (0.9 - 0.5)*0.5 = 0.7
         self.calibration_factor = self.context.config.get("llm_calibration", 0.5)
-        
-        # 单次最大仓位限制 (硬防护)
-        self.max_weight_per_trade = self.context.config.get("max_weight_per_trade", 0.3) # 最高 30%
-        
-        # 内部状态缓存
-        self.current_equity = 1000000.0 # 默认资金，会被真实快照覆盖
+        # 单股最大仓位暴露上限 (例如不超过总资产的 30%)
+        self.max_exposure_pct = config.get("max_exposure_pct", 0.30)
 
     async def startup(self):
-        # 监听资产快照，时刻掌握家底
-        self.event_bus.subscribe(PortfolioSnapshotEvent, self._on_snapshot)
-        # 监听 AI 的交易信号
+        # 订阅由 AIAgentStrategy 发出的抽象信号
         self.event_bus.subscribe(SignalEvent, self._on_signal)
-        logger.info("🧮 凯利资金分配引擎 (Kelly Sizer) 已挂载 | 模式: 1/4 Kelly | 预估盈亏比: 1.5")
+        logger.info(f"🧮 凯利资金分配引擎 (Kelly Sizer) 已挂载 | 模式: {self.kelly_fraction_multiplier} Kelly | 预估盈亏比: {self.win_loss_ratio}")
         
     async def shutdown(self):
         logger.info("🧮 凯利资金分配引擎已下线。")
-
-    async def _on_snapshot(self, event: PortfolioSnapshotEvent):
-        """实时更新当前帝国总资产"""
-        self.current_equity = event.total_assets
+        
+    def _get_portfolio(self) -> Optional[IPortfolioService]:
+        """动态寻址资管网关"""
+        if self.context.portfolio is not None:
+            return self.context.portfolio
+        if hasattr(self.context, 'plugins'):
+            for plugin in self.context.plugins.values():
+                if isinstance(plugin, IPortfolioService):
+                    self.context.portfolio = plugin
+                    return plugin
+        return None
 
     async def _on_signal(self, event: SignalEvent):
         """核心计算逻辑：将 Signal(信号) 转化为 OrderRequest(权重请求)"""

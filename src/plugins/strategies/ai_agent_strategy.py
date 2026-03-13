@@ -177,8 +177,8 @@ class AIAgentStrategy(BaseComponent):
         
         if self.is_thinking.get(symbol, False): return 
             
-        # 🌟 运行防线1：唤醒前拦截 (优雅替换所有 if-else)
-        now = time.time()
+        # 🌟 核心升级：接入 context.now_ts 全局时钟，完全免疫操作系统时间，支持历史回测！
+        now = self.context.now_ts
         ctx = PreFlightContext(symbol, now)
         for rule in self.pre_inference_rules:
             rule.evaluate(ctx)
@@ -189,7 +189,7 @@ class AIAgentStrategy(BaseComponent):
         self.last_meeting_time[symbol] = now
         self.is_thinking[symbol] = True
         
-        logger.info(f"🧠 [{symbol}] 行情跃动！条件满足，唤醒 DeepSeek 探员...")
+        logger.info(f"🧠 [{symbol}] 行情跃动且通过唤醒防线！唤醒 DeepSeek 探员...")
         asyncio.create_task(self._think_and_act(symbol, features.copy()))
 
     async def on_news_received(self, event: NewsEvent) -> None:
@@ -199,7 +199,7 @@ class AIAgentStrategy(BaseComponent):
         features = self.latest_features.get(symbol, {})
         if not features or self.is_thinking.get(symbol, False): return
             
-        self.last_meeting_time[symbol] = time.time()
+        self.last_meeting_time[symbol] = self.context.now_ts
         self.is_thinking[symbol] = True
         
         features_copy = features.copy()
@@ -356,7 +356,7 @@ class AIAgentStrategy(BaseComponent):
                 return
             
             # 🌟 运行防线2：信号意向拦截 (依靠规则引擎接管所有的条件计算)
-            now = time.time()
+            now = self.context.now_ts
             ctx = PreFlightContext(symbol, now, action=action_str, positions=self.positions)
             for rule in self.pre_signal_rules:
                 rule.evaluate(ctx)
@@ -406,7 +406,7 @@ class AIAgentStrategy(BaseComponent):
         if self.api_circuit_breaker_active or not self.gemini_api_key:
             return ""
         
-        now = time.time()
+        now = self.context.now_ts
         if symbol in self.rag_cache and (now - self.rag_cache_time.get(symbol, 0)) < 300:
             return self.rag_cache[symbol]
 
