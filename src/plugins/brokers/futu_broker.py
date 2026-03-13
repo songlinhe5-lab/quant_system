@@ -1,3 +1,4 @@
+import json
 import os
 import logging
 import asyncio
@@ -63,6 +64,26 @@ class FutuDealHandler(TradeDealHandlerBase):
         order_id = str(row['order_id'])
         deal_id = str(row['deal_id'])
         direction = row['trd_side']
+        
+        
+        # 🌟 新增探针：将 Pandas Series 转化为字典，并直接落盘为独立 JSON 文件！
+        try:
+            raw_payload = row.to_dict() if hasattr(row, 'to_dict') else dict(row)
+            logger.debug(f"🔍 [原始回环数据] 富途底层成交推送: {raw_payload}")
+            
+            # 确保存储目录存在
+            log_dir = os.path.join(os.getcwd(), "logs", "order")
+            os.makedirs(log_dir, exist_ok=True)
+            
+            # 优先使用成交的 deal_id，如果没有则使用 order_id
+            file_id = deal_id if deal_id else order_id
+            if file_id:
+                file_path = os.path.join(log_dir, f"{file_id}.json")
+                with open(file_path, "w", encoding="utf-8") as f:
+                    json.dump(raw_payload, f, ensure_ascii=False, indent=4)
+                    
+        except Exception as e:
+            logger.error(f"❌ 保存原始成交 JSON 失败: {e}")
         
         # 🌟 核心提取：捕获这是哪个资金账户成交的
         acc_id = str(row.get('acc_id', self.broker.acc_id))

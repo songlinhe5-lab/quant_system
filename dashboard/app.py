@@ -54,18 +54,18 @@ def get_available_accounts():
 
 @st.cache_data(ttl=2)
 def load_current_kpi(selected_accounts: tuple):
-    if not selected_accounts:
-        return pd.Series({'total': 0.0, 'cash': 0.0, 'pos_val': 0.0})
     try:
         conn = sqlite3.connect(DB_PATH)
-        placeholders = ','.join(['?'] * len(selected_accounts))
-        query = f"""
-            SELECT SUM(total_assets) as total, SUM(cash) as cash, SUM(positions_val) as pos_val 
-            FROM broker_accounts 
-            WHERE account_id IN ({placeholders})
-        """
-        df = pd.read_sql_query(query, conn, params=selected_accounts)
+        # 🌟 修复：如果未选定特定账户，兜底抓取全宇宙总资产，拒绝致盲
+        if not selected_accounts:
+            query = "SELECT SUM(total_assets) as total, SUM(cash) as cash, SUM(positions_val) as pos_val FROM broker_accounts"
+            df = pd.read_sql_query(query, conn)
+        else:
+            placeholders = ','.join(['?'] * len(selected_accounts))
+            query = f"SELECT SUM(total_assets) as total, SUM(cash) as cash, SUM(positions_val) as pos_val FROM broker_accounts WHERE account_id IN ({placeholders})"
+            df = pd.read_sql_query(query, conn, params=selected_accounts)
         conn.close()
+        
         if not df.empty and pd.notna(df.iloc[0]['total']):
             return df.iloc[0]
         return pd.Series({'total': 0.0, 'cash': 0.0, 'pos_val': 0.0})
@@ -74,28 +74,22 @@ def load_current_kpi(selected_accounts: tuple):
 
 @st.cache_data(ttl=5) 
 def load_account_history(selected_accounts: tuple):
-    if not selected_accounts:
-        return pd.DataFrame(), pd.DataFrame(), 0
     try:
         conn = sqlite3.connect(DB_PATH)
-        placeholders = ','.join(['?'] * len(selected_accounts))
         
-        query_agg = f"""
-            SELECT timestamp, SUM(total_assets) as total_assets 
-            FROM account_history 
-            WHERE account_id IN ({placeholders})
-            GROUP BY timestamp 
-            ORDER BY timestamp
-        """
-        df_agg = pd.read_sql_query(query_agg, conn, params=selected_accounts)
-        
-        query_ind = f"""
-            SELECT account_id, timestamp, total_assets 
-            FROM account_history 
-            WHERE account_id IN ({placeholders})
-            ORDER BY timestamp
-        """
-        df_ind = pd.read_sql_query(query_ind, conn, params=selected_accounts)
+        # 🌟 修复：支持全局视图
+        if not selected_accounts:
+            query_agg = "SELECT timestamp, SUM(total_assets) as total_assets FROM account_history GROUP BY timestamp ORDER BY timestamp"
+            df_agg = pd.read_sql_query(query_agg, conn)
+            query_ind = "SELECT account_id, timestamp, total_assets FROM account_history ORDER BY timestamp"
+            df_ind = pd.read_sql_query(query_ind, conn)
+        else:
+            placeholders = ','.join(['?'] * len(selected_accounts))
+            query_agg = f"SELECT timestamp, SUM(total_assets) as total_assets FROM account_history WHERE account_id IN ({placeholders}) GROUP BY timestamp ORDER BY timestamp"
+            df_agg = pd.read_sql_query(query_agg, conn, params=selected_accounts)
+            query_ind = f"SELECT account_id, timestamp, total_assets FROM account_history WHERE account_id IN ({placeholders}) ORDER BY timestamp"
+            df_ind = pd.read_sql_query(query_ind, conn, params=selected_accounts)
+            
         conn.close()
         
         first_asset_today = 0
@@ -121,32 +115,30 @@ def load_account_history(selected_accounts: tuple):
             
         return df_agg, df_ind, first_asset_today
     except Exception as e:
-        st.error(f"历史数据库读取失败: {e}")
         return pd.DataFrame(), pd.DataFrame(), 0
 
 @st.cache_data(ttl=2)
 def load_active_holdings(selected_accounts: tuple) -> dict:
-    if not selected_accounts: return {}
-    placeholders = ','.join(['?'] * len(selected_accounts))
-    query = f"""
-        SELECT symbol, SUM(qty) as current_qty 
-        FROM account_positions 
-        WHERE account_id IN ({placeholders})
-        GROUP BY symbol 
-        HAVING current_qty > 0
-    """
     try:
         conn = sqlite3.connect(DB_PATH)
-        df = pd.read_sql_query(query, conn, params=selected_accounts)
+        # 🌟 修复：支持全局视图
+        if not selected_accounts:
+            query = "SELECT symbol, SUM(qty) as current_qty FROM account_positions GROUP BY symbol HAVING current_qty > 0"
+            df = pd.read_sql_query(query, conn)
+        else:
+            placeholders = ','.join(['?'] * len(selected_accounts))
+            query = f"SELECT symbol, SUM(qty) as current_qty FROM account_positions WHERE account_id IN ({placeholders}) GROUP BY symbol HAVING current_qty > 0"
+            df = pd.read_sql_query(query, conn, params=selected_accounts)
         conn.close()
-        if df.empty:
-            return {}
+        
+        if df.empty: return {}
         return dict(zip(df['symbol'], df['current_qty']))
     except Exception as e:
         return {}
 
 @st.cache_data(ttl=2)
 def load_ai_memory():
+    """读取 AI 决策记忆"""
     try:
         conn = sqlite3.connect(DB_PATH)
         df = pd.read_sql_query("""
@@ -163,7 +155,30 @@ def load_ai_memory():
         return df
     except Exception:
         return pd.DataFrame()
-    
+
+# 🌟 新增与修复：读取真实的券商成交流水 (Trade Ledger)
+@st.cache_data(ttl=2)
+def load_trade_ledger(selected_accounts: tuple):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        # 🌟 修复：取消粗暴拦截。如果没有选定特定账户，显示全局流水，防止因 account_id 匹配不上而盲目隐藏交易
+        if not selected_accounts: 
+            query = "SELECT order_id, account_id, symbol, action, price, qty, commission, timestamp FROM trade_ledger ORDER BY timestamp DESC LIMIT 50"
+            df = pd.read_sql_query(query, conn)
+        else:
+            placeholders = ','.join(['?'] * len(selected_accounts))
+            query = f"SELECT order_id, account_id, symbol, action, price, qty, commission, timestamp FROM trade_ledger WHERE account_id IN ({placeholders}) ORDER BY timestamp DESC LIMIT 50"
+            df = pd.read_sql_query(query, conn, params=selected_accounts)
+        conn.close()
+        
+        if not df.empty:
+            df['datetime'] = pd.to_datetime(df['timestamp'], unit='s')
+            df['datetime'] = df['datetime'].dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+            df['time_str'] = df['datetime'].dt.strftime('%m-%d %H:%M:%S')
+        return df
+    except Exception as e:
+        return pd.DataFrame()
+
 @st.cache_data(ttl=60)
 def load_stock_intraday(symbol):
     try:
@@ -229,11 +244,11 @@ if not accounts_df.empty:
         return f"[{row['market']}] {row['broker_name']} - {acc_id}"
         
     selected_acc_ids = st.sidebar.multiselect(
-        "智能勾选活跃子账户 (可手动修改):",
+        "智能勾选活跃子账户 (空=全局展示):",
         options=acc_options,
-        default=default_accs,  # 🌟 动态计算出的默认活跃账户
+        default=default_accs,  
         format_func=format_acc,
-        help="被取消勾选的账户资产和持仓将从仪表盘上隐藏"
+        help="留空则展现全宇宙所有底仓与交易流水"
     )
     
     st.sidebar.markdown("---")
@@ -253,6 +268,7 @@ kpi_data = load_current_kpi(tuple(selected_acc_ids))
 df_account_agg, df_account_ind, first_asset_today = load_account_history(tuple(selected_acc_ids))
 current_positions = load_active_holdings(tuple(selected_acc_ids))
 df_memory = load_ai_memory() 
+df_trades = load_trade_ledger(tuple(selected_acc_ids))
 
 # ------------------------------------------
 # 1. 战区顶层雷达 (Global KPI Metrics)
@@ -273,14 +289,17 @@ col3.metric("FREE CASH (USD)", f"$ {cash:,.2f}")
 col4.metric("EXPOSURE WEIGHT", f"{position_ratio:.1f}%")
 col5.metric("SYSTEM MAX DD", f"{max_drawdown:.2f}%", delta_color="inverse")
 
-# 🌟 新增：动态分账户明细展示单行卡片
-if show_account_cards and selected_acc_ids:
+# 🌟 动态分账户明细展示单行卡片
+if show_account_cards and selected_acc_ids and not accounts_df.empty:
     st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
     acc_cols = st.columns(len(selected_acc_ids))
     for i, acc_id in enumerate(selected_acc_ids):
-        acc_info = accounts_df[accounts_df['account_id'] == acc_id].iloc[0]
+        # 防护：确保 account_id 确实存在于 accounts_df 中
+        acc_info_df = accounts_df[accounts_df['account_id'] == acc_id]
+        if acc_info_df.empty: continue
+        acc_info = acc_info_df.iloc[0]
+        
         market = acc_info['market']
-        # 匹配 CSS 中的机构色
         border_color = "#3B82F6" if market == "US" else "#E11D48" 
         
         with acc_cols[i]:
@@ -316,13 +335,19 @@ with col_chart:
     }
     selected_name = st.radio("🔍 波动归因 (Volatility Attribution):", list(target_pool.keys()), horizontal=True)
     
+    # 🌟 曲线图防空网：强行补兜底点
+    if df_account_agg.empty and current_total > 0:
+        tz_utc_8 = timezone(timedelta(hours=8))
+        now = datetime.now(tz_utc_8)
+        df_account_agg = pd.DataFrame([{'datetime': now, 'total_assets': current_total}])
+    
     if not df_account_agg.empty:
         fig = make_subplots(specs=[[{"secondary_y": True}]])
         
-        # 🟢 主轴: 选定账户的全局聚合净值
+        # 🟢 主轴
         fig.add_trace(go.Scatter(
-            x=df_account_agg['datetime'], y=df_account_agg['total_assets'], mode='lines',
-            line=dict(color='#2962FF', width=4), name='🌐 合并聚合净值 (Aggregated)'
+            x=df_account_agg['datetime'], y=df_account_agg['total_assets'], mode='lines+markers',
+            line=dict(color='#2962FF', width=4), marker=dict(size=8), name='🌐 合并聚合净值 (Aggregated)'
         ), secondary_y=False)
         
         # 📊 拆分图表透视
@@ -332,9 +357,9 @@ with col_chart:
                 acc_df = df_account_ind[df_account_ind['account_id'] == acc_id]
                 if not acc_df.empty:
                     fig.add_trace(go.Scatter(
-                        x=acc_df['datetime'], y=acc_df['total_assets'], mode='lines',
+                        x=acc_df['datetime'], y=acc_df['total_assets'], mode='lines+markers',
                         line=dict(color=colors[i % len(colors)], width=1.5, dash='dash'), 
-                        name=f'💳 账户 {acc_id}'
+                        marker=dict(size=5), name=f'💳 账户 {acc_id}'
                     ), secondary_y=False)
         
         # 🟡 副轴: 个股走势归因
@@ -348,22 +373,35 @@ with col_chart:
                     line=dict(color='#F59E0B', width=2, dash='dot'), name=f'{selected_name} Price'
                 ), secondary_y=True)
         
-        # 动态信号点
-        if not df_memory.empty:
+        # 🌟 修复：防止信号三角消失！
+        if not df_memory.empty and not df_account_agg.empty:
             df_signals = df_memory[df_memory['action'].isin(['BUY', 'SELL'])].copy()
             if not df_signals.empty:
                 df_signals = df_signals.sort_values('datetime')
-                merged_signals = pd.merge_asof(df_signals, df_account_agg[['datetime', 'total_assets']], on='datetime', direction='backward')
+                # 关键修复：采用 nearest 模式，并且允许向前查找，防止信号发生时间早于第一个记录点时被置为 NaN 消失！
+                merged_signals = pd.merge_asof(
+                    df_signals, 
+                    df_account_agg[['datetime', 'total_assets']], 
+                    on='datetime', 
+                    direction='nearest' 
+                )
+                
+                # 终极兜底：哪怕由于时空扭曲还是没配上，强行赋予当前资产作为 Y 轴坐标！
+                merged_signals['total_assets'] = merged_signals['total_assets'].fillna(current_total if current_total > 0 else 100000)
+
                 buys = merged_signals[merged_signals['action'] == 'BUY']
                 sells = merged_signals[merged_signals['action'] == 'SELL']
                 
                 if not buys.empty:
-                    fig.add_trace(go.Scatter(x=buys['datetime'], y=buys['total_assets'], mode='markers', name='BUY SIGNAL', marker=dict(symbol='triangle-up', size=14, color='#10B981')), secondary_y=False)
+                    fig.add_trace(go.Scatter(x=buys['datetime'], y=buys['total_assets'], mode='markers', name='BUY SIGNAL', marker=dict(symbol='triangle-up', size=16, color='#10B981')), secondary_y=False)
                 if not sells.empty:
-                    fig.add_trace(go.Scatter(x=sells['datetime'], y=sells['total_assets'], mode='markers', name='SELL SIGNAL', marker=dict(symbol='triangle-down', size=14, color='#EF4444')), secondary_y=False)
+                    fig.add_trace(go.Scatter(x=sells['datetime'], y=sells['total_assets'], mode='markers', name='SELL SIGNAL', marker=dict(symbol='triangle-down', size=16, color='#EF4444')), secondary_y=False)
 
         # 图表主题自适应
         y_min, y_max = df_account_agg['total_assets'].min() * 0.995, df_account_agg['total_assets'].max() * 1.005
+        if y_min == y_max: # 防止单点死锁
+            y_min, y_max = y_min * 0.9, y_max * 1.1
+            
         fig.update_layout(
             height=450, margin=dict(l=0, r=0, t=10, b=0),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
@@ -402,42 +440,74 @@ with col_feed:
     
     st.markdown(f"**RISK ENGINE**: <span class='risk-safe'>[🟢 ONLINE]</span>", unsafe_allow_html=True)
     
-    if not df_memory.empty:
-        df_actions = df_memory[df_memory['action'].isin(['BUY', 'SELL'])].head(3)
-        for _, row in df_actions.iterrows():
+    if not df_trades.empty:
+        df_recent = df_trades.head(3)
+        for _, row in df_recent.iterrows():
             color = "#10B981" if row['action'] == 'BUY' else "#EF4444"
             st.markdown(f"""
             <div style='border-left: 2px solid {color}; padding: 4px 10px; margin-bottom: 6px; background-color: var(--secondary-background-color); border-radius:4px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);'>
-                <div style='color: {color}; font-weight: bold; font-family: monospace;'>{row['action']} {row['symbol']} (CONF: {row['confidence']}%)</div>
-                <div style='color: gray; font-size: 0.85em;'>{row['time_str']}</div>
+                <div style='color: {color}; font-weight: bold; font-family: monospace;'>{row['action']} {row['symbol']} ({row['qty']} @ ${row['price']:.2f})</div>
+                <div style='color: gray; font-size: 0.85em;'>{row['time_str']} | Acc: {row['account_id']}</div>
             </div>
             """, unsafe_allow_html=True)
+    else:
+         st.markdown("<span class='text-muted'>⏳ 等待系统首笔物理交割...</span>", unsafe_allow_html=True)
 
 # ------------------------------------------
-# 3. 底部探照灯：AI 潜意识矩阵
+# 3. 底部探照灯：双轨制监控矩阵
 # ------------------------------------------
 st.markdown("---")
-st.markdown("### 🧠 AI DECISION MATRIX (MEMORY & REFLECTION)")
+tab1, tab2 = st.tabs(["🧠 AI DECISION MATRIX (意向)", "🧾 REAL EXECUTIONS (交割)"])
 
-if not df_memory.empty:
-    display_df = df_memory[['time_str', 'symbol', 'action', 'confidence', 'original_reasoning', 'lesson_extracted']]
-    
-    def color_action_col(val):
-        if val == 'BUY': return 'color: #10B981; font-weight: bold'
-        elif val == 'SELL': return 'color: #EF4444; font-weight: bold'
-        return '' 
+with tab1:
+    if not df_memory.empty:
+        display_df = df_memory[['time_str', 'symbol', 'action', 'confidence', 'original_reasoning', 'lesson_extracted']]
+        
+        def color_action_col(val):
+            if val == 'BUY': return 'color: #10B981; font-weight: bold'
+            elif val == 'SELL': return 'color: #EF4444; font-weight: bold'
+            return '' 
 
-    styled_df = display_df.style.map(color_action_col, subset=['action'])
-    
-    st.dataframe(
-        styled_df,
-        column_config={
-            "time_str": st.column_config.TextColumn("TIME (BJT)", width="small"),
-            "symbol": st.column_config.TextColumn("TICKER", width="small"),
-            "action": st.column_config.TextColumn("ACT"),
-            "confidence": st.column_config.ProgressColumn("CONF (%)", format="%d", min_value=0, max_value=100),
-            "original_reasoning": st.column_config.TextColumn("DEEPSEEK LOGIC (CHAIN OF THOUGHT)", width="large"),
-            "lesson_extracted": st.column_config.TextColumn("GEMINI POST-REFLECTION", width="medium")
-        },
-        use_container_width=True, height=350, hide_index=True
-    )
+        styled_df = display_df.style.map(color_action_col, subset=['action'])
+        
+        st.dataframe(
+            styled_df,
+            column_config={
+                "time_str": st.column_config.TextColumn("TIME (BJT)", width="small"),
+                "symbol": st.column_config.TextColumn("TICKER", width="small"),
+                "action": st.column_config.TextColumn("ACT"),
+                "confidence": st.column_config.ProgressColumn("CONF (%)", format="%d", min_value=0, max_value=100),
+                "original_reasoning": st.column_config.TextColumn("DEEPSEEK LOGIC (CHAIN OF THOUGHT)", width="large"),
+                "lesson_extracted": st.column_config.TextColumn("GEMINI POST-REFLECTION", width="medium")
+            },
+            use_container_width=True, height=350, hide_index=True
+        )
+    else:
+        st.info("暂无 AI 决策记忆。")
+
+with tab2:
+    if not df_trades.empty:
+        display_trades = df_trades[['time_str', 'account_id', 'symbol', 'action', 'price', 'qty', 'commission']]
+        
+        def color_trade_col(val):
+            if val == 'BUY': return 'color: #10B981; font-weight: bold'
+            elif val == 'SELL': return 'color: #EF4444; font-weight: bold'
+            return '' 
+
+        styled_trades = display_trades.style.map(color_trade_col, subset=['action'])
+        
+        st.dataframe(
+            styled_trades,
+            column_config={
+                "time_str": st.column_config.TextColumn("TIME (BJT)", width="small"),
+                "account_id": st.column_config.TextColumn("ACCOUNT", width="small"),
+                "symbol": st.column_config.TextColumn("TICKER", width="small"),
+                "action": st.column_config.TextColumn("ACT"),
+                "price": st.column_config.NumberColumn("PRICE", format="$%.3f"),
+                "qty": st.column_config.NumberColumn("QTY (SHS)"),
+                "commission": st.column_config.NumberColumn("COMMISSION", format="$%.2f")
+            },
+            use_container_width=True, height=350, hide_index=True
+        )
+    else:
+        st.info("暂无来自券商通道的真实成交回报 (Trade Ledger)。")
