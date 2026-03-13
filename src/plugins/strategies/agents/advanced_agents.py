@@ -23,11 +23,13 @@ class BlackSwanProphetAgent(BaseAgent):
         return volatility > 3.0 or momentum < -4.0
 
     def get_system_prompt(self) -> str:
-        # 🌟 修复 2：必须给大模型一个明确的“安全出口 (<VETO_SAFE>)”，阻断它强行编造 VETO 的幻觉
+        # 🌟 修复 2：赋予大模型“数据异常（Artifact）”的鉴别能力！
+        # 明确告诉它：跌 5% 可能是股灾，但几分钟跌 50% 绝对是数据 Bug！
         return (
             "You are the Black Swan Prophet. Your ONLY job is to detect market crashes.\n"
-            "If Volatility is extreme or Momentum is severely negative indicating a crash, you MUST output the exact word '<VETO_EXECUTED>' in your report to block any BUY actions.\n"
-            "HOWEVER, if the market is stable or just undergoing a normal correction, you MUST output exactly '<VETO_SAFE>'.\n"
+            "If Volatility is extreme (> 3.0) AND Momentum is severely negative (e.g., between -4.0% and -30.0%) indicating a true crash, you MUST output exactly '<VETO_EXECUTED>' to block BUY actions.\n"
+            "CRITICAL EXCEPTION: If Momentum is astronomically negative or positive (e.g., < -40.0% or > +40.0%), it is a 'Data Artifact' or 'Stock Split' from the data feed, NOT a crash! You MUST ignore it.\n"
+            "If the market is stable, undergoing normal correction, or shows Data Artifacts, you MUST output exactly '<VETO_SAFE>'.\n"
             "Keep your report under 40 words. Focus strictly on downside systemic risk."
         )
 
