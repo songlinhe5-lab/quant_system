@@ -2,12 +2,10 @@ import json
 import asyncio
 import logging
 from pathlib import Path
-import time
 import os
 from datetime import datetime, time as dt_time
 import pytz
-from typing import Dict
-from src.plugins.domain_events import SubscribeRequestEvent
+from typing import List
 from src.core.component import BaseComponent
 from src.core.models import ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.akshare_news_parser import AKShareNewsParser
@@ -16,190 +14,116 @@ from src.plugins.providers.market.clients.akshare_news_client import AKShareNews
 logger = logging.getLogger("AKShareNewsProvider")
 
 class AKShareNewsProvider(BaseComponent):
-    """包工头：组合 Client 与 Parser，带磁盘断电记忆与 24 小时视界阻断"""
+    """
+    AKShare 中文情报泵 (v5.1 个股精导版)
+    移除全局流嗅探，直接针对标的池发起精准新闻索取。
+    """
+    plugin_id = "AkshareNewsProvider"
+
     def on_init(self) -> None:
-        self.watch_list = self.context.config.get("watch_list", [])
-        self.poll_interval = self.context.config.get("plugin_configs", {}).get("AKShareNewsProvider", {}).get("interval", 300)
+        config = self.context.config.get("plugin_configs", {}).get("AkshareNewsProvider", {})
+        self.poll_interval = config.get("poll_interval", 60)
+        
+        self.subscribed_symbols = set()
+        self.running = False
+        self._polling_task = None
+        self.seen_news_hashes: List[str] = [] 
+        
+        project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
+        self.cache_file = os.path.join(project_root, "data", "akshare_news_state.json")
         
         self.client = AKShareNewsClient()
         self.parser = AKShareNewsParser()
-        self._running = False
-        self.error_count = 0 
-        
-        # 🌟 优化：将初始视界从 1 天拉长到 3 天 (259200秒)，包容周末停更期
-        self.news_ttl = 3 * 86400
-        self._last_news_timestamps: Dict[str, float] = {}
-        self.seen_news: Dict[str, float] = {} 
-        
-        # 🌟 修正：动态定位真正的项目根目录 (向上回退 4 层)
-        # 当前位置: src/plugins/providers/market/akshare_news_provider.py
-        PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent.parent
-        self.cache_file = os.path.join(PROJECT_ROOT, "data", "news_state.json")
 
-    # ==========================================
-    # 💾 记忆持久化模块 (断电不失忆)
-    # ==========================================
     def _load_state(self):
-        """开机时从磁盘唤醒海马体"""
         if os.path.exists(self.cache_file):
             try:
                 with open(self.cache_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    self._last_news_timestamps = data.get("timestamps", {})
-                    self.seen_news = data.get("seen_news", {})
-                logger.info(f"💾 [资讯雷达] 成功从磁盘恢复新闻记忆！已缓存 {len(self.seen_news)} 条标题。")
-            except Exception as e:
-                logger.warning(f"⚠️ 读取新闻缓存失败，将重新建立记忆: {e}")
+                    self.seen_news_hashes = json.load(f).get("seen_hashes", [])
+                logger.info(f"💾 [中文雷达] 已加载 {len(self.seen_news_hashes)} 条历史印记。")
+            except Exception: pass
 
     def _save_state(self):
-        """将记忆刻录至磁盘"""
         try:
             os.makedirs(os.path.dirname(self.cache_file), exist_ok=True)
+            if len(self.seen_news_hashes) > 2000:
+                self.seen_news_hashes = self.seen_news_hashes[-2000:]
             with open(self.cache_file, 'w', encoding='utf-8') as f:
-                json.dump({
-                    "timestamps": self._last_news_timestamps,
-                    "seen_news": self.seen_news
-                }, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            logger.debug(f"写入新闻缓存异常: {e}")
+                json.dump({"seen_hashes": self.seen_news_hashes}, f, ensure_ascii=False, indent=2)
+        except Exception: pass
 
-    def _clean_seen_cache(self):
-        """定期清理超过 24 小时的旧新闻"""
-        now = time.time()
-        self.seen_news = {title: ts for title, ts in self.seen_news.items() if now - ts < self.news_ttl}
-        self._save_state()
+    def _is_market_open(self) -> bool:
+        bj_tz = pytz.timezone('Asia/Shanghai')
+        bj_time = datetime.now(bj_tz)
+        if bj_time.weekday() > 4: return False
+        return dt_time(8, 30) <= bj_time.time() <= dt_time(18, 0)
 
-    # ==========================================
-    # 🚀 生命周期与事件订阅
-    # ==========================================
     async def startup(self):
-        self._load_state() # 🌟 开机第一件事：恢复记忆
-        
-        logger.info(f"📡 AKShare 资讯雷达启动 | 巡航周期: {self.poll_interval}s | 时区管制与持久化已开启")
-        self._running = True
-        
-        self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
-        
+        self._load_state()
+        self.running = True
+        logger.info("📰 AKShare 个股情报泵已挂载...")
         self.event_bus.publish(ProviderStatusEvent(
-            provider_name="AKShareNewsProvider",
-            status=ConnectionStatus.CONNECTED,
-            timestamp=self.context.now_ts
+            provider_name=self.plugin_id, status=ConnectionStatus.CONNECTED, timestamp=self.context.now_ts
         ))
-        
-        asyncio.create_task(self._polling_loop())
 
     async def shutdown(self):
-        self._running = False
-        self._save_state() # 🌟 关机前最后件事：保存记忆
-        logger.info("🛑 AKShare 资讯雷达已安全下线。")
-        self.event_bus.publish(ProviderStatusEvent(
-            provider_name="AKShareNewsProvider",
-            status=ConnectionStatus.DISCONNECTED,
-            timestamp=self.context.now_ts
-        ))
-        
-    async def on_subscribe_request(self, event: SubscribeRequestEvent) -> None:
-        if not event.symbols:
-            return
-        
-        now = time.time()
-        for sym in event.symbols:
-            if sym not in self.watch_list:
-                self.watch_list.append(sym)
-                
-            # 🌟 初次订阅时，锚点设为 3 天前
-            if sym not in self._last_news_timestamps:
-                self._last_news_timestamps[sym] = now - self.news_ttl
+        self.running = False
+        if self._polling_task and not self._polling_task.done():
+            self._polling_task.cancel()
+        self._save_state()
+
+    async def subscribe_news(self, symbols: List[str]):
+        if not symbols: return
+        self.subscribed_symbols.update(symbols)
+        if not self._polling_task or self._polling_task.done():
+            self._polling_task = asyncio.create_task(self._news_polling_loop())
 
     # ==========================================
-    # ⏱️ 时区节律器
+    # ⚙️ 核心嗅探引擎 (按标的遍历)
     # ==========================================
-    def _is_market_open(self, market: str) -> bool:
-        if market == "US":
-            ny_tz = pytz.timezone('America/New_York')
-            ny_time = datetime.now(ny_tz)
-            if ny_time.weekday() > 4: return False
-            return dt_time(9, 30) <= ny_time.time() <= dt_time(16, 0)
-            
-        elif market == "HK":
-            bj_time = datetime.now()
-            if bj_time.weekday() > 4: return False
-            return (dt_time(9, 30) <= bj_time.time() <= dt_time(12, 0)) or \
-                   (dt_time(13, 0) <= bj_time.time() <= dt_time(16, 0))
-        return True
-
-    # ==========================================
-    # 📡 核心轮询引擎
-    # ==========================================
-    async def _polling_loop(self):
-        while self._running:
-            if not self.watch_list:
-                await asyncio.sleep(5)
+    async def _news_polling_loop(self):
+        logger.info("🧵 AKShare 东方财富个股嗅探协程已点火...")
+        
+        while self.running:
+            if not self.subscribed_symbols:
+                await asyncio.sleep(10)
                 continue
 
-            cycle_success = True
-            self._clean_seen_cache() 
-            current_time = time.time()
+            # 🌟 核心调优：情报源无休市！
+            # 如果处于盘中活跃期，采用标准频率 (如60秒)；若在盘外或周末，则降频为 5 倍间隔以保护 API 额度，但绝不关机。
+            current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
 
-            for symbol in self.watch_list:
-                if not self._running: break
-                    
-                market_prefix = symbol.split('.')[0] if '.' in symbol else 'HK'
-                if not self._is_market_open(market_prefix):
-                    continue
-
-                try:
-                    raw_df = await self.client.fetch_stock_news(symbol)
-                    if raw_df is None or (hasattr(raw_df, 'empty') and raw_df.empty):
-                        continue
-
-                    events = self.parser.parse_em_stock_news(self.context, symbol, raw_df)
-                    
-                    last_ts = self._last_news_timestamps.get(symbol, current_time - self.news_ttl)
-                    new_events = []
-                    
-                    for ev in events:
-                        # 🌟 X光显影：时间戳检查与静默拦截日志
-                        if ev.timestamp is None or ev.timestamp <= last_ts:
-                            logger.debug(f"🔕 [新闻滤除] 太旧已抛弃 | {ev.symbol:<9} | {ev.title[:20]}...")
-                            continue
-                            
-                        # 拦截网 B：标题强行去重
-                        if ev.title in self.seen_news:
-                            continue
-                            
-                        new_events.append(ev)
-                        self.seen_news[ev.title] = current_time 
-                    
-                    if new_events:
-                        # 更新最新时间戳
-                        self._last_news_timestamps[symbol] = max([e.timestamp for e in new_events])
-                        self._save_state() # 🌟 有新新闻就持久化一次
-                        
-                        for ev in new_events:
-                            logger.info(f"🔔 [前线战报] {ev.symbol}: {ev.title}")
-                            self.event_bus.publish(ev)  
-                            
-                except json.JSONDecodeError:
-                    logger.warning(f"⚠️ 接口格式异常，跳过获取新闻 ({symbol})")
-                    cycle_success = False
-                except Exception as e:
-                    error_msg = str(e)
-                    if "Expecting value" in error_msg:
-                        logger.warning(f"⚠️ 触发 AKShare 历史 JSON Bug，降级处理 ({symbol})")
-                    else:
-                        logger.error(f"❌ 资讯雷达扫描异常 ({symbol}): {e}")
-                    cycle_success = False
+            has_new_items = False
+            for symbol in list(self.subscribed_symbols):
+                if not self.running: break
                 
-                await asyncio.sleep(1)
+                try:
+                    # 1. 客户端精导拉取
+                    raw_df = await self.client.fetch_stock_news(symbol)
+                    
+                    # 2. 解析器清洗
+                    parsed_events = self.parser.parse_em_stock_news(self.plugin_id, symbol, raw_df, self.context.now_ts)
+                    
+                    # 3. 排重与分发
+                    for ev in parsed_events:
+                        content_hash = getattr(ev, "_content_hash", "")
+                        
+                        if content_hash in self.seen_news_hashes:
+                            continue
+                        
+                        self.seen_news_hashes.append(content_hash)
+                        has_new_items = True
 
-            if not self._running: break
+                        self.event_bus.publish(ev)
+                        logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {ev.title}")
+                        
+                except Exception as e:
+                    logger.debug(f"❌ 截获 AKShare 情报失败 ({symbol}): {e}")
+                    
+                # 个股遍历期间适度休眠，防止触发东方财富反爬机制
+                await asyncio.sleep(2)
 
-            if cycle_success:
-                self.error_count = 0
-                await asyncio.sleep(self.poll_interval)
-            else:
-                self.error_count += 1
-                backoff_time = min(60 * (2 ** (self.error_count - 1)), 600)
-                logger.warning(f"🚨 本轮扫描出现异常，雷达进入退避模式，休眠 {backoff_time} 秒...")
-                await asyncio.sleep(backoff_time)
+            if has_new_items:
+                self._save_state()
+                
+            await asyncio.sleep(current_interval)

@@ -1,0 +1,148 @@
+import logging
+import asyncio
+import aiohttp
+import json
+import os
+from datetime import datetime, timedelta, time as dt_time
+from typing import List
+from pathlib import Path
+import pytz
+
+from src.plugins.providers.market.clients.finnhub_news_client import FinnhubNewsClient
+from src.plugins.providers.market.parsers.finnhub_news_parser import FinnhubNewsParser
+from src.core.component import BaseComponent
+from src.plugins.domain_events import NewsEvent
+from src.core.models import ProviderStatusEvent, ConnectionStatus
+
+logger = logging.getLogger("FinnhubNewsProvider")
+
+# ==========================================
+# 🏭 Provider 层：生命周期、记忆与节律编排 (包工头)
+# ==========================================
+class FinnhubNewsProvider(BaseComponent):
+    """
+    Finnhub 突发新闻情报泵 (v5.0 三层架构分离版)
+    """
+    plugin_id = "FinnhubNewsProvider"
+
+    def on_init(self) -> None:
+        config = self.context.config.get("plugin_configs", {}).get("FinnhubNewsProvider", {})
+        fallback_key = self.context.config.get("plugin_configs", {}).get("FinnhubMarketProvider", {}).get("api_key", "")
+        self.api_key = config.get("api_key", fallback_key)
+        self.poll_interval = config.get("poll_interval", 60) 
+        
+        self.subscribed_symbols = set()
+        self.running = False
+        self._polling_task = None
+        self.seen_news_ids: List[str] = [] 
+        
+        project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
+        self.cache_file = os.path.join(project_root, "data", "finnhub_news_state.json")
+        
+        # 实例化下属组件
+        self.client = FinnhubNewsClient(self.api_key)
+        self.parser = FinnhubNewsParser()
+
+    # (持久化与生命周期逻辑保持不变)
+    def _load_state(self):
+        if os.path.exists(self.cache_file):
+            try:
+                with open(self.cache_file, 'r', encoding='utf-8') as f:
+                    self.seen_news_ids = json.load(f).get("seen_ids", [])
+                logger.info(f"💾 [英文雷达] 已加载 {len(self.seen_news_ids)} 条历史新闻 ID。")
+            except Exception: pass
+
+    def _save_state(self):
+        try:
+            os.makedirs(os.path.dirname(self.cache_file), exist_ok=True)
+            if len(self.seen_news_ids) > 2000:
+                self.seen_news_ids = self.seen_news_ids[-2000:]
+            with open(self.cache_file, 'w', encoding='utf-8') as f:
+                json.dump({"seen_ids": self.seen_news_ids}, f, ensure_ascii=False, indent=2)
+        except Exception: pass
+
+    def _is_market_open(self) -> bool:
+        ny_tz = pytz.timezone('America/New_York')
+        ny_time = datetime.now(ny_tz)
+        if ny_time.weekday() > 4: return False
+        return dt_time(7, 0) <= ny_time.time() <= dt_time(20, 0)
+
+    async def startup(self):
+        self._load_state()
+        self.running = True
+        if not self.api_key or self.api_key == "demo":
+            logger.error("🚨 [配置警告] FinnhubNews 缺少 api_key！")
+        else:
+            logger.info("📰 Finnhub 三层架构情报泵已挂载...")
+            self.event_bus.publish(ProviderStatusEvent(
+                provider_name=self.plugin_id, status=ConnectionStatus.CONNECTED, timestamp=self.context.now_ts
+            ))
+
+    async def shutdown(self):
+        self.running = False
+        if self._polling_task and not self._polling_task.done():
+            self._polling_task.cancel()
+        self._save_state()
+        logger.info("📰 Finnhub 新闻情报泵已断开。")
+
+    async def subscribe_news(self, symbols: List[str]):
+        us_symbols = [s for s in symbols if s.startswith("US.")]
+        if not us_symbols: return
+        self.subscribed_symbols.update(us_symbols)
+        if not self._polling_task or self._polling_task.done():
+            self._polling_task = asyncio.create_task(self._news_polling_loop())
+
+    # ==========================================
+    # ⚙️ 核心嗅探引擎 (调用 Client -> 传给 Parser -> 分发 Event)
+    # ==========================================
+    async def _news_polling_loop(self):
+        logger.info("🧵 Finnhub 新闻嗅探后台协程已点火...")
+        
+        async with aiohttp.ClientSession() as session:
+            while self.running:
+                if not self.subscribed_symbols:
+                    await asyncio.sleep(10)
+                    continue
+
+                # 🌟 核心调优：情报源无休市！
+                # 如果处于盘中活跃期，采用标准频率 (如60秒)；若在盘外或周末，则降频为 5 倍间隔以保护 API 额度，但绝不关机。
+                current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
+
+                now = datetime.now()
+                start_date = (now - timedelta(days=3)).strftime('%Y-%m-%d')
+                end_date = now.strftime('%Y-%m-%d')
+                has_new_items = False
+
+                for symbol in list(self.subscribed_symbols):
+                    if not self.running: break
+                    try:
+                        # 1. 通过 Client 获取脏数据
+                        raw_data = await self.client.fetch_company_news(session, symbol, start_date, end_date)
+                        
+                        # 2. 通过 Parser 洗出干净的事件列表
+                        parsed_events = self.parser.parse_news(self.plugin_id, symbol, raw_data, self.context.now_ts)
+                        
+                        # 3. Provider 执行排重与发布
+                        for ev in parsed_events:
+                            news_id = getattr(ev, "_raw_news_id", "")
+                            if news_id in self.seen_news_ids:
+                                continue
+                            
+                            self.seen_news_ids.append(news_id)
+                            has_new_items = True
+                            self.event_bus.publish(ev)
+                            logger.info(f"🚨 [英文情报截获] {ev.symbol} | {ev.source}: {ev.title}")
+
+                    except ConnectionRefusedError:
+                        logger.warning("⏳ [英文雷达] 触发 Finnhub 限流，退避 30 秒...")
+                        await asyncio.sleep(30)
+                        break 
+                    except Exception as e:
+                        logger.debug(f"❌ 截获 {symbol} 英文情报失败: {e}")
+                        
+                    await asyncio.sleep(1.5) 
+                
+                if has_new_items:
+                    self._save_state()
+                    
+                await asyncio.sleep(current_interval)

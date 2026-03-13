@@ -22,6 +22,8 @@ class MarketDataGateway(BaseComponent):
     1. 引入双梯队路由机制，彻底根除因节点重连 (CONNECTING) 导致的状态抖动和虚假流量抢占。
     2. 支持插件显式声明 plugin_id 别名，防命名冲突。
     3. 降级数据自愈：备机接管时自动触发历史回填，防止下游 FeatureEngine 数据饥饿。
+    1. K线行情流 (Tick/Price): 主备容灾互斥路由 (例如 Futu 崩了切 YFinance)。
+    2. 🌟 突发情报流 (News/NLP): 全域广播路由 (发现新闻泵即派发任务)。
     """
     def on_init(self) -> None:
         self.streaming_providers: Dict[str, IStreamingProvider] = {}
@@ -282,6 +284,19 @@ class MarketDataGateway(BaseComponent):
                 
         # 更新记录底册
         self.provider_allocations = new_allocations
+        
+        # ==========================================
+        # 📰 轨道二：非结构化情报源路由 (全域广播机制)
+        # ==========================================
+        # 资讯不需要主备互斥，而是全面广播，让各路雷达共同工作
+        for name, plugin in self.context.plugins.items():
+            # 🦆 鸭子类型嗅探：只要组件拥有 subscribe_news 方法，就认为是新闻泵
+            if hasattr(plugin, "subscribe_news"):
+                try:
+                    # 并发下发指令，不需要 await 阻塞主路由流程
+                    asyncio.create_task(plugin.subscribe_news(list(self.active_symbols)))
+                except Exception as e:
+                    logger.error(f"❌ [情报下发] 分配任务至 {name} 失败: {e}")
 
     # ==========================================
     # 🗄️ 历史数据路由 (优先首选源)

@@ -46,7 +46,7 @@
 [ ] 3.6 智能拆单与算法交易 (Smart Execution Algos - TWAP/VWAP)
 痛点：资金体量增大后，单笔大额市价单会砸穿买卖盘，产生巨大滑点损失。
 演进：开发算法执行模块。当 AI 下达大额订单时，自动拆分为几十个小单，利用时间加权 (TWAP) 或成交量加权 (VWAP) 算法隐蔽吃货，将市场冲击成本降至最低。
-[ ] 3.7 凯利公式与动态资产配置 (Dynamic Kelly Sizing)
+[x] 3.7 凯利公式与动态资产配置 (Dynamic Kelly Sizing)
 痛点：固定数量买入模式极度缺乏资金效率。
 演进：根据 AI 的“置信度”及策略历史胜率/盈亏比，动态套用凯利公式（$f^* = \frac{bp - q}{b}$）或马科维茨模型计算最优注码。极高胜率重拳出击，模糊机会轻仓试错。
 [ ] 3.8 盘末绝对对账与审计守护 (EOD Reconciliation & Settlement)
@@ -73,11 +73,11 @@
 [x] 4.5 全息实盘监控大屏 (Live Telemetry Dashboard)
 痛点：终端日志枯燥，盘中缺乏对健康度与资金流的全局直观感知。
 演进：开发基于 Streamlit/Grafana 的 Web 监控组件。实时读取本地 DB，渲染暗黑风大屏：动态净值跳动、多空比例轮盘、以及 AI 实时决策思维链滚动台。
-[ ] 4.6 Task 1: 风控管线重构 (Risk Pipeline)
-  [ ] 4.6.1 废弃单体 `SimpleRisk`，建立 `RiskManager` 管线引擎。
-  [ ] 4.6.2 实现 `BaseRiskRule` 抽象类。
-  [ ] 4.6.3 开发 `NakedShortRule` (防裸空模块)，需要注入或共享 Portfolio 状态查询能力。
-  [ ] 4.6.4 开发 `FrequencyLimitRule` (防高频抽风模块)，利用内存 LRU Cache 记录下单频率。
+[x] 4.6 Task 1: 风控管线重构 (Risk Pipeline)
+  [x] 4.6.1 废弃单体 `SimpleRisk`，建立 `RiskManager` 管线引擎。
+  [x] 4.6.2 实现 `BaseRiskRule` 抽象类。
+  [x] 4.6.3 开发 `NakedShortRule` (防裸空模块)，需要注入或共享 Portfolio 状态查询能力。
+  [x] 4.6.4 开发 `FrequencyLimitRule` (防高频抽风模块)，利用内存 LRU Cache 记录下单频率。
 [ ] 4.7 系统级硬件与网络遥测 (System Observability)
 痛点：大屏现在只展示了“业务指标”（赚了多少钱），但不知道“系统健康度”。如果 VPS 内存泄漏被 OOM 杀掉，或者富途 API 延迟飙升到 2000ms，AI 还在按旧价格下单。
 演进：在 Dashboard 中增加系统遥测面板（CPU/RAM 负载、API 往返延迟、EventBus 队列积压长度）。
@@ -161,8 +161,8 @@
 📌 v0.4 - Evolution (进化)：引入 SQLite-Vec 向量检索，实现 AI 盘后反思与 RAG 经验记忆。（✅ 已完成）
 📌 v0.5 - Telemetry (全知)：全息战略指挥室大屏、双 Y 轴波动归因与券商真实账本对齐。（✅ 已完成）
 📌 v0.6 - Aegis & Swarm (神盾与蜂群)：RiskPipeline 管线化风控、凯利公式动态仓位与多智能体议会制博弈。（✅ 已完成）
-📌 v0.6.3 (当前): 权力平衡 —— 实现“黑天鹅预言家”的一票否决权（为选项 A 铺路）。
-📌 v0.6.4: 注码革命 —— 结合 AI 置信度与凯利公式动态计算股数（为选项 B 铺路）。
+📌 v0.6.3 (当前): 权力平衡 —— 实现“黑天鹅预言家”的一票否决权（✅ 已完成）。
+📌 v0.6.4: 注码革命 —— 结合 AI 置信度与凯利公式动态计算股数（✅ 已完成）。
 📌 v0.6.5: 情绪感官 —— 让“嗅探犬”阅读新闻流并影响决策。
 📌 v0.7 - Micro-structure (微观世界)：高级订单管理状态机、部分成交处理与 TWAP/VWAP 隐蔽执行算法。
 📌 v0.8 - Multiverse (平行宇宙)：高保真事件驱动回测引擎，实现 100% 盘实同源的 10000 倍速时空回放。
