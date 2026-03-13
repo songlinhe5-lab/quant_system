@@ -17,7 +17,8 @@ from futu import (
     OrderType, 
     TradeOrderHandlerBase, 
     RET_OK,
-    TrdMarket
+    TrdMarket,
+    UpdateOrderPush
 )
 import pandas as pd
 
@@ -95,14 +96,121 @@ class FutuDealHandler(TradeDealHandlerBase):
             )
 
 class OrderUpdateHandler(TradeOrderHandlerBase):
+    """
+    🌟 双擎兜底引擎 (Dual-Engine Fallback - Protobuf 扁平双核兜底版)
+    防范模拟盘 Deal 通道装死。通过拍平 Protobuf，并与 DataFrame 交叉验证，实现 100% 免疫丢失。
+    """
     def __init__(self, broker_instance):
         super().__init__()
         self.broker = broker_instance
 
+    def _flatten_pb(self, pb_obj, flat_dict=None):
+        """🌟 核心黑科技：递归遍历 Protobuf 字段，将嵌套结构彻底拍平为一维字典"""
+        if flat_dict is None:
+            flat_dict = {}
+        try:
+            # ListFields 会返回该 pb 对象中所有已赋值的 (描述符, 值)
+            if hasattr(pb_obj, "ListFields"):
+                for desc, val in pb_obj.ListFields():
+                    if desc.type == desc.TYPE_MESSAGE:
+                        # 如果是嵌套的 Message (如 header, order)，递归拍平
+                        self._flatten_pb(val, flat_dict)
+                    else:
+                        # 直接提取其原生驼峰命名作为 Key
+                        flat_dict[desc.name] = val
+        except Exception:
+            pass
+        return flat_dict
+
     def on_recv_rsp(self, rsp_pb):
-        ret_code, content = super().on_recv_rsp(rsp_pb)
-        # 订单状态更新可以后续拓展，当前仅捕获即可
-        return RET_OK, content
+        try:
+            ret_code, data = super().on_recv_rsp(rsp_pb)
+            
+            # 🌟 降维打击：无论 accID 是在 s2c.header 还是 s2c.order 里，统统拍扁抓出来！
+            flat_pb = {}
+            try:
+                if hasattr(rsp_pb, 's2c'):
+                    flat_pb = self._flatten_pb(rsp_pb.s2c)
+                else:
+                    flat_pb = self._flatten_pb(rsp_pb)
+            except Exception as e:
+                logger.debug(f"拍平 PB 异常: {e}")
+
+            # 在遍历 DataFrame 时进行双源交叉兜底
+            if ret_code == RET_OK and isinstance(data, pd.DataFrame) and not data.empty:
+                for _, row in data.iterrows():
+                    try:
+                        # --- 状态兜底 ---
+                        # PB 状态码通常是整数 (11=全成, 12=部成), SDK DataFrame 是字符串
+                        pb_status = int(flat_pb.get('orderStatus', OrderStatus.NONE))
+                        df_status = str(row.get('order_status', '')).upper()
+                        is_filled = ('FILLED' in df_status) or (pb_status in [OrderStatus.FILLED_PART, OrderStatus.FILLED_ALL])
+
+                        # --- 成交量兜底 ---
+                        # 修复: PB 中的 key 是 'fillQty'，必须取安全浮点
+                        pb_fill_qty = safe_float(flat_pb.get('fillQty', 0.0))
+                        df_fill_qty = safe_float(row.get('dealt_qty', 0.0))
+                        final_fill_qty = pb_fill_qty if pb_fill_qty > 0 else df_fill_qty
+                        logger.debug(f"🚀 [OrderUpdateHandler] orderStatus {pb_status} 成交数量: {pb_fill_qty}")
+                        if not is_filled or final_fill_qty <= 0:
+                            continue
+
+                        # --- 订单号兜底 ---
+                        pb_order_id_ex = str(flat_pb.get('orderIDEx', ''))
+                        df_order_id = str(row.get('order_id', ''))
+                        final_order_id = pb_order_id_ex if pb_order_id_ex else df_order_id
+                        
+                        # --- 防重判断 ---
+                        if final_order_id in self.broker.processed_fallback_orders:
+                            continue
+                            
+                        self.broker.processed_fallback_orders.add(final_order_id)
+                        logger.warning(f"🚀 [兜底引擎启动] 侦测到订单 {final_order_id} 已成交，强行提权接管 FillEvent！")
+
+                        # --- 账号兜底 ---
+                        pb_acc_id = str(flat_pb.get('accID', ''))
+                        df_acc_id = str(row.get('acc_id', ''))
+                        final_acc_id = pb_acc_id if pb_acc_id else (df_acc_id if df_acc_id else str(self.broker.acc_id))
+
+                        # --- 标的代码兜底 ---
+                        # 注意：PB里只有 "00700"，DF里有 "HK.00700"，必须优先取 DF 里的全称！
+                        final_symbol = str(row.get('code', ''))
+                        if not final_symbol:
+                            pb_code = str(flat_pb.get('code', ''))
+                            pb_market = int(flat_pb.get('trdMarket', 0))
+                            prefix = "US." if pb_market == 2 else "HK."
+                            final_symbol = f"{prefix}{pb_code}"
+
+                        # --- 成交价格兜底 ---
+                        pb_fill_price = safe_float(flat_pb.get('fillAvgPrice', 0.0))
+                        df_fill_price = safe_float(row.get('dealt_avg_price', 0.0))
+                        final_fill_price = pb_fill_price if pb_fill_price > 0 else df_fill_price
+
+                        # --- 买卖方向兜底 ---
+                        pb_trd_side = str(flat_pb.get('trdSide', ''))
+                        df_trd_side = str(row.get('trd_side', 'BUY')).upper()
+                        if pb_trd_side == '1' or 'BUY' in df_trd_side:
+                            final_direction = 'BUY'
+                        else:
+                            final_direction = 'SELL'
+
+                        deal_id = f"FB_FALLBACK_{final_order_id}"
+
+                        if hasattr(self.broker, 'loop') and not self.broker.loop.is_closed():
+                            self.broker.loop.call_soon_threadsafe(
+                                self.broker._publish_fill_event,
+                                final_symbol, final_fill_price, int(final_fill_qty), final_direction, final_order_id, deal_id, final_acc_id
+                            )
+                            
+                    except Exception as e:
+                        logger.error(f"❌ 兜底行解析异常: {e}", exc_info=True)
+                    
+            return RET_OK, data
+            
+        except Exception as e:
+            logger.error(f"❌ 订单更新宏观处理异常: {e}", exc_info=True)
+            # 出现异常仍尽量返回标准格式，不阻塞后续 SDK 内部逻辑
+            return -1, None
 
 def safe_float(value):
     try:

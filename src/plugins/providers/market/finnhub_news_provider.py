@@ -27,8 +27,7 @@ class FinnhubNewsProvider(BaseComponent):
 
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("FinnhubNewsProvider", {})
-        fallback_key = self.context.config.get("plugin_configs", {}).get("FinnhubMarketProvider", {}).get("api_key", "")
-        self.api_key = config.get("api_key", fallback_key)
+        self.api_key = os.getenv("FINNHUB_API_KEY", "")
         self.poll_interval = config.get("poll_interval", 60) 
         
         self.subscribed_symbols = set()
@@ -131,7 +130,9 @@ class FinnhubNewsProvider(BaseComponent):
                             self.seen_news_ids.append(news_id)
                             has_new_items = True
                             self.event_bus.publish(ev)
-                            logger.info(f"🚨 [英文情报截获] {ev.symbol} | {ev.source}: {ev.title}")
+                            # 🌟 优化：将时间戳格式化为直观的字符串展示
+                            pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')
+                            logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {ev.title}")
 
                     except ConnectionRefusedError:
                         logger.warning("⏳ [英文雷达] 触发 Finnhub 限流，退避 30 秒...")
