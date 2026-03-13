@@ -123,6 +123,8 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
         return flat_dict
 
     def on_recv_rsp(self, rsp_pb):
+        
+        logger.debug(f"🚀 [OrderUpdateHandler] orderStatus {rsp_pb}")
         try:
             ret_code, data = super().on_recv_rsp(rsp_pb)
             

@@ -3,6 +3,8 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict
 from datetime import datetime, timezone, timedelta
 
+import pytz
+
 from src.plugins.domain_events import OrderRequestEvent
 
 logger = logging.getLogger("RiskRules")
@@ -42,21 +44,43 @@ class MarketTimeRule(BaseRule):
     """交易时段拦截：不在盘中直接休眠大模型"""
     def evaluate(self, ctx: PreFlightContext) -> None:
         if ctx.is_rejected: return
-        tz_utc_8 = timezone(timedelta(hours=8))
-        now = datetime.fromtimestamp(ctx.current_time, tz_utc_8)
         
-        if now.weekday() >= 5: 
-            ctx.reject("周末非交易日")
-            return
-            
-        hm = now.hour * 100 + now.minute
+        # 将传入的系统时间戳直接转换为美东时间 (America/New_York)
+        ny_tz = pytz.timezone('America/New_York')
+        now_ny = datetime.fromtimestamp(ctx.current_time, ny_tz)
+        
+        # 获取美东时间的星期几 (0: 周一, 6: 周日) 和小时分钟
+        ny_weekday = now_ny.weekday()
+        ny_hm = now_ny.hour * 100 + now_ny.minute
+        
         if ctx.symbol.startswith("US."):
-            if not (1300 <= hm <= 2100): # 示例时区转换校验
-                pass # 这里根据您的实际时区逻辑保留或调整，这里按您的原逻辑简化
+            # 1. 周末拦截 (美东时间周六全天、周日全天)
+            if ny_weekday == 5 or ny_weekday == 6:
+                ctx.reject(f"美股周末休市 (美东时间 {now_ny.strftime('%Y-%m-%d %H:%M')})")
+                return
+                
+            # 2. 盘外拦截 (美东时间 09:30 前，或 16:00 后)
+            # 常规交易时段: 09:30 - 16:00
+            is_us_open = (930 <= ny_hm < 1600)
+            
+            if not is_us_open:
+                ctx.reject(f"美股非交易时段 (美东时间 {now_ny.strftime('%Y-%m-%d %H:%M')})")
+                return
                 
         elif ctx.symbol.startswith("HK."):
-            if not ((930 <= hm <= 1200) or (1300 <= hm <= 1600)):
-                ctx.reject(f"港股盘外时间 ({hm})")
+            # 港股判定保持北京时间即可 (因为没有夏令时烦恼)
+            bj_tz = pytz.timezone('Asia/Shanghai')
+            now_bj = datetime.fromtimestamp(ctx.current_time, bj_tz)
+            bj_weekday = now_bj.weekday()
+            bj_hm = now_bj.hour * 100 + now_bj.minute
+            
+            if bj_weekday >= 5: 
+                ctx.reject("港股周末休市")
+                return
+                
+            is_hk_open = (930 <= bj_hm <= 1200) or (1300 <= bj_hm <= 1600)
+            if not is_hk_open:
+                ctx.reject(f"港股非交易时段 (北京时间 {now_bj.strftime('%H:%M')})")
 
 class MeetingCooldownRule(BaseRule):
     """AI内阁会议冷却拦截：防 Token 燃烧"""

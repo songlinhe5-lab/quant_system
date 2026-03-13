@@ -86,6 +86,7 @@ class AIAgentStrategy(BaseComponent):
         
         # 防线2：挡在信号发出前，防范 AI 产生“持仓幻觉”或频繁发单！
         self.pre_signal_rules = [
+            MarketTimeRule(), # 🌟 核心修复：信号发射前增加时段双重校验兜底
             SignalCooldownRule(signal_cooldown, self.last_signal_time),
             LogicPositionRule(self.max_position_limit)
         ]
@@ -198,6 +199,15 @@ class AIAgentStrategy(BaseComponent):
         
         features = self.latest_features.get(symbol, {})
         if not features or self.is_thinking.get(symbol, False): return
+        
+        # 🌟 核心修复：突发新闻也必须遵守市场生物钟，防止盘外时间燃烧 Token
+        now = self.context.now_ts
+        ctx = PreFlightContext(symbol, now)
+        for rule in self.pre_inference_rules:
+            if isinstance(rule, MarketTimeRule):
+                rule.evaluate(ctx)
+                if ctx.is_rejected:
+                    return
             
         self.last_meeting_time[symbol] = self.context.now_ts
         self.is_thinking[symbol] = True
