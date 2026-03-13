@@ -12,10 +12,13 @@ logger = logging.getLogger("YFinanceProvider")
 
 class YFinanceMarketProvider(BaseComponent):
     """
-    雅虎全能数据源 (兜底之王)
+    雅虎全能数据源 (兜底之王 - 智能防弹解析版 v2.1)
     特性: 
-    1. IHistoricalProvider (负责全市场的冷启动历史拉取)
-    2. IStreamingProvider (利用 REST 轮询提供最后的防线兜底)
+    1. 彻底解决 yfinance download 带来的 MultiIndex 列名异常。
+    2. 解决 Ticker.history 遭遇限流时引发的 NoneType subscriptable 崩溃。
+    3. 修复同名列导致 Series 无法强转 float 的极端 Bug。
+    4. 植入本地生物钟，盘外时间自动休眠，防死水行情与防 IP 封禁。
+    5. 🌟 修复开盘 15 分钟内获取 "1d" 数据导致的 delisted 报错误判。
     """
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("YFinanceMarketProvider", {})
@@ -72,7 +75,13 @@ class YFinanceMarketProvider(BaseComponent):
         yf_interval = tf_map.get(timeframe.upper(), "1d")
         
         yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
-        period = "60d" if "m" in yf_interval else "1y"
+        # 🌟 核心防雷：Yahoo API 强制规定 1分钟线最多只能拉最近 7 天，否则报错
+        if yf_interval == "1m":
+            period = "7d"
+        elif "m" in yf_interval:
+            period = "60d"
+        else:
+            period = "1y"
 
         try:
             # 🌟 修复：换回具备底层防崩溃重试机制的 yf.download
@@ -155,11 +164,11 @@ class YFinanceMarketProvider(BaseComponent):
                 
                 try:
                     yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
-                    ticker = yf.Ticker(yf_symbol)
                     
                     def _fetch_snap():
-                        # 同步使用防弹的 download 机制
-                        return yf.download(tickers=yf_symbol, period="1d", interval="1m", progress=False)
+                        # 🌟 核心防雷：将 period="1d" 改为 "5d"
+                        # 防止由于港股 15 分钟延迟导致在 09:30-09:45 期间无今天数据，被误判为退市 (delisted) 崩溃
+                        return yf.download(tickers=yf_symbol, period="5d", interval="1m", progress=False)
                         
                     data = await asyncio.to_thread(_fetch_snap)
                     
@@ -176,8 +185,16 @@ class YFinanceMarketProvider(BaseComponent):
                                 data.columns = [col[-1] for col in data.columns]
                                 
                         data.columns = [str(c).lower() for c in data.columns]
+                        
+                        # 🌟 提取最新一行数据及其真实时间戳
+                        latest_timestamp = data.index[-1]
                         latest = data.iloc[-1]
                         
+                        # 安全解析时间戳为 Unix Float
+                        real_ts = self.context.now_ts
+                        if pd.notna(latest_timestamp):
+                            real_ts = pd.to_datetime(str(latest_timestamp)).timestamp()
+                            
                         # 🌟 轮询引擎也同步应用防弹提取器
                         def _get(key, default_val=0.0):
                             val = latest.get(key, default_val)
@@ -192,7 +209,7 @@ class YFinanceMarketProvider(BaseComponent):
                                 symbol=symbol,
                                 price=close_price,
                                 volume=vol,
-                                timestamp=self.context.now_ts,
+                                timestamp=real_ts,
                                 engine="YFinanceFallback"
                             )
                             self.event_bus.publish(TickEvent(

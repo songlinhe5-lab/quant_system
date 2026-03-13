@@ -3,7 +3,7 @@
 包含特定插件交互、路由请求、RPC通信、数据回放等业务级事件。
 """
 from dataclasses import dataclass
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from functools import cached_property
 import pandas as pd
 
@@ -65,7 +65,11 @@ class OrderRequestEvent(BaseEvent):
     action: ActionType     
     target_weight: float   
     confidence: float      
-    current_price: float   
+    current_price: float  
+    source_signal_id: Optional[str] = None  # 父级 AI 决策的 Signal ID
+    quantity: int = 0                       # 凯利引擎计算出的精确股数
+    order_type: str = "MARKET"              # 订单类型
+    rationale: str = ""                     # 资金分配理由 
 
 # ==========================================
 # 🌟 微服务 RPC 专属事件 (Event-based RPC)

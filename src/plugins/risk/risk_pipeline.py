@@ -5,7 +5,7 @@ from src.core.models import OrderEvent, ActionType
 from src.plugins.domain_events import OrderRequestEvent
 
 # 导入规则库及其上下文
-from src.plugins.risk.rules import OrderContext, BaseRiskRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule
+from src.plugins.risk.rules import OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule
 
 logger = logging.getLogger("RiskPipeline")
 
@@ -22,7 +22,7 @@ class RiskPipeline(BaseComponent):
         cooldown = config.get("cooldown_seconds", 60)
         
         # 实例化防御法则链
-        self.rules: List[BaseRiskRule] = [
+        self.rules: List[BaseRule] = [
             FrequencyLimitRule(cooldown_seconds=cooldown),
             CapitalSizingRule(),
             NakedShortRule()

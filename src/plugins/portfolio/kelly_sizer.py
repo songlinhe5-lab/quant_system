@@ -4,7 +4,7 @@ from typing import Optional
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.domain_events import OrderRequestEvent
 from src.core.component import BaseComponent
-from src.core.models import SignalEvent, PortfolioSnapshotEvent
+from src.core.models import ActionType, SignalEvent, PortfolioSnapshotEvent
 
 logger = logging.getLogger("KellySizer")
 
@@ -50,50 +50,102 @@ class KellyPositionSizer(BaseComponent):
         return None
 
     async def _on_signal(self, event: SignalEvent):
-        """核心计算逻辑：将 Signal(信号) 转化为 OrderRequest(权重请求)"""
-        # 🌟 修复幽灵 Bug：兼容 Enum 和 String
-        # action_str = event.action.name if hasattr(event.action, 'name') else str(event.action)
-        # if action_str not in ["BUY", "SELL"]:
-        #     return
-
-        # 1. 拦截低迷置信度
-        if event.confidence_score < 50.0:
-            logger.debug(f"🧮 [{event.symbol}] AI 置信度 {event.confidence_score}% 过低，Sizer 拒绝分配资金。")
+        """核心注码计算逻辑"""
+        portfolio = self._get_portfolio()
+        if not portfolio:
+            logger.error(f"🛑 [Sizer 故障] 资管网关 (IPortfolioService) 离线，无法获取总资产，丢弃信号 {event.symbol}！")
             return
 
-        # 2. 置信度校准 (LLM Overconfidence 校准)
-        raw_prob = event.confidence_score / 100.0
-        p_calibrated = 0.5 + (raw_prob - 0.5) * self.calibration_factor
-        p = max(0.01, min(p_calibrated, 0.99))
-        q = 1.0 - p
-
-        # 3. 标准凯利公式 f* = (bp - q) / b
-        f_star = (self.b_ratio * p - q) / self.b_ratio
-
-        if f_star <= 0:
-            logger.debug(f"🧮 [{event.symbol}] 凯利公式算得负期望 (f*={f_star:.2f})，Sizer 拒绝下注。")
+        total_assets = portfolio.global_total_assets
+        current_pos_qty = portfolio.get_global_symbol_qty(event.symbol)
+        
+        if total_assets <= 0:
+            logger.error(f"⚠️ [Sizer 异常] 系统总资产为 0，拒绝计算开仓尺寸。")
             return
 
-        # 4. 分数凯利与极值限制
-        actual_weight = f_star * self.kelly_fraction
-        actual_weight = min(actual_weight, self.max_weight_per_trade)
+        action = event.action
+        symbol = event.symbol
+        price = event.price
 
-        allocated_cash = self.current_equity * actual_weight
+        # 获取标的整手限制 (港股通常为 100，美股为 1)
+        lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 1 if symbol.startswith("US.") else 100)
+
+        # ==========================================
+        # 🔻 卖出逻辑 (清仓/减仓)
+        # ==========================================
+        if action == ActionType.SELL:
+            if current_pos_qty <= 0:
+                logger.debug(f"⚠️ [Sizer 拦截] {symbol} 当前底仓为 0，忽略 SELL 信号。")
+                return
+            
+            # 对于卖出，目前采用“一键清仓”逻辑。如果需要减仓，可在此按置信度比例抛售
+            target_qty = current_pos_qty
+            logger.info(f"🛒 [Sizer 结算] 收到 {symbol} 卖出指令，计划全额平仓 {target_qty} 股。")
+            
+            self._emit_order(event, target_qty)
+            return
+
+        # ==========================================
+        # 🔺 买入逻辑 (凯利动态注码)
+        # ==========================================
+        # 1. 提取胜率 (p): 将 AI 给出的置信度视为主观胜率 (0.0 ~ 1.0)
+        p = min(max(event.confidence_score / 100.0, 0.0), 1.0)
+        
+        # 2. 凯利公式: f* = p - (1 - p) / b
+        if p <= 0:
+            kelly_f = 0.0
+        else:
+            kelly_f = p - ((1.0 - p) / self.win_loss_ratio)
+
+        # 3. 如果无优势 (f* <= 0)，直接拦截不开仓
+        if kelly_f <= 0.0:
+            logger.info(f"🛑 [凯利拦截] {symbol} 置信度 {p*100}% 不足，数学期望为负 (f*={kelly_f:.3f})，拒绝对赌。")
+            return
+
+        # 4. 应用安全乘数 (Quarter Kelly)
+        adj_kelly_f = kelly_f * self.kelly_fraction_multiplier
+        
+        # 5. 结合硬性风控上限 (防单股过载)
+        final_alloc_pct = min(adj_kelly_f, self.max_exposure_pct)
+        
+        # 6. 计算计划动用资金与股数
+        target_capital = total_assets * final_alloc_pct
+        raw_qty = target_capital / price
+        
+        # 7. 物理对齐 (整手限制)
+        aligned_qty = int(raw_qty // lot_size) * lot_size
 
         logger.info(
-            f"🧮 [资金分配] {event.symbol} | 置信度: {event.confidence_score}% -> 校准胜率: {p*100:.1f}% | "
-            f"凯利权重: {actual_weight*100:.1f}% | 计划动用: HK${allocated_cash:,.2f}"
+            f"🧮 [凯利计算阵列 | {symbol}]\n"
+            f"   ├─ AI胜率(p): {p*100:.1f}% | 盈亏比(b): {self.win_loss_ratio}\n"
+            f"   ├─ 理论凯利全仓: {kelly_f*100:.2f}% | 调整后注码(1/4): {adj_kelly_f*100:.2f}%\n"
+            f"   ├─ 最终配置比: {final_alloc_pct*100:.2f}% (受制于风控上限 {self.max_exposure_pct*100}%)\n"
+            f"   └─ 计划动用资金: ${target_capital:,.2f} -> 物理转换: {aligned_qty} 股"
         )
 
-        # 5. 发出 OrderRequestEvent (强制使用系统时间与源追踪)
-        price = getattr(event, 'current_price', 0.0) 
-        req_event = OrderRequestEvent(
-            symbol=event.symbol,
-            action=event.action, # 强制传字符串给下游
-            target_weight=actual_weight,
-            confidence=event.confidence_score,
-            current_price=price,
+        if aligned_qty <= 0:
+            logger.warning(f"⚠️ [Sizer 资金拦截] 算得注码不足一手 ({lot_size} 股)，放弃下单。")
+            return
+
+        self._emit_order(event, aligned_qty)
+        
+    def _emit_order(self, signal_event: SignalEvent, quantity: int) -> None:
+        """封装并下发最终订单请求"""
+        order_req = OrderRequestEvent(
             timestamp=self.context.now_ts,
-            source_plugin="KellySizer"
+            source_plugin="KellyPositionSizer",
+            symbol=signal_event.symbol,
+            action=signal_event.action,
+            target_weight=0.0, 
+            confidence=signal_event.confidence_score,
+            current_price=signal_event.price
         )
-        self.event_bus.publish(req_event)
+        # 这样下游的 RiskPipeline 和最终的 DataRecorder(on_fill) 都能沿着这条线索追溯回 AI 记忆
+        order_req.source_signal_id = getattr(signal_event, 'event_id', None) # 👈 正确做法：新增父级溯源链路
+        
+        # 动态挂载后续风控/券商执行所需的额外物理属性
+        order_req.quantity = quantity
+        order_req.order_type = "MARKET"
+        order_req.rationale = f"[KellySizer] confidence={signal_event.confidence_score}%, qty={quantity}" # 👈 正确做法：新增父级溯源链路
+        self.event_bus.publish(order_req)
+        logger.debug(f"📤 已向风控管线投递 {signal_event.action.name} 订单意向: {signal_event.symbol} x {quantity}")
