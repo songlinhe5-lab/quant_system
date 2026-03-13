@@ -1,5 +1,6 @@
 import logging
 import asyncio
+from zoneinfo import ZoneInfo
 import pandas as pd
 from futu import OpenQuoteContext, SubType, StockQuoteHandlerBase, RET_OK
 
@@ -17,15 +18,43 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
         if ret_code == RET_OK:
             if isinstance(data, pd.DataFrame):
                 for _, row in data.iterrows():
-                    self._safe_dispatch(row['code'], row['last_price'], row['volume'])
+                    self._extract_and_dispatch(row)
             elif isinstance(data, list):
                 for row in data:
-                    self._safe_dispatch(row['code'], row['last_price'], row['volume'])
+                    self._extract_and_dispatch(row)
         return RET_OK, data
 
-    def _safe_dispatch(self, symbol, price, volume):
+    def _extract_and_dispatch(self, row):
+        symbol = row.get('code', '')
+        price = float(row.get('last_price', 0.0))
+        volume = int(row.get('volume', 0))
+        
+        # 🌟 核心升级：提取真实时空坐标 (物理时间戳)
+        real_timestamp = None
+        try:
+            date_str = str(row.get('data_date', ''))
+            time_str = str(row.get('data_time', ''))
+            
+            if date_str and time_str and date_str != 'N/A' and time_str != 'N/A':
+                dt_str = f"{date_str} {time_str}"
+                dt_naive = pd.to_datetime(dt_str)
+                
+                # 🌍 智能时区判定：美股用美东时间，港股/A股用北京时间
+                if symbol.startswith('US.'):
+                    tz = ZoneInfo('US/Eastern')
+                else:
+                    tz = ZoneInfo('Asia/Shanghai')
+                    
+                # 赋予时区属性并提取绝对秒数
+                dt_aware = dt_naive.replace(tzinfo=tz)
+                real_timestamp = dt_aware.timestamp()
+        except Exception as e:
+            # 提取失败保持静默，Provider 的 _on_futu_tick_received 会用 now_ts 兜底
+            pass 
+
         if not self.loop.is_closed():
-            self.loop.call_soon_threadsafe(self.callback, symbol, price, volume)
+            # 🌟 投递 4 个参数，完美契合 Provider 的新签名
+            self.loop.call_soon_threadsafe(self.callback, symbol, price, volume, real_timestamp)
 
 class FutuLV2Client:
     """富途行情客户端管理"""
@@ -42,6 +71,13 @@ class FutuLV2Client:
         try:
             self.quote_ctx = OpenQuoteContext(host=self.host, port=self.port)
             self.quote_ctx.set_handler(FutuLV2QuoteHandler(self.on_tick_callback, self.loop))
+            # 🌟 核心改进：解决 "code_list is null" 报错
+            # 如果没有标的，只需确认物理连接开启，不发送 subscribe 指令
+            if not symbols:
+                logger.info("📡 富途物理链路已建立 (等待网关下发初始标的...)")
+                self.is_connected = True
+                return True
+            
             ret, data = self.quote_ctx.subscribe(symbols, [SubType.QUOTE], is_first_push=True)
             
             if ret == RET_OK:
@@ -57,6 +93,40 @@ class FutuLV2Client:
             self.close()
             return False
 
+    # 🌟 新增：供 MarketDataGateway 动态调拨兵力使用
+    def subscribe(self, symbols: list) -> bool:
+        """增量挂载新标的 (热拔插)"""
+        if not self.is_connected or not self.quote_ctx:
+            return False
+        try:
+            ret, data = self.quote_ctx.subscribe(symbols, [SubType.QUOTE], is_first_push=True)
+            if ret == RET_OK:
+                logger.info(f"🟢 富途 LV2 增量订阅成功: {symbols}")
+                return True
+            else:
+                logger.error(f"❌ 富途增量订阅失败: {data}")
+                return False
+        except Exception as e:
+            logger.error(f"💥 富途增量订阅异常: {e}")
+            return False
+
+    # 🌟 新增：供 MarketDataGateway 释放无用兵力使用
+    def unsubscribe(self, symbols: list) -> bool:
+        """卸载无用标的 (释放底层资源)"""
+        if not self.is_connected or not self.quote_ctx:
+            return False
+        try:
+            ret, data = self.quote_ctx.unsubscribe(symbols, [SubType.QUOTE])
+            if ret == RET_OK:
+                logger.info(f"🔴 富途 LV2 局部退订成功: {symbols}")
+                return True
+            else:
+                logger.error(f"❌ 富途局部退订失败: {data}")
+                return False
+        except Exception as e:
+            logger.error(f"💥 富途局部退订异常: {e}")
+            return False
+        
     def close(self):
         self.is_connected = False
         if self.quote_ctx:
