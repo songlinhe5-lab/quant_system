@@ -23,7 +23,7 @@ from src.core.models import StockEntity, TickEvent, SignalEvent, ActionType
 
 # 🌟 业务领域事件：高级路由、新闻感知与微服务 RPC 通信
 from src.plugins.domain_events import (
-    HistoryDataRequestEvent, MarketHistoryEvent, SubscribeRequestEvent, 
+    HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent, 
     NewsEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent
 )
 
@@ -67,6 +67,8 @@ class AIAgentStrategy(BaseComponent):
         
         # 🌟 蓄水池：用于暂存高频并发或冷却期内的突发新闻
         self.news_buffer: Dict[str, List[str]] = {sym: [] for sym in self.watch_list}
+        
+        self.current_macro_regime = "MACRO_TRANSITION" # 🌟 新增：存放全局宏观记忆
         
         self.is_running = False
         
@@ -273,6 +275,10 @@ class AIAgentStrategy(BaseComponent):
         future = self._pending_queries.pop(corr_id, None)
         if future and not future.done():
             future.set_result(event)
+            
+    async def on_macro_change(self, event: MacroRegimeChangeEvent) -> None:
+        """接收并记忆宏观气象"""
+        self.current_macro_regime = event.new_regime
 
     # ==========================================
     # 🧠 神经元 2 & 3：执行层与调度层
@@ -339,6 +345,15 @@ class AIAgentStrategy(BaseComponent):
             "You will receive reports from your specialized analysts. "
             "Your job is to weigh their arguments, consider the System Memory, and make the FINAL decision.\n"
         )
+        
+        # 🌟 将宏观背景注入为第一顺位指令
+        system_prompt += f"🌍 CURRENT MACRO REGIME: [{self.current_macro_regime}]\n"
+        if self.current_macro_regime == "BULL_TREND":
+            system_prompt += "   -> We are in a strong bull market. Tolerate higher RSI overbought signals. Prefer HOLDing or BUYING breakouts over premature SELLs.\n"
+        elif self.current_macro_regime == "VOLATILE_CHOP":
+            system_prompt += "   -> The market is highly volatile and choppy. Mean reversion is your best friend. Be aggressive in taking profits on spikes and cautious on breakouts.\n"
+        elif self.current_macro_regime == "BEAR_CRASH":
+            system_prompt += "   -> EXTREME DANGER. Systemic crash detected. Strictly favor HOLD or SELL. Reject all long positions.\n"
         
         # 🌟 情绪提权核心：突发新闻时的强制导向
         if has_news:
