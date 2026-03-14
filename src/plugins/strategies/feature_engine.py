@@ -134,18 +134,24 @@ class FeatureEngine:
 
         close = df['close_price']
         
+        # ==========================================
         # 📊 特征 1：趋势均线系 (Moving Averages)
+        # ==========================================
         ma5 = close.rolling(window=5).mean().iloc[-1]
         ma20 = close.rolling(window=20).mean().iloc[-1]
         
+        # ==========================================
         # 📊 特征 2：MACD 动量反转系 (12, 26, 9)
+        # ==========================================
         exp1 = close.ewm(span=12, adjust=False).mean()
         exp2 = close.ewm(span=26, adjust=False).mean()
         macd_line = exp1 - exp2
         signal_line = macd_line.ewm(span=9, adjust=False).mean()
         macd_hist = macd_line - signal_line
 
+        # ==========================================
         # 📊 特征 3：RSI 超买超卖系 (14)
+        # ==========================================
         delta = close.diff()
         gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
         loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
@@ -153,16 +159,30 @@ class FeatureEngine:
         rsi = 100 - (100 / (1 + rs))
         rsi_val = rsi.iloc[-1]
         
-        # 📊 特征 4：高阶衍生特征
-        momentum_5 = ((close.iloc[-1] - close.iloc[-6]) / close.iloc[-6] * 100) if len(close) >= 6 else 0.0
+        # ==========================================
+        # 📊 特征 4：高阶衍生特征 (AI 最喜欢的数据)
+        # ==========================================
+        # 4.1 动量刺透 (Momentum): 近 5 根 K 线的涨跌幅 %
+        # 🌟 防雷：添加 close.iloc[-6] != 0 的条件，防止由于空数据导致除零异常
+        if len(close) >= 6 and close.iloc[-6] != 0:
+            momentum_5 = ((close.iloc[-1] - close.iloc[-6]) / close.iloc[-6] * 100)
+        else:
+            momentum_5 = 0.0
+        
+        # 4.2 波动率 (Volatility): 衡量近期震荡幅度
         returns = close.pct_change()
         volatility = returns.rolling(window=10).std().iloc[-1] * 100 
         
+        # 4.3 机构量能激增比 (Volume Surge Ratio)
+        # 当前量能 / 过去5根K线均量，如果是 3.0，代表量能放大了 3 倍！
         vol = df['volume']
-        vol_ma5 = vol.rolling(window=5).mean().iloc[-2] if len(vol) >= 5 else 0.0
+        vol_ma5 = vol.rolling(window=5).mean().iloc[-2] # 取上一根的均量作为基准
         current_vol = vol.iloc[-1]
         volume_surge = (current_vol / vol_ma5) if pd.notna(vol_ma5) and vol_ma5 > 0 else 1.0
 
+        # ==========================================
+        # 📦 组装超级特征字典
+        # ==========================================
         features = {
             "MA5": round(ma5, 3),
             "MA20": round(ma20, 3),

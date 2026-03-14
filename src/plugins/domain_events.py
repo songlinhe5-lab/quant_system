@@ -110,3 +110,44 @@ class MacroRegimeChangeEvent(BaseEvent):
     vix_level: float
     spy_trend: str
     rationale: str  # 状态切换的底层数学或大模型逻辑解释
+    
+# ==========================================
+# 📡 路由与数据请求事件 (业务级事件)
+# ==========================================
+
+@dataclass
+class ActiveOrdersSyncEvent(BaseEvent):
+    active_orders: List[Dict[str, Any]] 
+
+# ==========================================
+# 🛠️ AI 原子工具箱与调度事件 (Agentic Tools & Scheduler)
+# ==========================================
+
+@dataclass(kw_only=True)
+class AgentWakeUpEvent(BaseEvent):
+    """
+    探员唤醒事件：由调度引擎在特定时间点触发，唤醒处于“挂起”状态的探员。
+    """
+    agent_name: str         # 要唤醒的探员名称 (如 EarningsHacker)
+    symbol: str             # 关注的标的
+    task_id: str            # 挂起任务的唯一 ID
+    context_data: Dict[str, Any] # 探员休眠前留下的上下文记忆 (如前一天的预期差数据)
+
+@dataclass(kw_only=True)    
+class TaskScheduleRequestEvent(BaseEvent):
+    """
+    任务定时挂起请求：探员向调度引擎申请一个未来的闹钟。
+    """
+    agent_name: str
+    symbol: str
+    delay_seconds: float
+    context_data: Dict[str, Any]
+
+@dataclass(kw_only=True)
+class ToolExecutionRequestEvent(BaseEvent):
+    """
+    工具调用请求：探员向系统发出使用外部工具的请求。
+    """
+    tool_name: str
+    arguments: Dict[str, Any]
+    correlation_id: str     # 用于将结果回调给正确的探员

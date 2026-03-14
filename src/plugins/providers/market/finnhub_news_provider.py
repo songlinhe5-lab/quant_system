@@ -164,6 +164,63 @@ class FinnhubNewsProvider(BaseComponent):
         # 终极防线：双通道失败，返回原生英文
         # ----------------------------------------------------
         return text
+    
+    # 🌟 核心优化：标题与正文打包一次性调用 API，并强制返回 JSON
+    async def _translate_news_item(self, title: str, content: str, session: aiohttp.ClientSession) -> tuple[str, str]:
+        if not title.strip() and not content.strip(): 
+            return title, content
+            
+        system_prompt = (
+            "你是一个专业的金融同传翻译员。请将输入的英文财经新闻翻译成流畅的专业中文。"
+            "严格以 JSON 格式返回，必须包含 'title' 和 'content' 两个字符串字段。不要返回任何其他内容或解释。"
+        )
+        user_text = f"Title: {title}\nContent: {content}"
+        timeout = aiohttp.ClientTimeout(total=10)
+
+        # 1. 优先使用 Gemini (原生 JSON 支持)
+        if self.gemini_api_key:
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
+            gemini_payload = {
+                "contents": [{"parts": [{"text": f"System Instruction: {system_prompt}\n\nNews to translate:\n{user_text}"}]}],
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "responseMimeType": "application/json" # 强制返回 JSON 对象
+                }
+            }
+            try:
+                async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        candidates = data.get("candidates", [])
+                        if candidates:
+                            res_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                            if res_text:
+                                # 兼容性清洗，去除可能的 markdown block
+                                res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
+                                return res_json.get("title", title), res_json.get("content", content)
+            except Exception as e: 
+                logger.debug(f"⚠️ Gemini 合并翻译异常: {e}")
+
+        # 2. 备用链路 DeepSeek (原生 JSON 支持)
+        if self.llm_api_key:
+            headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
+            ds_payload = {
+                "model": "deepseek-chat",
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_text}],
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"} # 强制返回 JSON 对象
+            }
+            try:
+                async with session.post(self.llm_api_url, headers=headers, json=ds_payload, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        res_text = data["choices"][0]["message"]["content"].strip()
+                        res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
+                        return res_json.get("title", title), res_json.get("content", content)
+            except Exception as e: 
+                logger.debug(f"⚠️ DeepSeek 合并翻译异常: {e}")
+                
+        return title, content
 
     # ==========================================
     # ⚙️ 核心嗅探引擎 (调用 Client -> 传给 Parser -> 分发 Event)
@@ -204,17 +261,11 @@ class FinnhubNewsProvider(BaseComponent):
                             self.seen_news_ids.append(news_id)
                             has_new_items = True
                             
-                            # 🌟 [黑科技]: 保留英文原文给AI，将中文翻译作为附加属性挂载供人类阅读
-                            translated_title = await self._translate_to_chinese(ev.title, session)
-                            if translated_title and translated_title != ev.title:
-                                ev.translated_title = f"🇨🇳 [汉化] {translated_title}"
-                                if ev.content:
-                                    ev.translated_content = await self._translate_to_chinese(ev.content, session)
-                                else:
-                                    ev.translated_content = ""
-                            else:
-                                ev.translated_title = ev.title
-                                ev.translated_content = ev.content
+                            # 🌟 高效合并翻译：一次 API 请求，JSON 解析分离标题与正文
+                            trans_title, trans_content = await self._translate_news_item(ev.title, ev.content, session)
+                            if trans_title and trans_title != ev.title:
+                                ev.translated_title = f"🇨🇳 [汉化] {trans_title}"
+                                ev.translated_content = trans_content
                             
                             self.event_bus.publish(ev)
                             

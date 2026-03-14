@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 import os
 from datetime import datetime, time as dt_time
+import random
 import pytz
 from typing import List
 from src.core.component import BaseComponent
@@ -74,6 +75,12 @@ class AKShareNewsProvider(BaseComponent):
 
     async def subscribe_news(self, symbols: List[str]):
         if not symbols: return
+        
+        # 🌟 核心修复：精准分流，过滤掉美股与宏观指数 (如 US.^VIX, US.SPY)
+        # 东方财富接口不支持这些标的，硬查会导致内部 KeyError: 'code'
+        valid_symbols = [s for s in symbols if not s.startswith("US.")]
+        if not valid_symbols: return
+        
         self.subscribed_symbols.update(symbols)
         if not self._polling_task or self._polling_task.done():
             self._polling_task = asyncio.create_task(self._news_polling_loop())
@@ -97,6 +104,10 @@ class AKShareNewsProvider(BaseComponent):
             for symbol in list(self.subscribed_symbols):
                 if not self.running: break
                 
+                # 🌟 第二道防线 (双重保险)：在发车前做最终核验，如果是美股直接无视，根本不发请求！
+                if symbol.startswith("US."):
+                    continue
+                
                 try:
                     # 1. 客户端精导拉取
                     raw_df = await self.client.fetch_stock_news(symbol)
@@ -119,10 +130,15 @@ class AKShareNewsProvider(BaseComponent):
                         logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {ev.translated_title}")
                         
                 except Exception as e:
-                    logger.debug(f"❌ 截获 AKShare 情报失败 ({symbol}): {e}")
-                    
-                # 个股遍历期间适度休眠，防止触发东方财富反爬机制
-                await asyncio.sleep(2)
+                    # 拦截超时错误，保持静默，不再疯狂刷屏
+                    if "timed out" in str(e) or "28" in str(e):
+                        logger.debug(f"⏳ [{symbol}] 东财接口响应超时，将在下个周期重试...")
+                    else:
+                        logger.debug(f"⚠️ 无法获取 {symbol} 的东财情报: {e}")
+                
+                # 🌟 核心修复：将固定的 2 秒改为 8~15 秒的随机休眠，完美避开反爬！
+                jitter = random.uniform(8.0, 15.0)
+                await asyncio.sleep(jitter)
 
             if has_new_items:
                 self._save_state()

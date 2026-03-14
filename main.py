@@ -22,7 +22,11 @@ from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
 from src.core.models import TickEvent, NotificationEvent
 
-VERSION = "v0.6.3"
+# 🌟 新增：引入宏观状态引擎与独立时空调度引擎
+from src.plugins.strategies.macro_regime_engine import MacroRegimeEngine
+from src.plugins.scheduler.task_scheduler import TaskScheduler
+
+VERSION = "v0.6.5"
 
 # ==========================================
 # 🛡️ 日志系统配置 (维持渗透式设计)
@@ -97,7 +101,7 @@ async def main():
     ctx = SystemContext(config=config)
     
     # 3. 插件注册与生命周期管理
-    reg = PluginRegistry(bus, ctx)
+    reg = PluginRegistry(bus, ctx) 
     
     # 注册一个简单的控制台行情监听器用于可视化调试
     async def on_tick_debug(event: TickEvent):

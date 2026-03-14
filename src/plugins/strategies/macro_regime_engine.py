@@ -2,8 +2,8 @@ import logging
 import asyncio
 from typing import Dict, Any, List, Optional
 from src.core.component import BaseComponent
-from src.core.models import TickEvent
-from src.plugins.domain_events import MacroRegimeChangeEvent, MarketHistoryEvent
+from src.core.models import StockEntity, TickEvent
+from src.plugins.domain_events import HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent
 from src.plugins.domain_ports import IRegimeEvaluator
 from src.plugins.strategies.feature_engine import FeatureEngine
 
@@ -56,11 +56,16 @@ class MathRegimeEvaluator(IRegimeEvaluator):
 class MacroRegimeEngine(BaseComponent):
     plugin_id = "MacroRegimeEngine"
 
+    """
+    宏观状态机 (Macro Regime Engine)
+    通过监控大盘 (SPY) 和恐慌指数 (VIX) 的走势，将市场划分为离散的宏观状态。
+    这是风控和策略倾斜的最高指挥棒。
+    """
     def on_init(self) -> None:
         self.macro_symbols = ["US.SPY", "US.^VIX"]
         self.current_regime = "MACRO_TRANSITION"  # 默认混沌态，最安全
         
-        # 引擎专属的独立特征处理器
+        # 引擎专属的独立特征处理器 (用于计算 SPY 的 MA 和 Trend)
         self.feature_engine = FeatureEngine(max_window=20)
         self.latest_features: Dict[str, Dict[str, Any]] = {}
         
@@ -77,6 +82,23 @@ class MacroRegimeEngine(BaseComponent):
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         
         logger.info(f"🌍 宏观状态引擎点火！初始气候: [{self.current_regime}]")
+        
+        # 🌟 核心改造：引擎自己申请订阅标的，无需依赖外部 config.yaml
+        self.event_bus.publish(SubscribeRequestEvent(
+            source_plugin=self.plugin_id,
+            timestamp=self.context.now_ts,
+            symbols=self.macro_symbols
+        ))
+
+        # 🌟 核心改造：请求历史数据以冷启动 FeatureEngine，防止刚开机时无法判定
+        for sym in self.macro_symbols:
+            self.event_bus.publish(HistoryDataRequestEvent(
+                source_plugin=self.plugin_id,
+                timestamp=self.context.now_ts,
+                symbol=sym,
+                timeframe="5M",
+                limit=100
+            ))
         
         if not self._check_task or self._check_task.done():
             self._check_task = asyncio.create_task(self._regime_pulse_loop())
@@ -105,12 +127,14 @@ class MacroRegimeEngine(BaseComponent):
              self.feature_engine.bulk_load(event.symbol, event.data)
              
         if event.data:
-            latest_mock_tick = type('obj', (object,), {
-                'symbol': event.symbol,
-                'price': event.data[-1].get("close_price", 0.0),
-                'volume': event.data[-1].get("volume", 0),
-                'timestamp': event.data[-1].get("timestamp", 0)
-            })()
+            # 🌟 核心修正：使用标准的 StockEntity 替代原来 hacky 的匿名类型构造
+            latest_mock_tick = StockEntity(
+                symbol=event.symbol,
+                price=float(event.data[-1].get("close_price", 0.0)),
+                volume=int(event.data[-1].get("volume", 0)),
+                timestamp=float(event.data[-1].get("timestamp", 0.0)),
+                engine="MacroRegimeHistory"
+            )
             features = self.feature_engine.push_and_extract(latest_mock_tick)
             if features:
                 features["current_price"] = latest_mock_tick.price

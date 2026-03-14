@@ -6,15 +6,27 @@ import uuid
 import asyncio
 from datetime import datetime, timezone
 import aiohttp
+import yfinance as yf
 from typing import List, Dict, Any, Optional
 
 import numpy as np
+import pandas as pd
 
 # 💡 探员与特征引擎
+from src.plugins.tools.deep_research import EarningsConsensusTool, LocalResearchTool
+from src.plugins.tools.narrative import SectorHeatmapTool
+from src.plugins.tools.smart_money import InsiderTradingTool
+from src.plugins.strategies.agents.earnings_hacker import EarningsHackerAgent
 from src.plugins.strategies.agents.advanced_agents import BlackSwanProphetAgent, SentimentHoundAgent
 from src.plugins.risk.rules import LogicPositionRule, MarketTimeRule, MeetingCooldownRule, PreFlightContext, SignalCooldownRule
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
+
+# 🌟 新增：引入武器库基建与异构探员
+from src.core.agentic_tools import ToolRegistry
+from src.plugins.tools.market_tools import MacroResonanceTool, OptionsOddsTool, WebSearchTool
+from src.plugins.strategies.agents.heterogeneous_agents import CrossAssetArbiterAgent, SmartMoneyTrackerAgent, NarrativeSurferAgent
+
 from src.core.component import BaseComponent
 from src.plugins.strategies.feature_engine import FeatureEngine
 
@@ -23,8 +35,8 @@ from src.core.models import StockEntity, TickEvent, SignalEvent, ActionType
 
 # 🌟 业务领域事件：高级路由、新闻感知与微服务 RPC 通信
 from src.plugins.domain_events import (
-    HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent, 
-    NewsEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent
+    AgentWakeUpEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent, 
+    NewsEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, TaskScheduleRequestEvent
 )
 
 logger = logging.getLogger("AIAgentStrategy")
@@ -77,12 +89,26 @@ class AIAgentStrategy(BaseComponent):
         embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
         self.clean_embed_model = embed_model.replace("models/", "")
         
+        # 🌟 初始化弹药库，注册全息感知工具
+        self.tool_registry = ToolRegistry()
+        self.tool_registry.register(LocalResearchTool())
+        self.tool_registry.register(EarningsConsensusTool())
+        self.tool_registry.register(OptionsOddsTool())
+        self.tool_registry.register(InsiderTradingTool())
+        self.tool_registry.register(MacroResonanceTool())
+        self.tool_registry.register(WebSearchTool())
+        self.tool_registry.register(SectorHeatmapTool())
+        
         self.agents = [
             TrendFollowerAgent(),
             MeanReversionAgent(),
             BreakoutSniperAgent(),
             BlackSwanProphetAgent(),
-            SentimentHoundAgent()
+            SentimentHoundAgent(),
+            EarningsHackerAgent(),
+            CrossAssetArbiterAgent(),
+            SmartMoneyTrackerAgent(),
+            NarrativeSurferAgent()
         ]
         
         # ==========================================
@@ -146,6 +172,8 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         self.event_bus.subscribe(NewsEvent, self.on_news_received)
         self.event_bus.subscribe(MemoryQueryResponseEvent, self.on_memory_query_response)
+        self.event_bus.subscribe(MacroRegimeChangeEvent, self.on_macro_change) 
+        self.event_bus.subscribe(AgentWakeUpEvent, self.on_agent_wakeup) # 🌟 监听闹钟
         
         logger.info(f"🤖 AI 战略内阁已就绪 (接口直读版) | 模型: {self.model_name}")
         
@@ -163,12 +191,68 @@ class AIAgentStrategy(BaseComponent):
             timestamp=self.context.now_ts,
             symbols=self.watch_list
         ))
+        
+        # 🌟 核心升维：启动第三维“日历驱动”雷达
+        asyncio.create_task(self._init_calendar_and_scheduler())
 
     async def shutdown(self) -> None:
         self.is_running = False
         if self.session and not self.session.closed:
             await self.session.close()
         logger.info("🤖 AI 战略内阁下线。")
+    
+    # ==========================================
+    # 📅 第三维：日历雷达与时空规划引擎
+    # ==========================================
+    async def _init_calendar_and_scheduler(self):
+        """系统冷启动时扫描全域财报日历，向调度中心挂载未来时空任务"""
+        logger.info("📅 [幕僚长调度] 正在扫描全网财报日历，部署战略级时空任务...")
+        
+        for sym in self.watch_list:
+            # 🌟 核心修复：物理拦截宏观指数与宽基 ETF，它们没有财报，防止 yfinance 误报 delisted 错误
+            if "^" in sym or sym.endswith("SPY") or sym.endswith("QQQ"):
+                continue
+            try:
+                # 兼容 yfinance 格式
+                yf_sym = sym.split(".")[-1] if sym.startswith("US.") else f"{sym.split('.')[-1].lstrip('0').zfill(4)}.HK"
+                
+                def fetch_date():
+                    tk = yf.Ticker(yf_sym)
+                    dates = tk.earnings_dates
+                    if dates is not None and not dates.empty:
+                        now_utc = pd.Timestamp.now(tz='UTC')
+                        future = dates[dates.index > now_utc].sort_index()
+                        if not future.empty:
+                            return future.index[0].timestamp()
+                    return None
+                
+                earnings_ts = await asyncio.to_thread(fetch_date)
+                
+                if earnings_ts:
+                    earnings_dt = datetime.fromtimestamp(earnings_ts)
+                    logger.info(f"📡 [日历雷达] 锁定 {sym} 下次财报日: {earnings_dt.strftime('%Y-%m-%d %H:%M')}")
+                    
+                    # 提前 24 小时将财报黑客唤醒 (执行 Phase 1: 查阅研报与期权异动)
+                    pre_earnings_ts = earnings_ts - 86400
+                    delay = pre_earnings_ts - self.context.now_ts
+                    
+                    if delay > 0:
+                        self.event_bus.publish(TaskScheduleRequestEvent(
+                            timestamp=self.context.now_ts,
+                            source_plugin="AIAgentStrategy",
+                            agent_name="Earnings_Hacker",
+                            symbol=sym,
+                            delay_seconds=delay,
+                            context_data={
+                                "phase": "pre_earnings", 
+                                "track_day": 0, 
+                                "target_date": str(earnings_dt.date())
+                            }
+                        ))
+                        hours, rem = divmod(delay, 3600)
+                        logger.info(f"⏰ [时空规划] 已成功向调度舱下达指令：【{int(hours)}小时后】强行唤醒财报黑客侦查 {sym} 赔率！")
+            except Exception as e:
+                logger.debug(f"⚠️ 获取 {sym} 财报日历阻断: {e}")
 
     # ==========================================
     # ⚡ 神经元 1：感知与触发层
@@ -279,12 +363,67 @@ class AIAgentStrategy(BaseComponent):
     async def on_macro_change(self, event: MacroRegimeChangeEvent) -> None:
         """接收并记忆宏观气象"""
         self.current_macro_regime = event.new_regime
+        
+    # ==========================================
+    # ⏰ 神经元 1.5：时空唤醒接管 (长周期追踪)
+    # ==========================================
+    async def on_agent_wakeup(self, event: AgentWakeUpEvent):
+        """处理调度引擎打来的定时唤醒电话"""
+        symbol = event.symbol
+        agent_name = event.agent_name
+        
+        logger.warning(f"⏰ [幕僚长调度] 接收到时空调度引擎唤醒指令！强行拉起目标探员: {agent_name} ({symbol})")
+        
+        target_agent = next((a for a in self.agents if a.name == agent_name), None)
+        if not target_agent:
+            logger.error(f"❌ 找不到名为 {agent_name} 的特种探员，唤醒失败！")
+            return
+            
+        features = self.latest_features.get(symbol, {}).copy()
+        # 🌟 将沉睡前大脑的记忆无损注射回当前语境
+        features["WakeUp_Memory_Context"] = event.context_data 
+        
+        # 绕过 Tick 和 News，强行发车独立分析流
+        asyncio.create_task(self._think_and_act_standalone(target_agent, symbol, features))
 
+    async def _think_and_act_standalone(self, agent, symbol: str, features: Dict[str, Any]):
+        """独立运行被唤醒的探员任务"""
+        self.is_thinking[symbol] = True
+        try:
+            result = await agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session)
+                        # 🌟 解析探员返回的意图 (Intent Return)
+            if len(result) == 3:
+                name, report, intent = result
+                if intent and intent.get("action") == "SCHEDULE_WAKEUP":
+                    req_event = TaskScheduleRequestEvent(
+                        timestamp=self.context.now_ts,
+                        source_plugin="AIAgentStrategy",
+                        agent_name=name,
+                        symbol=symbol,
+                        delay_seconds=intent.get("delay_seconds", 86400),
+                        context_data=intent.get("context_data", {})
+                    )
+                    self.event_bus.publish(req_event)
+            else:
+                name, report = result
+
+            logger.info(f"📝 [{name}] 跨周期追踪报告生成完毕:\n{report}")
+            
+            # TODO: 后续在这里可以让 CIO 直接基于这份长线追踪报告拍板交易信号
+        except Exception as e:
+            logger.error(f"❌ 独立唤醒任务崩溃 ({symbol}): {e}", exc_info=True)
+        finally:
+            self.is_thinking[symbol] = False
+            
     # ==========================================
     # 🧠 神经元 2 & 3：执行层与调度层
     # ==========================================
     async def _think_and_act(self, symbol: str, features: Dict[str, Any], has_news=True):
         try:
+            # 🌟 数据注入 (Data Injection)：将运行时环境数据塞给特征字典，避免污染 Agent
+            features["current_ts"] = self.context.now_ts
+            features["buying_power"] = getattr(self._get_portfolio(), "global_buying_power", 0.0)
+            
             decision = await self._conduct_swarm_meeting(symbol, features)
             await self._process_decision(symbol, decision, features)
         except Exception as e:
@@ -302,7 +441,7 @@ class AIAgentStrategy(BaseComponent):
             return {"action": "HOLD", "reason": "No agents activated", "confidence": 0}
 
         tasks = [
-            agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session) 
+            agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, self.tool_registry) 
             for agent in active_agents
         ]
         tasks.append(self._retrieve_past_lessons(symbol, json.dumps(features)))
@@ -318,19 +457,51 @@ class AIAgentStrategy(BaseComponent):
         analyst_results = meeting_results[:-1]
         reports_summary = []
         for result in analyst_results:
-            if isinstance(result, Exception):
-                logger.warning(f"⚠️ Agent 执行异常：{result}")
+            # 🌟 类型收窄：彻底过滤掉 Exception 和非 Tuple 结构，完美消除 Pylance 报错
+            if isinstance(result, Exception) or not isinstance(result, tuple): 
                 continue
-            # 🌟 一票否决权处理：如果有专家提交了 VETO，立刻阻断后续判断
-            if not isinstance(result, tuple) or len(result) != 2:
-                logger.warning(f"⚠️ Agent 返回结果格式错误：{result}")
+            # 🌟 兼容性解析：探员现在可以返回意图对象 (Intent Object)
+            if len(result) == 3:
+                agent_name, report, intent = result
+                # 幕僚长代为执行意图
+                if intent and intent.get("action") == "SCHEDULE_WAKEUP":
+                    self.event_bus.publish(TaskScheduleRequestEvent(
+                        timestamp=self.context.now_ts,
+                        source_plugin="AIAgentStrategy",
+                        agent_name=agent_name,
+                        symbol=symbol,
+                        delay_seconds=intent.get("delay_seconds", 86400),
+                        context_data=intent.get("context_data", {})
+                    ))
+            elif len(result) == 2:
+                agent_name, report = result
+            else:
                 continue
-            agent_name, report = result
-            # 🌟 精准防误杀：只认准 <VETO_EXECUTED> 这个特定的严谨标签！
+            
+            # ========================================================
+            # 🌟 降维打击与越级特权拦截区 (将详细报告清洗后透传给 UI 与落盘)
+            # ========================================================
+            
+            # 1. 严谨的否决标签 (防范极端系统风险)
             if "<VETO_EXECUTED>" in str(report).upper():
                 logger.warning(f"🛑 [{agent_name}] 行使一票否决权！侦测到极端系统风险，强制阻断做多计划。")
-                return {"action": "HOLD", "reason": f"VETO triggered by {agent_name}. Crash detected.", "confidence": 100}
+                clean_report = report.replace("<VETO_EXECUTED>", "").strip()
+                return {"action": "HOLD", "reason": f"VETO (Crash Protection) by {agent_name}: {clean_report}", "confidence": 100}
                 
+            # 2. 聪明钱的强制做多特权 (直接越过 CIO)
+            if "<STRONG_OVERRIDE_BUY>" in str(report).upper():
+                logger.warning(f"🚀 [{agent_name}] 侦测到巨量资金买入异动！触发特权越级做多。")
+                clean_report = report.replace("<STRONG_OVERRIDE_BUY>", "").strip()
+                return {"action": "BUY", "reason": f"OVERRIDE BUY by {agent_name}: {clean_report}", "confidence": 95}
+
+            # 3. 聪明钱的强制做空/清仓特权 (直接越过 CIO)
+            if "<STRONG_OVERRIDE_SELL>" in str(report).upper():
+                logger.warning(f"💥 [{agent_name}] 侦测到巨量资金抛售异动！触发特权越级做空。")
+                clean_report = report.replace("<STRONG_OVERRIDE_SELL>", "").strip()
+                return {"action": "SELL", "reason": f"OVERRIDE SELL by {agent_name}: {clean_report}", "confidence": 95}
+            
+            # ========================================================
+            
             reports_summary.append(result)
         
         return await self._ask_cio_judge(symbol, reports_summary, memory_report)

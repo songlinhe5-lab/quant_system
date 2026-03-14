@@ -21,3 +21,7 @@ pandas
 
 # 持久化
 aiosqlite
+
+# 搜索引擎与文档处理
+duckduckgo-search 
+PyMuPDF
