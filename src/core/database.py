@@ -296,7 +296,7 @@ class DatabaseManager:
         sql = """
             INSERT OR IGNORE INTO market_news 
             (symbol, title, content, source, published_ts)
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """
         try:
             async with aiosqlite.connect(self.db_path) as db:

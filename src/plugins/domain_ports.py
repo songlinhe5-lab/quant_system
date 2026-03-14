@@ -3,7 +3,7 @@
 定义了交易、行情、资管、AI 等业务相关的具体接口规范。
 基于核心层的 IPlugin 进行业务扩展。
 """
-from typing import Protocol, List, Dict, Any, runtime_checkable
+from typing import Optional, Protocol, List, Dict, Any, runtime_checkable
 
 # 引入核心层的基底契约
 from src.core.ports import IPlugin
@@ -107,4 +107,24 @@ class IPortfolioService(Protocol):
 
     def get_global_symbol_qty(self, symbol: str) -> int:
         """快速查询单一标的的全域持有量"""
+        ...
+        
+# ==========================================
+# 🌍 宏观状态机评估器契约 (Macro Regime)
+# ==========================================
+@runtime_checkable
+class IRegimeEvaluator(Protocol):
+    """
+    宏观状态评估器契约 (Macro Regime Evaluator)
+    实现该接口以提供不同的宏观状态判定逻辑 (如 VIX 阈值、SPY 趋势、LLM 综合判定)。
+    符合开闭原则，支持无限横向热插拔扩展。
+    """
+    @property
+    def name(self) -> str: ...
+    
+    async def evaluate(self, current_regime: str, latest_features: Dict[str, Dict[str, Any]], now_ts: float) -> Optional[str]:
+        """
+        评估当前宏观状态。
+        返回 None 表示继续维持当前状态，否则返回目标状态枚举字符串 (如 'BEAR_CRASH', 'BULL_TREND')
+        """
         ...

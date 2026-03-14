@@ -94,3 +94,19 @@ class MemoryQueryResponseEvent(BaseEvent):
     data: List[Dict[str, Any]]
     success: bool = True
     error_msg: str = ""
+    
+# ==========================================
+# 🌍 宏观状态与气候事件 (Macro Regime Events)
+# ==========================================
+
+@dataclass(kw_only=True)
+class MacroRegimeChangeEvent(BaseEvent):
+    """
+    宏观市场状态切换事件 (全网广播)
+    一旦状态机判定牛熊切换，将此事件抛入总线，实现全域解耦通知。
+    """
+    old_regime: str
+    new_regime: str
+    vix_level: float
+    spy_trend: str
+    rationale: str  # 状态切换的底层数学或大模型逻辑解释

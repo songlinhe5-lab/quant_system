@@ -2,8 +2,6 @@ import json
 import os
 import logging
 import asyncio
-import time
-from typing import Optional, Dict
 from dotenv import load_dotenv
 
 # 导入 Futu SDK
