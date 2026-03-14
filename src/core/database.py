@@ -295,7 +295,7 @@ class DatabaseManager:
     async def insert_market_news(self, news_data: Dict[str, Any]) -> bool:
         sql = """
             INSERT OR IGNORE INTO market_news 
-            (symbol, title, content, source, published_ts)
+            (symbol, title, content, translated_title, translated_content, source, published_ts)
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """
         try:
