@@ -19,13 +19,14 @@ class ActionType(Enum):
     SELL = auto()
 
 class OrderState(Enum):
-    """订单状态"""
-    PENDING = auto()   # 待处理
-    SUBMITTED = auto() # 已提交报单
+    """订单微观状态机 (Order Lifecycle)"""
+    PENDING = auto()   # 待处理 (刚生成，未发往券商)
+    SUBMITTED = auto() # 已提交 (券商已受理)
+    PARTIAL = auto()   # 部分成交 (TWAP/VWAP 算法核心依赖)
     FILLED = auto()    # 全部成交
-    PARTIAL = auto()   # 部分成交
-    CANCELLED = auto() # 已撤单
-    FAILED = auto()    # 失败
+    CANCELLED = auto() # 已撤单 (含主动撤单与部成撤单)
+    REJECTED = auto()  # 被拒 (券商风控拦截，如资金不足)
+    FAILED = auto()    # 物理失败 (网络或接口异常)
 
 # ==========================================
 # 基础事件与实体定义 (kw_only=True 解决继承冲突)
@@ -108,9 +109,12 @@ class SignalEvent(BaseEvent):
     confidence_score: float = 1.0         
     rationale: str = ""                   
     price: float = 0.0  
+    order_type: str = "MARKET"  # 新增字段：订单类型
+    limit_price: Optional[float] = None  # 新增字段：限价单价格
 
 @dataclass(kw_only=True)
 class OrderEvent(BaseEvent):
+    """交易意图：风控管线审核通过后，发往券商的报单请求"""
     signal_id: str  
     symbol: str
     action: ActionType
@@ -118,9 +122,25 @@ class OrderEvent(BaseEvent):
     state: OrderState = OrderState.PENDING
     price: float = 0.0  
     broker_order_id: Optional[str] = None
+    order_type: str = "MARKET"
+    
+@dataclass(kw_only=True)
+class OrderUpdateEvent(BaseEvent):
+    """订单生命周期脉搏：券商底层推送的订单状态变更"""
+    account_id: str
+    order_id: str
+    symbol: str
+    action: ActionType
+    state: OrderState
+    filled_quantity: int
+    total_quantity: int
+    order_price: float = 0.0  # 挂单时的参考价格，用于解冻资金计算
+    avg_price: float = 0.0    # 当前成交均价
+    message: str = ""
 
 @dataclass(kw_only=True)
 class FillEvent(BaseEvent):
+    """物理交割发票：真实发生的资产流转凭证"""
     account_id: str = ""
     order_id: str   
     symbol: str

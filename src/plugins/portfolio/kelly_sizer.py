@@ -185,7 +185,8 @@ class KellyPositionSizer(BaseComponent):
         
         # 动态挂载后续风控/券商执行所需的额外物理属性
         order_req.quantity = quantity
-        order_req.order_type = "MARKET"
+        order_req.order_type = getattr(signal_event, 'order_type', 'MARKET')
+        order_req.limit_price = getattr(signal_event, 'limit_price', signal_event.price)
         order_req.rationale = f"[KellySizer] confidence={signal_event.confidence_score}%, qty={quantity}" # 👈 正确做法：新增父级溯源链路
         self.event_bus.publish(order_req)
         logger.debug(f"📤 已向风控管线投递 {signal_event.action.name} 订单意向: {signal_event.symbol} x {quantity}")

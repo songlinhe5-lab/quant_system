@@ -100,12 +100,13 @@ class RiskPipeline(BaseComponent):
             symbol=symbol,
             action=order_action,
             quantity=ctx.approved_shares,
-            price=event.current_price
+            price=getattr(event, 'limit_price', event.current_price),
+            order_type=getattr(event, 'order_type', 'MARKET')
         )
         
         logger.info(
-            f"🎯 [风险审查通过] {symbol} {action_str} | "
-            f"核准: {ctx.approved_shares} 股 | 全域可用购买力: ${buying_power:,.2f}"
+            f"🎯 [风险审查通过] {symbol} {action_str} [{final_order.order_type}] | "
+            f"核准: {ctx.approved_shares} 股 | 报价: ${final_order.price} | 全域可用购买力: ${buying_power:,.2f}"
         )
         
         self.event_bus.publish(final_order)

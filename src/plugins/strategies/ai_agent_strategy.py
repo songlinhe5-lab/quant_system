@@ -583,10 +583,14 @@ class AIAgentStrategy(BaseComponent):
     async def _process_decision(self, symbol: str, decision: Dict[str, Any], features: Dict[str, Any]):
         action_str = str(decision.get("action", "HOLD")).upper()
         reason = str(decision.get("reason", "No reason provided"))
+        order_type = str(decision.get("order_type", "MARKET")).upper()
         
         try: confidence = float(decision.get("confidence", 0.0))
         except ValueError: confidence = 0.0
             
+        try: limit_price = float(decision.get("limit_price", 0.0))
+        except ValueError: limit_price = 0.0
+        
         decision_color = "🟢" if action_str == "BUY" else "🔴" if action_str == "SELL" else "⚪"
         curr_price = features.get("current_price", 0.0)
         
@@ -594,7 +598,7 @@ class AIAgentStrategy(BaseComponent):
             f"🧠 [ 意识流转译 | 标的: {symbol} ]\n"
             f"   ├─ 潜意识置信度: {confidence}%\n"
             f"   ├─ 逻辑推理回放: 「{reason}」\n"
-            f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"
+            f"   └─ 最终神经指令: {decision_color} 执行 {action_str} [{order_type}] 协议"
         )
         
         if action_str in ["BUY", "SELL"] and confidence >= 70.0:
@@ -629,10 +633,12 @@ class AIAgentStrategy(BaseComponent):
                 suggested_quantity=aligned_quantity,
                 confidence_score=confidence,
                 rationale=json.dumps({"reason": reason, "features": features}, ensure_ascii=False),
-                price=curr_price
+                price=curr_price,
+                order_type=order_type,
+                limit_price=limit_price if order_type == "LIMIT" and limit_price > 0 else curr_price
             )
             self.event_bus.publish(sig)
-            logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} 信号已出膛，送往风控管线！")
+            logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} {order_type} 信号出膛！")
     
     async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
         if not self.gemini_api_key: return None

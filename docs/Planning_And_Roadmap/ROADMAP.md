@@ -43,7 +43,7 @@
 [x] 3.3 账户状态绝对同步 (Account Sync)：利用券商后端作为“绝对真理锚点”，重启瞬间同步真实资金与持仓。
 [x] 3.4 孤儿挂单回收系统 (Orphan Orders)：开机自动扫描并接管券商端遗留的活跃未成交订单。
 [x] 3.5 异步成交回报解析 (Fill Listener)：跨线程拦截券商成交回执，转换为 FillEvent 形成执行闭环。
-[ ] 3.6 智能拆单与算法交易 (Smart Execution Algos - TWAP/VWAP)
+[.......] 3.6 智能拆单与算法交易 (Smart Execution Algos - TWAP/VWAP)
 痛点：资金体量增大后，单笔大额市价单会砸穿买卖盘，产生巨大滑点损失。
 演进：开发算法执行模块。当 AI 下达大额订单时，自动拆分为几十个小单，利用时间加权 (TWAP) 或成交量加权 (VWAP) 算法隐蔽吃货，将市场冲击成本降至最低。
 [x] 3.7 凯利公式与动态资产配置 (Dynamic Kelly Sizing)
@@ -56,7 +56,7 @@
   [x] 在 `FutuBroker` 中实现定时/触发式账户查询机制，并发布同步事件。
   [x] 改造 `MemoryPortfolio`，实现 `on_account_sync` 监听器，执行账本强覆盖与误差 (Drift) 计算。
   [x] 将 `MemoryPortfolio` 的实例引用安全地挂载到 `SystemContext` 中，使得 `RiskManager` 可以快速、无延迟地读取当前持仓快照，以配合规则验证。
-[ ] 3.9 订单生命周期与复杂微观执行 (Order Lifecycle & Micro-structure)
+[.......] 3.9 订单生命周期与复杂微观执行 (Order Lifecycle & Micro-structure)
 痛点：目前我们只处理了最简单的市价单 (Market Order)，且假设一击必中。如果在真实盘口遇到部分成交 (Partial Fill)、挂单被拒 (Rejected) 或停牌撤单 (Canceled)，系统账本会立刻错乱。
 演进：引入高级订单类型（跟踪止损 Trailing Stop、限价单 Limit Order），并建立完整的订单状态机 (Pending -> Submitted -> PartialFilled -> Filled/Canceled)。
 

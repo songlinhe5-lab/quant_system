@@ -20,8 +20,9 @@ from futu import (
 )
 import pandas as pd
 
+from src.plugins.domain_events import EODSyncRequestEvent
 from src.core.component import BaseComponent
-from src.core.models import AccountSyncEvent, PositionSyncEvent, ActionType, ActiveOrdersSyncEvent, OrderEvent, FillEvent
+from src.core.models import AccountSyncEvent, OrderState, OrderUpdateEvent, PositionSyncEvent, ActionType, ActiveOrdersSyncEvent, OrderEvent, FillEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
@@ -97,6 +98,7 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
     """
     🌟 双擎兜底引擎 (Dual-Engine Fallback - Protobuf 扁平双核兜底版)
     防范模拟盘 Deal 通道装死。通过拍平 Protobuf，并与 DataFrame 交叉验证，实现 100% 免疫丢失。
+    同时负责向总线发射 OrderUpdateEvent 以维护微观订单状态机。
     """
     def __init__(self, broker_instance):
         super().__init__()
@@ -140,40 +142,23 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
             if ret_code == RET_OK and isinstance(data, pd.DataFrame) and not data.empty:
                 for _, row in data.iterrows():
                     try:
-                        # --- 状态兜底 ---
-                        # PB 状态码通常是整数 (11=全成, 12=部成), SDK DataFrame 是字符串
+                        # --- 数据准备 ---
                         pb_status = int(flat_pb.get('orderStatus', OrderStatus.NONE))
-                        df_status = str(row.get('order_status', '')).upper()
-                        is_filled = ('FILLED' in df_status) or (pb_status in [OrderStatus.FILLED_PART, OrderStatus.FILLED_ALL])
+                        df_status_str = str(row.get('order_status', '')).upper()
+                        is_filled = ('FILLED' in df_status_str) or (pb_status in [OrderStatus.FILLED_PART, OrderStatus.FILLED_ALL])
 
-                        # --- 成交量兜底 ---
-                        # 修复: PB 中的 key 是 'fillQty'，必须取安全浮点
                         pb_fill_qty = safe_float(flat_pb.get('fillQty', 0.0))
                         df_fill_qty = safe_float(row.get('dealt_qty', 0.0))
                         final_fill_qty = pb_fill_qty if pb_fill_qty > 0 else df_fill_qty
-                        logger.debug(f"🚀 [OrderUpdateHandler] orderStatus {pb_status} 成交数量: {pb_fill_qty}")
-                        if not is_filled or final_fill_qty <= 0:
-                            continue
 
-                        # --- 订单号兜底 ---
                         pb_order_id_ex = str(flat_pb.get('orderIDEx', ''))
                         df_order_id = str(row.get('order_id', ''))
                         final_order_id = pb_order_id_ex if pb_order_id_ex else df_order_id
-                        
-                        # --- 防重判断 ---
-                        if final_order_id in self.broker.processed_fallback_orders:
-                            continue
-                            
-                        self.broker.processed_fallback_orders.add(final_order_id)
-                        logger.warning(f"🚀 [兜底引擎启动] 侦测到订单 {final_order_id} 已成交，强行提权接管 FillEvent！")
 
-                        # --- 账号兜底 ---
                         pb_acc_id = str(flat_pb.get('accID', ''))
                         df_acc_id = str(row.get('acc_id', ''))
                         final_acc_id = pb_acc_id if pb_acc_id else (df_acc_id if df_acc_id else str(self.broker.acc_id))
 
-                        # --- 标的代码兜底 ---
-                        # 注意：PB里只有 "00700"，DF里有 "HK.00700"，必须优先取 DF 里的全称！
                         final_symbol = str(row.get('code', ''))
                         if not final_symbol:
                             pb_code = str(flat_pb.get('code', ''))
@@ -181,12 +166,10 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
                             prefix = "US." if pb_market == 2 else "HK."
                             final_symbol = f"{prefix}{pb_code}"
 
-                        # --- 成交价格兜底 ---
                         pb_fill_price = safe_float(flat_pb.get('fillAvgPrice', 0.0))
                         df_fill_price = safe_float(row.get('dealt_avg_price', 0.0))
                         final_fill_price = pb_fill_price if pb_fill_price > 0 else df_fill_price
 
-                        # --- 买卖方向兜底 ---
                         pb_trd_side = str(flat_pb.get('trdSide', ''))
                         df_trd_side = str(row.get('trd_side', 'BUY')).upper()
                         if pb_trd_side == '1' or 'BUY' in df_trd_side:
@@ -194,17 +177,58 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
                         else:
                             final_direction = 'SELL'
 
-                        deal_id = f"FB_FALLBACK_{final_order_id}"
-
+                        # ========================================================
+                        # 📡 [状态机织入] 触发 OrderUpdateEvent 维护微观资金冻结池
+                        # ========================================================
+                        state_map = {
+                            'SUBMITTED': OrderState.SUBMITTED,
+                            'FILLED_PART': OrderState.PARTIAL,
+                            'FILLED_ALL': OrderState.FILLED,
+                            'CANCELLED_ALL': OrderState.CANCELLED,
+                            'CANCELLED_PART': OrderState.CANCELLED,
+                            'FAILED': OrderState.FAILED,
+                            'DELETED': OrderState.CANCELLED,
+                        }
+                        order_state = state_map.get(df_status_str, OrderState.PENDING)
+                        
+                        action_enum = ActionType.BUY if final_direction == 'BUY' else ActionType.SELL
+                        
                         if hasattr(self.broker, 'loop') and not self.broker.loop.is_closed():
-                            self.broker.loop.call_soon_threadsafe(
-                                self.broker._publish_fill_event,
-                                final_symbol, final_fill_price, int(final_fill_qty), final_direction, final_order_id, deal_id, final_acc_id
+                            update_evt = OrderUpdateEvent(
+                                timestamp=self.broker.context.now_ts,
+                                source_plugin=self.broker.plugin_id,
+                                account_id=final_acc_id,
+                                order_id=final_order_id,
+                                symbol=final_symbol,
+                                action=action_enum,
+                                state=order_state,
+                                filled_quantity=int(final_fill_qty),
+                                total_quantity=int(row.get('qty', 0.0)),
+                                order_price=float(row.get('price', 0.0)),
+                                avg_price=final_fill_price
                             )
+                            self.broker.loop.call_soon_threadsafe(self.broker.event_bus.publish, update_evt)
+
+                        # ========================================================
+                        # 🛸 [兜底引擎] 防止 Deal 通道罢工，强行剥离成交凭证
+                        # ========================================================
+                        if is_filled and final_fill_qty > 0:
+                            if final_order_id not in self.broker.processed_fallback_orders:
+                                self.broker.processed_fallback_orders.add(final_order_id)
+                                logger.warning(f"🚀 [兜底引擎启动] 侦测到订单 {final_order_id} 已成交，强行提权接管 FillEvent！")
+
+                                deal_id = f"FB_FALLBACK_{final_order_id}"
+
+                                if hasattr(self.broker, 'loop') and not self.broker.loop.is_closed():
+                                    self.broker.loop.call_soon_threadsafe(
+                                        self.broker._publish_fill_event,
+                                        final_symbol, final_fill_price, int(final_fill_qty), 
+                                        final_direction, final_order_id, deal_id, final_acc_id
+                                    )
                             
                     except Exception as e:
-                        logger.error(f"❌ 兜底行解析异常: {e}", exc_info=True)
-                    
+                        logger.error(f"❌ 兜底行解析异常: {e}", exc_info=True)      
+            
             return RET_OK, data
             
         except Exception as e:
@@ -235,6 +259,9 @@ class FutuBroker(BaseComponent):
         self.local_to_broker = {}
         self.broker_to_local = {}
         self.loop = asyncio.get_event_loop()
+                
+        # 🌟 兜底引擎已处理订单池
+        self.processed_fallback_orders = set()
 
     async def startup(self) -> None:
         logger.info(f"🔗 正在连接富途 FutuOpenD [{self.host}:{self.port}] | 模式: {self.trd_env} | 市场: {self.markets}")
@@ -245,6 +272,8 @@ class FutuBroker(BaseComponent):
             await asyncio.to_thread(self._init_futu_contexts)
             
             self.event_bus.subscribe(OrderEvent, self._handle_order_event)
+            # 🌟 织入财务大管家的盘末对账指令监听
+            self.event_bus.subscribe(EODSyncRequestEvent, self.on_eod_sync)
             
             if not self.trd_ctxs:
                 raise ValueError("❌ 获取交易上下文失败，未能挂载任何市场通道")
@@ -300,6 +329,7 @@ class FutuBroker(BaseComponent):
     async def _handle_order_event(self, event: OrderEvent):
         if not self.trd_ctxs: return
         
+        order_type = getattr(event, 'order_type', 'MARKET')
         logger.info(f"📤 收到发单请求: {event.action} {event.symbol} | 量: {event.quantity}")
         futu_side = TrdSide.BUY if event.action == ActionType.BUY else TrdSide.SELL
         
@@ -309,10 +339,11 @@ class FutuBroker(BaseComponent):
             event.symbol, 
             event.price, 
             event.quantity, 
-            futu_side
+            futu_side,
+            order_type
         )
 
-    def _place_futu_order(self, local_order_id: str, symbol: str, price: float, qty: int, side: str):
+    def _place_futu_order(self, local_order_id: str, symbol: str, price: float, qty: int, side: str, order_type: str):
         futu_symbol = symbol
 
         if symbol.startswith("US."): market_key = "US"
@@ -330,12 +361,22 @@ class FutuBroker(BaseComponent):
         
         aligned_price = round(float(price), 2)
         
+        # 🌟 映射物理订单类型
+        futu_order_type = OrderType.NORMAL
+        if order_type == "MARKET":
+            # 富途部分市场无纯市价单，使用 NORMAL (限价单) 配合现价，等效于市价吃单
+            futu_order_type = OrderType.NORMAL 
+        elif order_type == "LIMIT":
+            futu_order_type = OrderType.NORMAL
+        elif order_type == "STOP":
+            futu_order_type = OrderType.ABSOLUTE_LIMIT
+        
         ret, data = ctx.place_order(
             price=aligned_price,
             qty=qty,
             code=futu_symbol,
             trd_side=side,
-            order_type=OrderType.NORMAL,
+            order_type=futu_order_type,
             trd_env=self.trd_env, 
             fill_outside_rth=False,
         )
@@ -348,11 +389,28 @@ class FutuBroker(BaseComponent):
                 logger.info(f"✅ {market_key} 发单成功 | 本地单号: {local_order_id} -> 券商单号: {futu_order_id}")
         else:
             logger.error(f"❌ {market_key} 发单被拒: {data}")
+            # 🌟 触发拒单通知，帮助资管网关解冻额度
+            action_enum = ActionType.BUY if side == TrdSide.BUY else ActionType.SELL
+            update_evt = OrderUpdateEvent(
+                timestamp=self.context.now_ts, source_plugin="FutuBroker",
+                account_id=str(self.acc_id), order_id=local_order_id, symbol=symbol,
+                action=action_enum, state=OrderState.REJECTED, filled_quantity=0,
+                total_quantity=qty, order_price=aligned_price, message=str(data)
+            )
+            if hasattr(self, 'loop') and not self.loop.is_closed():
+                self.loop.call_soon_threadsafe(self.event_bus.publish, update_evt)
+                
+    # ==========================================
+    # 🧹 盘末对账模块与状态同步引擎
+    # ==========================================
+    async def on_eod_sync(self, event: EODSyncRequestEvent):
+        """响应财务总监的盘末清洗指令"""
+        await asyncio.to_thread(self._sync_account_and_positions, event.market)
 
     # ==========================================
     # 🗄️ v2.0 状态同步引擎 (State Synchronization)
     # ==========================================
-    def _sync_account_and_positions(self):
+    def _sync_account_and_positions(self, target_market: str = "ALL"):
         """分离式独立账户 X 光扫描，严格遵循 v2.0 数据库架构"""
         if not self.trd_ctxs: return
 
@@ -360,6 +418,8 @@ class FutuBroker(BaseComponent):
         processed_acc_ids = set()
         
         for market, ctx in self.trd_ctxs.items():
+            if target_market != "ALL" and market != target_market: continue
+            
             ret_acc_list, data_acc_list = ctx.get_acc_list()
             
             if ret_acc_list != RET_OK or data_acc_list.empty:

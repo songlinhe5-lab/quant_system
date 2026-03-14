@@ -71,6 +71,7 @@ class OrderRequestEvent(BaseEvent):
     source_signal_id: Optional[str] = None  # 父级 AI 决策的 Signal ID
     quantity: int = 0                       # 凯利引擎计算出的精确股数
     order_type: str = "MARKET"              # 订单类型
+    limit_price: Optional[float] = None     # 限价单的价格
     rationale: str = ""                     # 资金分配理由 
 
 # ==========================================

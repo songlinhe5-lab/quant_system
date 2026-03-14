@@ -8,7 +8,7 @@ from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 # 注意：业务事件从 domain_events 导入，核心事件从 models 导入
 from src.core.models import (
-    AccountSyncEvent, FillEvent, PortfolioSnapshotEvent, TickEvent, 
+    AccountSyncEvent, FillEvent, OrderEvent, OrderState, OrderUpdateEvent, PortfolioSnapshotEvent, TickEvent, 
     ActionType, PositionSyncEvent
 )
 from src.plugins.domain_events import SubscribeRequestEvent
@@ -22,6 +22,9 @@ class MemoryPortfolio(BaseComponent):
     1. 维护全系统唯一鲜活的内存账本 (L1 状态机)。
     2. 彻底剥离数据库读写逻辑（存储逻辑已转移至 DataRecorder 旁路监听）。
     3. 响应业务组件(如 AIAgentStrategy) 的索取请求，提供零延迟状态对齐。
+    4. 引入资金/持仓冻结机制，在发单瞬间锁定额度，彻底防御超买超卖。
+    5. 追踪订单微观状态机 (OrderUpdateEvent)，安全解冻被拒/撤单资金。
+    6. 支持长效限价单/止损单的精确释放：记录原始委托价，防范滑点与低价成交造成的资金永久锁死。
     """
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("MemoryPortfolio", {})
@@ -30,6 +33,12 @@ class MemoryPortfolio(BaseComponent):
         self.account_data: Dict[str, Any] = {}          # 包含 cash, total_assets 等
         self.positions: Dict[str, int] = {}             # 持仓字典 {symbol: qty}
         self.current_prices: Dict[str, float] = {}      # 最新成交价缓存
+                
+        # 🔒 冻结账本：用于控制挂单途中的物理敞口
+        self.frozen_positions: Dict[str, int] = {}      # 挂出卖单但尚未成交的股票数
+        
+        # 🌟 订单委托价缓存：用于精准解冻限价单资金
+        self.order_price_cache: Dict[str, float] = {}   # {local_order_id: original_price}
         
         self.fee_engine = FeeEngine()
 
@@ -51,9 +60,11 @@ class MemoryPortfolio(BaseComponent):
         # 4. 🌟 核心：响应业务层的拉取请求 (The RPC Responder)
         self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
         
-        logger.info("💼 资管状态网关已启动 | 模式: 纯内存极速同步 | 数据库存储: 走总线旁路")
+        logger.info("💼 资管状态网关启动 | 启用订单微观状态机与硬核资金冻结锁。")
 
     async def shutdown(self) -> None:
+        if self.context.portfolio is self:
+            self.context.portfolio = None
         logger.info("💼 资管状态网关安全下线。")
         
     # ==========================================
@@ -73,13 +84,58 @@ class MemoryPortfolio(BaseComponent):
 
     @property
     def global_buying_power(self) -> float:
-        """获取全域可用购买力"""
-        # 富途返回购买力一般为 power，没有则降级为 cash
-        return float(self.account_data.get("power", self.account_data.get("cash", 0.0)))
+        """🌟 真实购买力 = 可用现金 - 挂单冻结现金"""
+        cash = float(self.account_data.get("cash", 0.0))
+        frozen = float(self.account_data.get("frozen_cash", 0.0))
+        return max(0.0, cash - frozen)
 
     def get_global_symbol_qty(self, symbol: str) -> int:
-        """快速查询单一标的的全域持有量"""
-        return self.positions.get(symbol, 0)
+        """🌟 真实可卖数量 = 总持仓 - 挂单冻结持仓"""
+        total_qty = self.positions.get(symbol, 0)
+        frozen_qty = self.frozen_positions.get(symbol, 0)
+        return max(0, total_qty - frozen_qty)
+    
+        # ==========================================
+    # 🔒 订单生命周期管理：冻结、解冻与清算
+    # ==========================================
+    async def on_order_submitted(self, event: OrderEvent):
+        """
+        [意图拦截] 风控通过并发单的瞬间，立刻在内存里冻结额度，防止后续 Tick 触发重复发单。
+        """
+        symbol, qty, price = event.symbol, event.quantity, event.price
+        
+        # 🌟 记忆委托时的申报价格，防范后续低价成交导致解冻不全
+        if event.event_id:
+            self.order_price_cache[event.event_id] = price
+        
+        if event.action == ActionType.BUY:
+            frozen_amount = qty * price
+            self.account_data["frozen_cash"] = self.account_data.get("frozen_cash", 0.0) + frozen_amount
+            logger.info(f"🔒 [资产冻结] 发射 {symbol} 买单，抢占冻结资金: ${frozen_amount:,.2f}")
+        else:
+            self.frozen_positions[symbol] = self.frozen_positions.get(symbol, 0) + qty
+            logger.info(f"🔒 [资产冻结] 发射 {symbol} 卖单，抢占冻结持仓: {qty} 股")
+
+    async def on_order_update(self, event: OrderUpdateEvent):
+        """
+        [状态追溯] 当底层券商反馈订单被撤销、拒绝或失败时，释放未成交部分的冻结额度。
+        """
+        # 🌟 无论是失败还是彻底成交，到达终态时清理价格缓存，防止内存泄漏
+        if event.state in [OrderState.CANCELLED, OrderState.REJECTED, OrderState.FAILED, OrderState.FILLED]:
+            self.order_price_cache.pop(event.order_id, None)
+            
+        if event.state in [OrderState.CANCELLED, OrderState.REJECTED, OrderState.FAILED]:
+            unfilled_qty = event.total_quantity - event.filled_quantity
+            if unfilled_qty > 0:
+                if event.action == ActionType.BUY:
+                    unfrozen_amount = unfilled_qty * event.order_price
+                    current_frozen = self.account_data.get("frozen_cash", 0.0)
+                    self.account_data["frozen_cash"] = max(0.0, current_frozen - unfrozen_amount)
+                    logger.warning(f"🔓 [资产解冻] 订单 {event.state.name} | 释放 {event.symbol} 资金: ${unfrozen_amount:,.2f}")
+                else:
+                    current_frozen = self.frozen_positions.get(event.symbol, 0)
+                    self.frozen_positions[event.symbol] = max(0, current_frozen - unfilled_qty)
+                    logger.warning(f"🔓 [资产解冻] 订单 {event.state.name} | 释放 {event.symbol} 持仓: {unfilled_qty} 股")
 
     # ==========================================
     # 📡 业务交互层：响应 AI 大脑或风控的索取请求
@@ -111,7 +167,12 @@ class MemoryPortfolio(BaseComponent):
     # ==========================================
     async def on_account_sync(self, event: AccountSyncEvent):
         """接收底层的绝对资金真理，校准内存"""
+        # 🌟 避免冲掉我们在盘中努力维护的 frozen_cash
+        current_frozen = self.account_data.get("frozen_cash", 0.0)
         self.account_data = event.account_data
+        if "frozen_cash" not in self.account_data:
+            self.account_data["frozen_cash"] = current_frozen
+            
         logger.debug(f"🏦 [内存同步] 账户资金已对齐: {self.account_data.get('account_id')}")
 
     async def on_position_sync(self, event: PositionSyncEvent):
@@ -145,18 +206,32 @@ class MemoryPortfolio(BaseComponent):
         
         # 2. 内存物理结算
         gross_value = price * qty
-        current_cash = self.account_data.get("cash", 0.0)
+        
+        # 🌟 核心修复：获取该单下单时的原始委托价，如果找不到则以本次成交价兜底
+        original_order_price = self.order_price_cache.get(event.order_id, price)
+        frozen_to_release = original_order_price * qty
         
         if action == ActionType.BUY:
-            net_flow = -(gross_value + fee_result.total_fee)
+            net_flow = gross_value + fee_result.total_fee
+            # 扣除真实的可用现金
+            self.account_data["cash"] = self.account_data.get("cash", 0.0) - net_flow
+            
+            # 🌟 精准解冻：以原始委托价解冻，完美处理限价单以更低价格成交的“差额滑点”问题
+            current_frozen = self.account_data.get("frozen_cash", 0.0)
+            self.account_data["frozen_cash"] = max(0.0, current_frozen - frozen_to_release)
+            
+            # 正式划拨头寸
             self.positions[symbol] = self.positions.get(symbol, 0) + qty
         else: # SELL
             net_flow = gross_value - fee_result.total_fee
+            # 真实持仓减少
             self.positions[symbol] = self.positions.get(symbol, 0) - qty
+            # 解除占用的预冻结头寸
+            self.frozen_positions[symbol] = max(0, self.frozen_positions.get(symbol, 0) - qty)
+            self.account_data["cash"] = self.account_data.get("cash", 0.0) + net_flow
+            
             if self.positions[symbol] <= 0: 
                 self.positions.pop(symbol, None)
-
-        self.account_data["cash"] = current_cash + net_flow
         logger.debug(f"🧾 [内存增量更新] {symbol} {action.name} 成交，现金变动: {net_flow:,.2f}")
 
     async def on_tick(self, event: TickEvent):
