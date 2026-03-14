@@ -542,7 +542,16 @@ class AIAgentStrategy(BaseComponent):
             "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), heavily lean towards HOLD or SELL.\n"
             "2. If Breakout_Sniper reports a massive volume surge matching the trend, assign high confidence to BUY.\n"
             "3. If System Memory warns of a previous loss in a similar pattern, strictly override to HOLD.\n"
-            "You MUST output strictly in JSON format: {\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"<brief synthesis of the debate>\", \"confidence\": <0-100>}"
+            "You MUST output strictly in JSON format:\n"
+            "{\n"
+            "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
+            "  \"reason\": \"<brief synthesis>\",\n"
+            "  \"confidence\": <0-100>,\n"
+            "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
+            "  \"limit_price\": <float, 0 if MARKET>,\n"
+            "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
+            "  \"algo_duration\": <seconds, e.g., 1800 for 30 minutes if TWAP>\n"
+            "}"
         )
         
         user_prompt = f"Asset: {symbol}\n{debate_context}\n[System Memory Feedback]: {memory if memory else 'None'}"
@@ -584,6 +593,7 @@ class AIAgentStrategy(BaseComponent):
         action_str = str(decision.get("action", "HOLD")).upper()
         reason = str(decision.get("reason", "No reason provided"))
         order_type = str(decision.get("order_type", "MARKET")).upper()
+        algo_name = str(decision.get("algo_name", "NONE")).upper()
         
         try: confidence = float(decision.get("confidence", 0.0))
         except ValueError: confidence = 0.0
@@ -591,14 +601,19 @@ class AIAgentStrategy(BaseComponent):
         try: limit_price = float(decision.get("limit_price", 0.0))
         except ValueError: limit_price = 0.0
         
+        try: algo_duration = int(decision.get("algo_duration", 0))
+        except ValueError: algo_duration = 0
+        
         decision_color = "🟢" if action_str == "BUY" else "🔴" if action_str == "SELL" else "⚪"
         curr_price = features.get("current_price", 0.0)
+        
+        algo_log = f" [冰山模式: {algo_name}]" if algo_name != "NONE" else ""
         
         logger.info(
             f"🧠 [ 意识流转译 | 标的: {symbol} ]\n"
             f"   ├─ 潜意识置信度: {confidence}%\n"
             f"   ├─ 逻辑推理回放: 「{reason}」\n"
-            f"   └─ 最终神经指令: {decision_color} 执行 {action_str} [{order_type}] 协议"
+            f"   └─ 最终神经指令: {decision_color} 执行 {action_str} [{order_type}]{algo_log} 协议"
         )
         
         if action_str in ["BUY", "SELL"] and confidence >= 70.0:
@@ -635,7 +650,9 @@ class AIAgentStrategy(BaseComponent):
                 rationale=json.dumps({"reason": reason, "features": features}, ensure_ascii=False),
                 price=curr_price,
                 order_type=order_type,
-                limit_price=limit_price if order_type == "LIMIT" and limit_price > 0 else curr_price
+                limit_price=limit_price if order_type == "LIMIT" and limit_price > 0 else curr_price,
+                algo_name=algo_name,
+                algo_duration=algo_duration
             )
             self.event_bus.publish(sig)
             logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} {order_type} 信号出膛！")

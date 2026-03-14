@@ -56,7 +56,7 @@
   [x] 在 `FutuBroker` 中实现定时/触发式账户查询机制，并发布同步事件。
   [x] 改造 `MemoryPortfolio`，实现 `on_account_sync` 监听器，执行账本强覆盖与误差 (Drift) 计算。
   [x] 将 `MemoryPortfolio` 的实例引用安全地挂载到 `SystemContext` 中，使得 `RiskManager` 可以快速、无延迟地读取当前持仓快照，以配合规则验证。
-[.......] 3.9 订单生命周期与复杂微观执行 (Order Lifecycle & Micro-structure)
+[x] 3.9 订单生命周期与复杂微观执行 (Order Lifecycle & Micro-structure)
 痛点：目前我们只处理了最简单的市价单 (Market Order)，且假设一击必中。如果在真实盘口遇到部分成交 (Partial Fill)、挂单被拒 (Rejected) 或停牌撤单 (Canceled)，系统账本会立刻错乱。
 演进：引入高级订单类型（跟踪止损 Trailing Stop、限价单 Limit Order），并建立完整的订单状态机 (Pending -> Submitted -> PartialFilled -> Filled/Canceled)。
 

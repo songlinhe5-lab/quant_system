@@ -26,7 +26,7 @@ from src.core.models import TickEvent, NotificationEvent
 from src.plugins.strategies.macro_regime_engine import MacroRegimeEngine
 from src.plugins.scheduler.task_scheduler import TaskScheduler
 
-VERSION = "v0.6.5"
+VERSION = "v0.7.0"
 
 # ==========================================
 # 🛡️ 日志系统配置 (维持渗透式设计)

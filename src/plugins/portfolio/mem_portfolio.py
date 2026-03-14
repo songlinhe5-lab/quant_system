@@ -102,6 +102,10 @@ class MemoryPortfolio(BaseComponent):
         """
         [意图拦截] 风控通过并发单的瞬间，立刻在内存里冻结额度，防止后续 Tick 触发重复发单。
         """
+        # 🌟 算法母单仅为拆单意图，不进行全额物理冻结 (采用子单 JIT 实时物理冻结策略)
+        if getattr(event, 'algo_name', 'NONE') != "NONE":
+            logger.info(f"🧊 [算法母单过滤] 侦测到冰山算法意图 {event.event_id}，跳过全额资金冻结，交由切片子单实施 JIT 锁资。")
+            return
         symbol, qty, price = event.symbol, event.quantity, event.price
         
         # 🌟 记忆委托时的申报价格，防范后续低价成交导致解冻不全

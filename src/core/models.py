@@ -110,7 +110,9 @@ class SignalEvent(BaseEvent):
     rationale: str = ""                   
     price: float = 0.0  
     order_type: str = "MARKET"  # 新增字段：订单类型
-    limit_price: Optional[float] = None  # 新增字段：限价单价格
+    limit_price: float = 0.0  # 新增字段：限价单价格
+    algo_name: str = "NONE"
+    algo_duration: int = 0  # 新增字段：算法执行时长（秒）
 
 @dataclass(kw_only=True)
 class OrderEvent(BaseEvent):
@@ -123,6 +125,9 @@ class OrderEvent(BaseEvent):
     price: float = 0.0  
     broker_order_id: Optional[str] = None
     order_type: str = "MARKET"
+    algo_name: str = "NONE"
+    algo_duration: int = 0  # 新增字段：算法执行时长（秒）
+    parent_order_id: str = ""
     
 @dataclass(kw_only=True)
 class OrderUpdateEvent(BaseEvent):
