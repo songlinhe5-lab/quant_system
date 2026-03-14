@@ -36,12 +36,21 @@ load_local_css("style.css")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = os.path.join(PROJECT_ROOT, "data", "quant_system.db")
 
+# 🌟 动态读取 YAML 配置文件
+@st.cache_data(ttl=10)
+def load_system_config():
+    try:
+        with open("../config.yaml", "r", encoding="utf-8") as f:
+            return yaml.safe_load(f)
+    except Exception as e:
+        return {}
+
 # ==========================================
 # 💽 数据萃取与清洗引擎 (全面动态适配多账户)
 # ==========================================
 @st.cache_data(ttl=2)
 def get_available_accounts():
-    """获取所有账户，并补充资产明细字段以供单行卡片展示"""
+    """获取所有账户，并挂钩 YAML 进行第一层白名单过滤"""
     try:
         conn = sqlite3.connect(DB_PATH)
         df = pd.read_sql_query(
@@ -49,18 +58,17 @@ def get_available_accounts():
             conn
         )
         conn.close()
+        
+        # 🌟 核心过滤：左侧栏可选范围挂钩 YAML 配置
+        config = load_system_config()
+        display_accounts = config.get("system", {}).get("display_accounts", [])
+        if display_accounts and not df.empty:
+            display_accounts_str = [str(acc) for acc in display_accounts]
+            df = df[df['account_id'].astype(str).isin(display_accounts_str)]
+            
         return df
     except Exception:
         return pd.DataFrame()
-
-# 🌟 新增：动态读取 YAML 配置文件
-@st.cache_data(ttl=10)
-def load_system_config():
-    try:
-        with open("config.yaml", "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
-    except Exception as e:
-        return {}
 
 @st.cache_data(ttl=2)
 def load_accounts():
@@ -69,11 +77,9 @@ def load_accounts():
         df = pd.read_sql_query("SELECT * FROM broker_accounts", conn)
         conn.close()
         
-        # 🌟 核心过滤：按 config.yaml 指定的账户展示
         config = load_system_config()
         display_accounts = config.get("system", {}).get("display_accounts", [])
         if display_accounts and not df.empty:
-            # 强制转换为字符串比对，防止整数与字符串混淆
             display_accounts_str = [str(acc) for acc in display_accounts]
             df = df[df['account_id'].astype(str).isin(display_accounts_str)]
             
@@ -88,7 +94,6 @@ def load_positions():
         df = pd.read_sql_query("SELECT * FROM account_positions", conn)
         conn.close()
         
-        # 🌟 核心过滤：持仓视图也联动过滤
         config = load_system_config()
         display_accounts = config.get("system", {}).get("display_accounts", [])
         if display_accounts and not df.empty:
@@ -103,7 +108,6 @@ def load_positions():
 def load_current_kpi(selected_accounts: tuple):
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 🌟 修复：如果未选定特定账户，兜底抓取全宇宙总资产，拒绝致盲
         if not selected_accounts:
             query = "SELECT SUM(total_assets) as total, SUM(cash) as cash, SUM(positions_val) as pos_val FROM broker_accounts"
             df = pd.read_sql_query(query, conn)
@@ -124,7 +128,6 @@ def load_account_history(selected_accounts: tuple):
     try:
         conn = sqlite3.connect(DB_PATH)
         
-        # 🌟 修复：支持全局视图
         if not selected_accounts:
             query_agg = "SELECT timestamp, SUM(total_assets) as total_assets FROM account_history GROUP BY timestamp ORDER BY timestamp"
             df_agg = pd.read_sql_query(query_agg, conn)
@@ -168,7 +171,6 @@ def load_account_history(selected_accounts: tuple):
 def load_active_holdings(selected_accounts: tuple) -> dict:
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 🌟 修复：支持全局视图
         if not selected_accounts:
             query = "SELECT symbol, SUM(qty) as current_qty FROM account_positions GROUP BY symbol HAVING current_qty > 0"
             df = pd.read_sql_query(query, conn)
@@ -203,12 +205,10 @@ def load_ai_memory():
     except Exception:
         return pd.DataFrame()
 
-# 🌟 新增与修复：读取真实的券商成交流水 (Trade Ledger)
 @st.cache_data(ttl=2)
 def load_trade_ledger(selected_accounts: tuple):
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 🌟 修复：取消粗暴拦截。如果没有选定特定账户，显示全局流水，防止因 account_id 匹配不上而盲目隐藏交易
         if not selected_accounts: 
             query = "SELECT order_id, account_id, symbol, action, price, qty, commission, timestamp FROM trade_ledger ORDER BY timestamp DESC LIMIT 50"
             df = pd.read_sql_query(query, conn)
@@ -226,12 +226,10 @@ def load_trade_ledger(selected_accounts: tuple):
     except Exception as e:
         return pd.DataFrame()
 
-# 🌟 新增：读取全域落地的市场新闻情报
 @st.cache_data(ttl=5)
 def load_market_news():
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 🌟 增加读取 translated_title 和 translated_content
         query = "SELECT symbol, title, content, translated_title, translated_content, source, published_ts FROM market_news ORDER BY published_ts DESC LIMIT 100"
         df = pd.read_sql_query(query, conn)
         conn.close()
@@ -313,7 +311,7 @@ if not accounts_df.empty:
         options=acc_options,
         default=default_accs,  
         format_func=format_acc,
-        help="留空则展现全宇宙所有底仓与交易流水"
+        help="留空则展现您配置授权下的全部账户底仓与交易流水"
     )
     
     st.sidebar.markdown("---")
@@ -329,11 +327,14 @@ else:
 st.title("🌌 QUANT EMPIRE | GLOBAL TELEMETRY HUD")
 st.markdown("<span class='text-muted'>实时监控 DeepSeek 跨洋异构交易网络的心跳与资产状态。</span>", unsafe_allow_html=True)
 
-kpi_data = load_current_kpi(tuple(selected_acc_ids))
-df_account_agg, df_account_ind, first_asset_today = load_account_history(tuple(selected_acc_ids))
-current_positions = load_active_holdings(tuple(selected_acc_ids))
+# 🌟 全局穿透防护：若侧边栏为空，则使用 YAML 中白名单过滤后的全部账户，防止查出隐藏空壳账户
+effective_acc_ids = selected_acc_ids if selected_acc_ids else (accounts_df['account_id'].tolist() if not accounts_df.empty else ['__EMPTY__'])
+
+kpi_data = load_current_kpi(tuple(effective_acc_ids))
+df_account_agg, df_account_ind, first_asset_today = load_account_history(tuple(effective_acc_ids))
+current_positions = load_active_holdings(tuple(effective_acc_ids))
 df_memory = load_ai_memory() 
-df_trades = load_trade_ledger(tuple(selected_acc_ids))
+df_trades = load_trade_ledger(tuple(effective_acc_ids))
 
 # ------------------------------------------
 # 1. 战区顶层雷达 (Global KPI Metrics)
@@ -359,7 +360,6 @@ if show_account_cards and selected_acc_ids and not accounts_df.empty:
     st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
     acc_cols = st.columns(len(selected_acc_ids))
     for i, acc_id in enumerate(selected_acc_ids):
-        # 防护：确保 account_id 确实存在于 accounts_df 中
         acc_info_df = accounts_df[accounts_df['account_id'] == acc_id]
         if acc_info_df.empty: continue
         acc_info = acc_info_df.iloc[0]
@@ -393,14 +393,21 @@ col_chart, col_feed = st.columns([2.5, 1])
 with col_chart:
     st.markdown("### 📈 ALPHA NAV DYNAMICS & ATTRIBUTION")
     
-    target_pool = {
-        "NO ATTRIBUTION (NAV ONLY)": "NONE", 
-        "🇺🇸 NVIDIA": "US.NVDA", "🇺🇸 TESLA": "US.TSLA", "🇺🇸 APPLE": "US.AAPL",
-        "🇭🇰 TENCENT": "HK.00700", "🇭🇰 MEITUAN": "HK.03690", "🇭🇰 CHINA LIT": "HK.00772"
-    }
+    # 🌟 动态归因挂钩：自动读取 config.yaml 里的 watch_list
+    system_config = load_system_config()
+    watch_list = system_config.get("system", {}).get("watch_list", [])
+    target_pool = { "NO ATTRIBUTION (NAV ONLY)": "NONE" }
+    
+    for sym in watch_list:
+        if sym.startswith("US."):
+            target_pool[f"🇺🇸 {sym.split('.')[-1]}"] = sym
+        elif sym.startswith("HK."):
+            target_pool[f"🇭🇰 {sym.split('.')[-1]}"] = sym
+        else:
+            target_pool[sym] = sym
+            
     selected_name = st.radio("🔍 波动归因 (Volatility Attribution):", list(target_pool.keys()), horizontal=True)
     
-    # 🌟 曲线图防空网：强行补兜底点
     if df_account_agg.empty and current_total > 0:
         tz_utc_8 = timezone(timedelta(hours=8))
         now = datetime.now(tz_utc_8)
@@ -409,13 +416,11 @@ with col_chart:
     if not df_account_agg.empty:
         fig = make_subplots(specs=[[{"secondary_y": True}]])
         
-        # 🟢 主轴
         fig.add_trace(go.Scatter(
             x=df_account_agg['datetime'], y=df_account_agg['total_assets'], mode='lines+markers',
             line=dict(color='#2962FF', width=4), marker=dict(size=8), name='🌐 合并聚合净值 (Aggregated)'
         ), secondary_y=False)
         
-        # 📊 拆分图表透视
         if show_individual_curves and not df_account_ind.empty:
             colors = ['#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4']
             for i, acc_id in enumerate(selected_acc_ids):
@@ -427,7 +432,6 @@ with col_chart:
                         marker=dict(size=5), name=f'💳 账户 {acc_id}'
                     ), secondary_y=False)
         
-        # 🟡 副轴: 个股走势归因
         if selected_name != "NO ATTRIBUTION (NAV ONLY)":
             sym = target_pool[selected_name]
             df_stock = load_stock_intraday(sym)
@@ -438,12 +442,10 @@ with col_chart:
                     line=dict(color='#F59E0B', width=2, dash='dot'), name=f'{selected_name} Price'
                 ), secondary_y=True)
         
-        # 🌟 修复：防止信号三角消失！
         if not df_memory.empty and not df_account_agg.empty:
             df_signals = df_memory[df_memory['action'].isin(['BUY', 'SELL'])].copy()
             if not df_signals.empty:
                 df_signals = df_signals.sort_values('datetime')
-                # 关键修复：采用 nearest 模式，并且允许向前查找，防止信号发生时间早于第一个记录点时被置为 NaN 消失！
                 merged_signals = pd.merge_asof(
                     df_signals, 
                     df_account_agg[['datetime', 'total_assets']], 
@@ -451,7 +453,6 @@ with col_chart:
                     direction='nearest' 
                 )
                 
-                # 终极兜底：哪怕由于时空扭曲还是没配上，强行赋予当前资产作为 Y 轴坐标！
                 merged_signals['total_assets'] = merged_signals['total_assets'].fillna(current_total if current_total > 0 else 100000)
 
                 buys = merged_signals[merged_signals['action'] == 'BUY']
@@ -462,9 +463,8 @@ with col_chart:
                 if not sells.empty:
                     fig.add_trace(go.Scatter(x=sells['datetime'], y=sells['total_assets'], mode='markers', name='SELL SIGNAL', marker=dict(symbol='triangle-down', size=16, color='#EF4444')), secondary_y=False)
 
-        # 图表主题自适应
         y_min, y_max = df_account_agg['total_assets'].min() * 0.995, df_account_agg['total_assets'].max() * 1.005
-        if y_min == y_max: # 防止单点死锁
+        if y_min == y_max: 
             y_min, y_max = y_min * 0.9, y_max * 1.1
             
         fig.update_layout(
@@ -583,24 +583,19 @@ with tab3:
     
     df_news = load_market_news()
     if not df_news.empty:
-        # 按照股票代码进行分组
         grouped = df_news.groupby('symbol')
         
         for symbol, group in grouped:
-            # 提取该标的最新的一条新闻时间作为折叠面板摘要
             latest_time = group.iloc[0]['time_str']
             
-            # 使用手风琴控件 (Expander) 优雅折叠
             with st.expander(f"📌 {symbol} | 截获 {len(group)} 条最新情报 (最后活跃: {latest_time})", expanded=True):
                 for _, row in group.iterrows():
-# 🌟 优先展示翻译标题，如果为空则降级为原标题
                     display_title = row['translated_title'] if pd.notna(row.get('translated_title')) and row.get('translated_title') else row['title']
                     st.markdown(f"**{display_title}**")
                     st.caption(f"🕒 {row['time_str']} &nbsp;&nbsp;|&nbsp;&nbsp; 📡 来源: `{row['source']}`")
                     
                     display_content = row['translated_content'] if pd.notna(row.get('translated_content')) and row.get('translated_content') else row['content']
                     
-                    # 🌟 展示中文正文
                     if display_content and str(display_content) != 'nan' and display_content != display_title:
                         st.markdown(
                             f"<div style='background-color: var(--secondary-background-color); padding: 10px; border-radius: 5px; font-size: 0.9em; border-left: 3px solid #10B981; color: var(--text-color); margin-bottom: 8px;'>"
@@ -608,7 +603,6 @@ with tab3:
                             unsafe_allow_html=True
                         )
                     
-                    # 🌟 杀手级体验：如果是一篇经过翻译的英文文章，允许折叠查看原文
                     if pd.notna(row.get('title')) and row['title'] != display_title:
                         with st.expander("🌍 查看英文原文 (Original Text)"):
                             st.markdown(f"**{row['title']}**")
