@@ -49,13 +49,13 @@
 [x] 3.7 凯利公式与动态资产配置 (Dynamic Kelly Sizing)
 痛点：固定数量买入模式极度缺乏资金效率。
 演进：根据 AI 的“置信度”及策略历史胜率/盈亏比，动态套用凯利公式（$f^* = \frac{bp - q}{b}$）或马科维茨模型计算最优注码。极高胜率重拳出击，模糊机会轻仓试错。
-[ ] 3.8 盘末绝对对账与审计守护 (EOD Reconciliation & Settlement)
+[x] 3.8 盘末绝对对账与审计守护 (EOD Reconciliation & Settlement)
 痛点：长期运行导致的微小滑点和网络舍入误差会引发“账本漂移”。
 演进：每日凌晨自动下载券商官方日结单，与本地 SQLite 逐笔哈希比对。自动生成平账补丁 (Adjustment Entry)，确保次日开盘前账本 100% 绝对纯净。
-  [ ] 定义 `AccountSyncEvent` 数据模型。
-  [ ] 在 `FutuBroker` 中实现定时/触发式账户查询机制，并发布同步事件。
-  [ ] 改造 `MemoryPortfolio`，实现 `on_account_sync` 监听器，执行账本强覆盖与误差 (Drift) 计算。
-  [ ] 将 `MemoryPortfolio` 的实例引用安全地挂载到 `SystemContext` 中，使得 `RiskManager` 可以快速、无延迟地读取当前持仓快照，以配合规则验证。
+  [x] 定义 `AccountSyncEvent` 数据模型。
+  [x] 在 `FutuBroker` 中实现定时/触发式账户查询机制，并发布同步事件。
+  [x] 改造 `MemoryPortfolio`，实现 `on_account_sync` 监听器，执行账本强覆盖与误差 (Drift) 计算。
+  [x] 将 `MemoryPortfolio` 的实例引用安全地挂载到 `SystemContext` 中，使得 `RiskManager` 可以快速、无延迟地读取当前持仓快照，以配合规则验证。
 [ ] 3.9 订单生命周期与复杂微观执行 (Order Lifecycle & Micro-structure)
 痛点：目前我们只处理了最简单的市价单 (Market Order)，且假设一击必中。如果在真实盘口遇到部分成交 (Partial Fill)、挂单被拒 (Rejected) 或停牌撤单 (Canceled)，系统账本会立刻错乱。
 演进：引入高级订单类型（跟踪止损 Trailing Stop、限价单 Limit Order），并建立完整的订单状态机 (Pending -> Submitted -> PartialFilled -> Filled/Canceled)。
@@ -88,7 +88,7 @@
 [x] 5.1 AI 意识流执行中枢 (AIAgentStrategy)：漏斗式唤醒器（时间+异动双轨驱动），解析大模型意图并生成 SignalEvent。
 [x] 5.2 深度特征工程引擎 (Feature Engine)：将 Tick 转化为 SMA 多空排列、动量、成交量激增比 (Volume Surge) 等高维金融语义特征。
 [x] 5.3 AI Skill 原子工具箱 (Agentic Tools)：为模型配备外部工具（如 get_financial_report, search_macro_news），实现从被动预测向主动投研的 Agent 跨越。
-  [ ] 5.3.1 异构情报分析员 (Heterogeneous Agents):
+  [x] 5.3.1 异构情报分析员 (Heterogeneous Agents):
   EarningsHacker: 接入财报日历，自动解析 PDF 财报与预期差。
   MacroVigilante: 实时监控宏观指标，对冲流动性风险。
 [x] 5.4 决策血缘审计台 (Auditor)：将 AI 的 Prompt、隐层思维与最终实际盈亏关联入库，沉淀私有量化语料。

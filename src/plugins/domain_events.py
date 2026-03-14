@@ -151,3 +151,11 @@ class ToolExecutionRequestEvent(BaseEvent):
     tool_name: str
     arguments: Dict[str, Any]
     correlation_id: str     # 用于将结果回调给正确的探员
+    
+@dataclass(kw_only=True)
+class EODSyncRequestEvent(BaseEvent):
+    """
+    盘末绝对对账与审计请求 (EOD Reconciliation)
+    用于触发底层网关拉取券商真实资产快照，强行覆盖本地内存。
+    """
+    market: str             # 目标清算市场: "HK", "US", 或 "ALL"
