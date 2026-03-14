@@ -56,6 +56,8 @@ class DataRecorder(BaseComponent):
                 "symbol": event.symbol,
                 "title": event.title,
                 "content": event.content,
+                "translated_title": event.translated_title,       # 🌟 获取翻译字段
+                "translated_content": event.translated_content,   # 🌟 获取翻译字段
                 "source": getattr(event, 'source', 'Unknown'),
                 "published_ts": getattr(event, 'published_ts', self.context.now_ts)
             }

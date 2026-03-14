@@ -41,7 +41,9 @@ class AKShareNewsParser:
                 title=title,
                 content=content[:800], 
                 source="EastMoney(AKShare)",
-                published_ts=published_ts 
+                published_ts=published_ts,
+                translated_title=title,          # 🌟 东方财富直接在此填入中文
+                translated_content=content[:800] # 🌟 东方财富直接在此填入中文 
             )
             
             # 挂载哈希供查重

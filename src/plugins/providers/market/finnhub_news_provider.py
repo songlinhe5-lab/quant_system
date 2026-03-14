@@ -35,9 +35,10 @@ class FinnhubNewsProvider(BaseComponent):
         self._polling_task = None
         self.seen_news_ids: List[str] = []
         
-        # 🌟 挂载翻译引擎大模型凭证
+        # 🌟 挂载翻译引擎大模型凭证 (Gemini 优先，DeepSeek 兜底)
+        self.gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
         self.llm_api_key = os.getenv("DEEPSEEK_API_KEY", "")
-        self.llm_api_url = "https://api.deepseek.com/chat/completions" 
+        self.llm_api_url = "https://api.deepseek.com/chat/completions"
         
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
         self.cache_file = os.path.join(project_root, "data", "finnhub_news_state.json")
@@ -102,26 +103,66 @@ class FinnhubNewsProvider(BaseComponent):
             self._polling_task = asyncio.create_task(self._news_polling_loop())
     
     async def _translate_to_chinese(self, text: str, session: aiohttp.ClientSession) -> str:
-        """异步调用 DeepSeek 进行极速神经汉化"""
-        if not self.llm_api_key or not text.strip():
+        """异步调用大模型进行极速神经汉化 (Gemini -> DeepSeek 降级模式)"""
+        if not text.strip():
             return text
             
-        headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
-        payload = {
-            "model": "deepseek-chat",
-            "messages": [
-                {"role": "system", "content": "你是一个专业的金融同传翻译员。请将以下英文财经新闻标题或摘要翻译成流畅的中文。只返回中文翻译结果，不要任何解释。"},
-                {"role": "user", "content": text}
-            ],
-            "temperature": 0.1
-        }
-        try:
-            async with session.post(self.llm_api_url, headers=headers, json=payload, timeout=8) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    return data["choices"][0]["message"]["content"].strip()
-        except Exception as e:
-            logger.debug(f"神经翻译断链，回退至纯文本: {e}")
+        system_prompt = "你是一个专业的金融同传翻译员。请将以下英文财经新闻标题或摘要翻译成流畅的中文。只返回中文翻译结果，不要任何解释。"
+        timeout = aiohttp.ClientTimeout(total=8)
+
+        # ----------------------------------------------------
+        # 优先通道：Gemini 翻译 (快且额度高)
+        # ----------------------------------------------------
+        if self.gemini_api_key:
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
+            gemini_payload = {
+                "contents": [{
+                    "parts": [{"text": f"System Instruction: {system_prompt}\n\nContent to translate:\n{text}"}]
+                }],
+                "generationConfig": {
+                    "temperature": 0.1
+                }
+            }
+            try:
+                async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        candidates = data.get("candidates", [])
+                        if candidates:
+                            res_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                            if res_text:
+                                return res_text.strip()
+                    else:
+                        logger.debug(f"⚠️ Gemini 翻译响应异常 (状态码: {resp.status})，触发降级保护...")
+            except Exception as e:
+                logger.debug(f"⚠️ Gemini 翻译网络断链 ({type(e).__name__})，触发降级保护...")
+
+        # ----------------------------------------------------
+        # 兜底通道：DeepSeek 翻译
+        # ----------------------------------------------------
+        if self.llm_api_key:
+            headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
+            ds_payload = {
+                "model": "deepseek-chat",
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": text}
+                ],
+                "temperature": 0.1
+            }
+            try:
+                async with session.post(self.llm_api_url, headers=headers, json=ds_payload, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        return data["choices"][0]["message"]["content"].strip()
+                    else:
+                        logger.debug(f"⚠️ DeepSeek 兜底翻译失败 (状态码: {resp.status})")
+            except Exception as e:
+                logger.debug(f"⚠️ DeepSeek 翻译断链，回退至纯文本：{e}")
+
+        # ----------------------------------------------------
+        # 终极防线：双通道失败，返回原生英文
+        # ----------------------------------------------------
         return text
 
     # ==========================================
@@ -163,18 +204,23 @@ class FinnhubNewsProvider(BaseComponent):
                             self.seen_news_ids.append(news_id)
                             has_new_items = True
                             
-                            # 🌟 [黑科技]: 在向系统广播前，拦截英文并将其超光速汉化
+                            # 🌟 [黑科技]: 保留英文原文给AI，将中文翻译作为附加属性挂载供人类阅读
                             translated_title = await self._translate_to_chinese(ev.title, session)
                             if translated_title and translated_title != ev.title:
-                                ev.title = f"🇨🇳 [汉化] {translated_title}"
-                                # 对于摘要，如果太长我们一并翻译
+                                ev.translated_title = f"🇨🇳 [汉化] {translated_title}"
                                 if ev.content:
-                                    ev.content = await self._translate_to_chinese(ev.content, session)
-                                    
+                                    ev.translated_content = await self._translate_to_chinese(ev.content, session)
+                                else:
+                                    ev.translated_content = ""
+                            else:
+                                ev.translated_title = ev.title
+                                ev.translated_content = ev.content
+                            
                             self.event_bus.publish(ev)
-                            # 🌟 优化：将时间戳格式化为直观的字符串展示
+                            
+                            # 🌟 优化：终端日志显示中文，Event 原属性保留英文
                             pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')
-                            logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {ev.title}")
+                            logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {getattr(ev, 'translated_title', ev.title)}")
 
                     except ConnectionRefusedError:
                         logger.warning("⏳ [英文雷达] 触发 Finnhub 限流，退避 30 秒...")

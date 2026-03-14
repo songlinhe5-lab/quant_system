@@ -304,6 +304,8 @@ class DatabaseManager:
                     news_data.get('symbol'),
                     news_data.get('title'),
                     news_data.get('content', ''),
+                    news_data.get('translated_title', ''),     # 🌟 新增
+                    news_data.get('translated_content', ''),   # 🌟 新增
                     news_data.get('source', 'Unknown'),
                     news_data.get('published_ts', 0.0)
                 ))

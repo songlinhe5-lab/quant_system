@@ -7,6 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+import yaml
 import yfinance as yf
 
 # ==========================================
@@ -50,6 +51,52 @@ def get_available_accounts():
         conn.close()
         return df
     except Exception:
+        return pd.DataFrame()
+
+# 🌟 新增：动态读取 YAML 配置文件
+@st.cache_data(ttl=10)
+def load_system_config():
+    try:
+        with open("config.yaml", "r", encoding="utf-8") as f:
+            return yaml.safe_load(f)
+    except Exception as e:
+        return {}
+
+@st.cache_data(ttl=2)
+def load_accounts():
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        df = pd.read_sql_query("SELECT * FROM broker_accounts", conn)
+        conn.close()
+        
+        # 🌟 核心过滤：按 config.yaml 指定的账户展示
+        config = load_system_config()
+        display_accounts = config.get("system", {}).get("display_accounts", [])
+        if display_accounts and not df.empty:
+            # 强制转换为字符串比对，防止整数与字符串混淆
+            display_accounts_str = [str(acc) for acc in display_accounts]
+            df = df[df['account_id'].astype(str).isin(display_accounts_str)]
+            
+        return df
+    except Exception as e:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=2)
+def load_positions():
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        df = pd.read_sql_query("SELECT * FROM account_positions", conn)
+        conn.close()
+        
+        # 🌟 核心过滤：持仓视图也联动过滤
+        config = load_system_config()
+        display_accounts = config.get("system", {}).get("display_accounts", [])
+        if display_accounts and not df.empty:
+            display_accounts_str = [str(acc) for acc in display_accounts]
+            df = df[df['account_id'].astype(str).isin(display_accounts_str)]
+            
+        return df
+    except Exception as e:
         return pd.DataFrame()
 
 @st.cache_data(ttl=2)
@@ -184,8 +231,8 @@ def load_trade_ledger(selected_accounts: tuple):
 def load_market_news():
     try:
         conn = sqlite3.connect(DB_PATH)
-        # 读取最新 100 条新闻，按时间倒序
-        query = "SELECT symbol, title, content, source, published_ts FROM market_news ORDER BY published_ts DESC LIMIT 100"
+        # 🌟 增加读取 translated_title 和 translated_content
+        query = "SELECT symbol, title, content, translated_title, translated_content, source, published_ts FROM market_news ORDER BY published_ts DESC LIMIT 100"
         df = pd.read_sql_query(query, conn)
         conn.close()
         
@@ -546,16 +593,27 @@ with tab3:
             # 使用手风琴控件 (Expander) 优雅折叠
             with st.expander(f"📌 {symbol} | 截获 {len(group)} 条最新情报 (最后活跃: {latest_time})", expanded=True):
                 for _, row in group.iterrows():
-                    st.markdown(f"**{row['title']}**")
+# 🌟 优先展示翻译标题，如果为空则降级为原标题
+                    display_title = row['translated_title'] if pd.notna(row.get('translated_title')) and row.get('translated_title') else row['title']
+                    st.markdown(f"**{display_title}**")
                     st.caption(f"🕒 {row['time_str']} &nbsp;&nbsp;|&nbsp;&nbsp; 📡 来源: `{row['source']}`")
                     
-                    # 如果有正文内容，将其包裹在一个引用的区块中增强视觉层级
-                    if row['content'] and str(row['content']) != 'nan' and row['content'] != row['title']:
+                    display_content = row['translated_content'] if pd.notna(row.get('translated_content')) and row.get('translated_content') else row['content']
+                    
+                    # 🌟 展示中文正文
+                    if display_content and str(display_content) != 'nan' and display_content != display_title:
                         st.markdown(
                             f"<div style='background-color: var(--secondary-background-color); padding: 10px; border-radius: 5px; font-size: 0.9em; border-left: 3px solid #10B981; color: var(--text-color); margin-bottom: 8px;'>"
-                            f"{row['content']}</div>", 
+                            f"{display_content}</div>", 
                             unsafe_allow_html=True
                         )
+                    
+                    # 🌟 杀手级体验：如果是一篇经过翻译的英文文章，允许折叠查看原文
+                    if pd.notna(row.get('title')) and row['title'] != display_title:
+                        with st.expander("🌍 查看英文原文 (Original Text)"):
+                            st.markdown(f"**{row['title']}**")
+                            if pd.notna(row.get('content')) and row['content']:
+                                st.write(row['content'])
                     st.markdown("<div style='height: 5px;'></div>", unsafe_allow_html=True)
     else:
         st.info("🕸️ 暂无捕获到任何最新的市场突发情报。")

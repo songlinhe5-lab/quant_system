@@ -71,6 +71,7 @@ class AIAgentStrategy(BaseComponent):
         self.is_running = False
         
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+        self.translate_gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
         embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
         self.clean_embed_model = embed_model.replace("models/", "")
         

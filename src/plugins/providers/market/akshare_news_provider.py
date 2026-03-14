@@ -115,9 +115,8 @@ class AKShareNewsProvider(BaseComponent):
                         has_new_items = True
 
                         self.event_bus.publish(ev)
-                        # 🌟 优化：将时间戳格式化为直观的字符串展示
-                        pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')
-                        logger.info(f"🚨 [中文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {ev.title}")
+                        # 日志里直接读取 translated_title
+                        logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {ev.translated_title}")
                         
                 except Exception as e:
                     logger.debug(f"❌ 截获 AKShare 情报失败 ({symbol}): {e}")

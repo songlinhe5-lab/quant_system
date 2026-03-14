@@ -55,6 +55,8 @@ class NewsEvent(BaseEvent):
     title: str
     content: str
     source: str  
+    translated_title: Optional[str] = None
+    translated_content: Optional[str] = None
     impact_level: str = "NORMAL"  
     published_ts: float = 0.0
     
