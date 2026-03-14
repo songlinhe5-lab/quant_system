@@ -96,6 +96,15 @@ class FinnhubNewsProvider(BaseComponent):
         if not self.running:
             return
         
+        # 🌟 核心修复：精准过滤掉没有公司新闻的 ETF 和指数 (如 SPY, QQQ, ^VIX)
+        us_symbols = [
+            s for s in symbols 
+            if s.startswith("US.") 
+            and not s.endswith("SPY") 
+            and not s.endswith("QQQ") 
+            and "^" not in s
+        ]
+        
         us_symbols = [s for s in symbols if s.startswith("US.")]
         if not us_symbols: return
         self.subscribed_symbols.update(us_symbols)
