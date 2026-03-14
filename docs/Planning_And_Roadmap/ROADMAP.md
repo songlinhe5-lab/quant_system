@@ -87,7 +87,7 @@
 
 [x] 5.1 AI 意识流执行中枢 (AIAgentStrategy)：漏斗式唤醒器（时间+异动双轨驱动），解析大模型意图并生成 SignalEvent。
 [x] 5.2 深度特征工程引擎 (Feature Engine)：将 Tick 转化为 SMA 多空排列、动量、成交量激增比 (Volume Surge) 等高维金融语义特征。
-[ ] 5.3 AI Skill 原子工具箱 (Agentic Tools)：为模型配备外部工具（如 get_financial_report, search_macro_news），实现从被动预测向主动投研的 Agent 跨越。
+[x] 5.3 AI Skill 原子工具箱 (Agentic Tools)：为模型配备外部工具（如 get_financial_report, search_macro_news），实现从被动预测向主动投研的 Agent 跨越。
   [ ] 5.3.1 异构情报分析员 (Heterogeneous Agents):
   EarningsHacker: 接入财报日历，自动解析 PDF 财报与预期差。
   MacroVigilante: 实时监控宏观指标，对冲流动性风险。

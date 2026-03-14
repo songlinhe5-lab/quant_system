@@ -1,7 +1,7 @@
 # 核心通信与配置
 pydantic
 PyYAML
-python-doten
+python-dotenv
 python-dateutil
 
 # 异步网络与网关兜底
