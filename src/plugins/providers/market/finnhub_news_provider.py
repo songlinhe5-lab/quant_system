@@ -239,7 +239,9 @@ class FinnhubNewsProvider(BaseComponent):
                 current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
 
                 now = datetime.now()
-                start_date = (now - timedelta(days=3)).strftime('%Y-%m-%d')
+                # 🌟 智能回溯窗口：周一回溯3天(覆盖周末)，平时平时只回溯1天(最近24小时)
+                days_back = 3 if now.weekday() == 0 else 1
+                start_date = (now - timedelta(days=days_back)).strftime('%Y-%m-%d')
                 end_date = now.strftime('%Y-%m-%d')
                 has_new_items = False
 
