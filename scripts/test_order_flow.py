@@ -18,7 +18,7 @@ from src.core.context import SystemContext
 from src.core.models import OrderEvent, ActionType, FillEvent, BaseEvent
 from src.core.database import DatabaseManager
 from src.plugins.brokers.futu_broker import FutuBroker
-from src.plugins.analytics.data_recorder import DataRecorder
+from plugins.portfolio.data_recorder import DataRecorder
 
 # 配置纯净测试日志
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s | %(levelname)-4.4s | %(name)-14.14s | %(message)s')
