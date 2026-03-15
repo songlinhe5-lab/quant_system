@@ -3,7 +3,7 @@ from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
 @pytest.fixture
-def event_bus():
+async def event_bus():
     """提供一个干净的、隔离的事件总线实例"""
     return EventBus()
 
