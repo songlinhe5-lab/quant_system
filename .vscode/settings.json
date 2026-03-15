@@ -4,5 +4,10 @@
     "chat.tools.global.autoApprove": true,
     "chat.tools.terminal.enableAutoApprove": true,
     "github.copilot.chat.customInstructionsFile": ".github/copilot-instructions.md",
-    "gemini.codeassist.customInstructions": "请严格参考根目录 CONTEXT.md 中的量化交易系统架构原则进行回答和代码生成。"
+    "gemini.codeassist.customInstructions": "请严格参考根目录 CONTEXT.md 中的量化交易系统架构原则进行回答和代码生成。",
+    "python.testing.pytestArgs": [
+        "."
+    ],
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestEnabled": true,
 }

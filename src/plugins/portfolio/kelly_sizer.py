@@ -40,7 +40,7 @@ class KellyPositionSizer(BaseComponent):
 
     async def startup(self):
         # 订阅由 AIAgentStrategy 发出的抽象信号
-        self.event_bus.subscribe(SignalEvent, self._on_signal)
+        self.event_bus.subscribe(SignalEvent, self.on_signal)
         self.event_bus.subscribe(MacroRegimeChangeEvent, self.on_macro_change) # 🌟 订阅大局观
         logger.info(f"🧮 凯利引擎已挂载 | 预估盈亏比: {self.win_loss_ratio}")
     
@@ -76,7 +76,7 @@ class KellyPositionSizer(BaseComponent):
                     return plugin
         return None
 
-    async def _on_signal(self, event: SignalEvent):
+    async def on_signal(self, event: SignalEvent):
         """核心注码计算逻辑"""
         # 🌟 加上全局 try-except，防止内部崩溃导致断链无日志！
         try:

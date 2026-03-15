@@ -95,7 +95,7 @@ class MemoryPortfolio(BaseComponent):
         frozen_qty = self.frozen_positions.get(symbol, 0)
         return max(0, total_qty - frozen_qty)
     
-        # ==========================================
+    # ==========================================
     # 🔒 订单生命周期管理：冻结、解冻与清算
     # ==========================================
     async def on_order_submitted(self, event: OrderEvent):
