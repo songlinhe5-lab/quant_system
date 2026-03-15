@@ -345,7 +345,7 @@ class FutuBroker(BaseComponent):
             ret, data = self._safe_query(ctx.accinfo_query, trd_env=self.trd_env, acc_id=self.acc_id)
             if ret == RET_OK and not data.empty:
                 row = data.iloc[0]
-                self.event_bus.publish(AccountSyncEvent(
+                acc_evt = AccountSyncEvent(
                     timestamp=self.context.now_ts, source_plugin=self.plugin_id,
                     account_data={
                         "account_id": str(self.acc_id),
@@ -354,7 +354,11 @@ class FutuBroker(BaseComponent):
                         "buying_power": safe_float(row.get('power')),
                         "currency": str(row.get('currency', 'USD'))
                     }
-                ))
+                )
+                if self.loop and not self.loop.is_closed():
+                    self.loop.call_soon_threadsafe(self.event_bus.publish, acc_evt)
+                else:
+                    self.event_bus.publish(acc_evt)
 
     def _sync_active_orders(self):
         active_statuses = [OrderStatus.SUBMITTED, OrderStatus.FILLED_PART]
