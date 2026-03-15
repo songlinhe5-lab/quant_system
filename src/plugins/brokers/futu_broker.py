@@ -204,7 +204,7 @@ class FutuBroker(BaseComponent):
         self.local_to_broker = {}
         self.broker_to_local = {}
         self.processed_fallback_orders = set()
-        self.loop = asyncio.get_event_loop()
+        self.loop = None # 延迟到 startup 绑定
         
         # 🌟 追踪所有异步句柄，防止单测“卡住”
         self._timers: List[asyncio.TimerHandle] = []
@@ -317,11 +317,12 @@ class FutuBroker(BaseComponent):
             # 签发拒绝通知以解冻资金
             update_evt = OrderUpdateEvent(
                 timestamp=self.context.now_ts, source_plugin=self.plugin_id,
-                account_id=str(self.acc_id), order_id=event.event_id, symbol=symbol,
+                account_id=str(self.acc_id), order_id=event.event_id if event.event_id is not None else "", symbol=symbol,
                 action=event.action, state=OrderState.REJECTED, filled_quantity=0,
                 total_quantity=qty, order_price=price, message=str(data)
             )
-            self.loop.call_soon_threadsafe(self.event_bus.publish, update_evt)
+            if self.loop is not None:
+                self.loop.call_soon_threadsafe(self.event_bus.publish, update_evt)
 
     def _publish_fill_event(self, symbol, fill_price, fill_qty, direction, futu_order_id, deal_id, acc_id):
         action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL
@@ -364,11 +365,18 @@ class FutuBroker(BaseComponent):
         await asyncio.to_thread(self._sync_account_and_positions, event.market)
 
     async def shutdown(self):
-        # 🌟 核心修复：强制取消所有正在排队的同步任务
+        """
+        🌟 核心修复：清理异步积压，确保单测秒速退出
+        """
+        # 1. 强制取消所有正在排队的 call_later 任务
         for h in self._timers:
             h.cancel()
         self._timers.clear()
         
+        # 2. 安全关闭所有物理上下文
         for market, ctx in self.trd_ctxs.items():
-            ctx.close()
-            logger.info(f"🛑 Futu [{market}] 通道已关闭")
+            try:
+                ctx.close()
+                logger.info(f"🛑 Futu [{market}] 通道已关闭")
+            except:
+                pass
