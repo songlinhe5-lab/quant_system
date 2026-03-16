@@ -2,7 +2,7 @@ import json
 import logging
 import aiohttp
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 from src.core.agentic_tools import ToolRegistry
 
@@ -12,11 +12,13 @@ class BaseAgent(ABC):
     """
     赛博华尔街：智能体基类 (The DNA of all Agents)
     """
-    def __init__(self, name: str, weight: float, temperature: float, veto_power: bool = False):
+    def __init__(self, name: str, weight: float, temperature: float, veto_power: bool = False, allowed_tools: Optional[List[str]] = None):
         self.name = name
         self.weight = weight
         self.temperature = temperature
         self.veto_power = veto_power
+        # 🌟 核心修复：定义该探员专属的武器白名单，默认为空（不准使用任何外部工具）
+        self.allowed_tools = allowed_tools or []
 
     @abstractmethod
     def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
@@ -55,11 +57,13 @@ class BaseAgent(ABC):
                 "messages": messages,
                 "temperature": self.temperature,
             }
-            # 如果幕僚长下发了武器库，则向大模型暴露工具
-            if tool_registry:
+            
+            # 🌟 核心修复：严格过滤 ToolRegistry 中的 Schema。只把白名单里的武器喂给当前的大模型！
+            if tool_registry and self.allowed_tools:
                 schemas = tool_registry.get_all_tool_schemas()
-                if schemas:
-                    payload["tools"] = schemas
+                filtered_schemas = [s for s in schemas if s["function"]["name"] in self.allowed_tools]
+                if filtered_schemas:
+                    payload["tools"] = filtered_schemas
                     payload["tool_choice"] = "auto"
 
             try:
@@ -85,6 +89,15 @@ class BaseAgent(ABC):
                         messages.append(response_msg) # 将 AI 的请求加入对话上下文
                         for tool_call in response_msg["tool_calls"]:
                             function_name = tool_call["function"]["name"]
+                            
+                            # 🛡️ 物理级双重防御：防止大模型幻觉编造出不属于它的函数名
+                            if function_name not in self.allowed_tools:
+                                messages.append({
+                                    "role": "tool", "tool_call_id": tool_call["id"], "name": function_name,
+                                    "content": f"Error: Permission Denied. Tool '{function_name}' is not authorized for {self.name}."
+                                })
+                                continue
+                            
                             try:
                                 arguments = json.loads(tool_call["function"]["arguments"])
                             except json.JSONDecodeError:

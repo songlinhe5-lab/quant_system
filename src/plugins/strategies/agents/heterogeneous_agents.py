@@ -12,7 +12,7 @@ logger = logging.getLogger("HeterogeneousAgents")
 # ==========================================
 class CrossAssetArbiterAgent(BaseAgent):
     def __init__(self):
-        super().__init__(name="CrossAsset_Arbiter", weight=0.9, temperature=0.1, veto_power=True)
+        super().__init__(name="CrossAsset_Arbiter", weight=0.9, temperature=0.1, veto_power=True, allowed_tools=["get_macro_resonance"])
 
     def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
         # 全天候苏醒，守护宏观流动性底线
@@ -32,7 +32,7 @@ class CrossAssetArbiterAgent(BaseAgent):
 # ==========================================
 class SmartMoneyTrackerAgent(BaseAgent):
     def __init__(self):
-        super().__init__(name="SmartMoney_Tracker", weight=0.8, temperature=0.3, veto_power=False)
+        super().__init__(name="SmartMoney_Tracker", weight=0.8, temperature=0.3, veto_power=False, allowed_tools=["get_options_odds", "get_insider_trades"])
 
     def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
         # 只有波动较大或动能极强时才去查期权链（节省 API 开销）
@@ -52,7 +52,7 @@ class SmartMoneyTrackerAgent(BaseAgent):
 # ==========================================
 class NarrativeSurferAgent(BaseAgent):
     def __init__(self):
-        super().__init__(name="Narrative_Surfer", weight=0.6, temperature=0.7, veto_power=False)
+        super().__init__(name="Narrative_Surfer", weight=0.6, temperature=0.7, veto_power=False, allowed_tools=["get_sector_heatmap", "search_web_narrative"])
 
     def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
         # 开盘前 30 分钟 (美东 09:00 - 09:30) 唤醒，定当日基调

@@ -605,8 +605,13 @@ class FutuBroker(BaseComponent):
                         )
                         self._safe_publish(evt)
                         logger.info(f"✅ [对账完成] 账户 {current_acc_id} 现金流水已同步 ({len(cashflows)} 条)。")
-                    elif ret != futu.RET_OK and "Nonexisting" not in str(data):
-                        logger.error(f"❌ [账户 {current_acc_id}] 现金流水拉取失败: {data}")
+                    elif ret != futu.RET_OK:
+                        # 🌟 核心修复：针对模拟盘降级日志警告等级，消除伪异常红字刷屏
+                        err_str = str(data)
+                        if "Paper trading does not support" in err_str:
+                            logger.debug(f"ℹ️ [账户 {current_acc_id}] 模拟盘跳过现金流水拉取。")
+                        elif "Nonexisting" not in err_str:
+                            logger.error(f"❌ [账户 {current_acc_id}] 现金流水拉取失败: {err_str}")
                 except Exception as e:
                     logger.error(f"💥 [账户 {current_acc_id}] 现金流水同步环节崩溃: {e}")
 

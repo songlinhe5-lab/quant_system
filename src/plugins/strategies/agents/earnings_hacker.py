@@ -20,7 +20,10 @@ class EarningsHackerAgent(BaseAgent):
     采用主动工具调用 (Function Calling)，根据财报不同阶段执行投研。
     """
     def __init__(self):
-        super().__init__(name="Earnings_Hacker", weight=0.9, temperature=0.3, veto_power=False)
+        super().__init__(
+            name="Earnings_Hacker", weight=0.9, temperature=0.3, veto_power=False,
+            allowed_tools=["read_local_research", "get_options_odds", "get_earnings_consensus", "search_web_narrative"]
+        )
 
     def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
         news = features.get("Latest_News", "").lower()
