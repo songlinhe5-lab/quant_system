@@ -129,7 +129,8 @@ class LogicPositionRule(BaseRule):
 class OrderContext:
     """运行于 RiskPipeline 的绝对物理上下文"""
     def __init__(self, request: OrderRequestEvent, cash: float, total_assets: float, 
-                 positions: Dict[str, int], lot_sizes: Dict[str, int], current_time: float):
+                 positions: Dict[str, int], lot_sizes: Dict[str, int], current_time: float,
+                 daily_pnl_pct: float = 0.0, portfolio_var: float = 0.0):
         self.request = request
         self.cash = cash
         self.total_assets = total_assets
@@ -139,10 +140,58 @@ class OrderContext:
         self.approved_shares: int = 0
         self.is_rejected: bool = False
         self.reject_reason: str = ""
+        self.daily_pnl_pct = daily_pnl_pct # 🌟 新增：今日累计盈亏比
+        self.portfolio_var = portfolio_var # 🌟 新增：当前组合 VaR 值
 
     def reject(self, reason: str):
         self.is_rejected = True
         self.reject_reason = reason
+        
+# ==========================================
+# 🛡️ 高阶防护锁 (4.2 核心实现)
+# ==========================================
+
+class DailyDrawdownKillSwitchRule(BaseRule):
+    """[高阶防线] 单日最大回撤熔断 (拔网线机制)"""
+    def __init__(self, max_drawdown_limit: float = -0.05):
+        self.limit = max_drawdown_limit
+
+    def evaluate(self, ctx: OrderContext) -> None:
+        if ctx.is_rejected: return
+        action = ctx.request.action.name if hasattr(ctx.request.action, 'name') else str(ctx.request.action)
+        # 今日净值回撤超标时，只许平仓，禁止开仓
+        if action == "BUY" and ctx.daily_pnl_pct <= self.limit:
+            ctx.reject(f"🚨 [拔网线熔断] 今日累计回撤 ({ctx.daily_pnl_pct*100:.2f}%) 触发系统级熔断阈值")
+
+class VaRBasedRiskRule(BaseRule):
+    """[高阶防线] VaR 风险价值拦截"""
+    def __init__(self, var_limit_ratio: float = 0.10):
+        self.var_limit = var_limit_ratio
+
+    def evaluate(self, ctx: OrderContext) -> None:
+        if ctx.is_rejected: return
+        action = ctx.request.action.name if hasattr(ctx.request.action, 'name') else str(ctx.request.action)
+        if action == "BUY":
+            current_var_ratio = ctx.portfolio_var / ctx.total_assets if ctx.total_assets > 0 else 0
+            if current_var_ratio > self.var_limit:
+                ctx.reject(f"⚠️ [VaR 预警] 当前组合 VaR 占比 ({current_var_ratio*100:.2f}%) 过高")
+
+class SymbolConcentrationRule(BaseRule):
+    """[高阶防线] 单一标的极值仓位锁 (Position Sizing)"""
+    def __init__(self, max_weight: float = 0.25):
+        self.max_weight = max_weight
+
+    def evaluate(self, ctx: OrderContext) -> None:
+        if ctx.is_rejected: return
+        action = ctx.request.action.name if hasattr(ctx.request.action, 'name') else str(ctx.request.action)
+        if action == "BUY":
+            symbol = ctx.request.symbol
+            price = ctx.request.current_price
+            current_qty = ctx.positions.get(symbol, 0)
+            new_val = (current_qty + ctx.request.quantity) * price
+            new_weight = new_val / ctx.total_assets if ctx.total_assets > 0 else 0
+            if new_weight > self.max_weight:
+                ctx.reject(f"🛑 [仓位锁] {symbol} 预估权重 ({new_weight*100:.1f}%) 超过单一标的极值限制")
 
 # ------------------------------------------
 # 🛡️ 防线 3：物理执行风控 (Post-Flight)

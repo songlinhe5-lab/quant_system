@@ -1,9 +1,14 @@
+from typing import Optional
+
 import pytest
 from src.core.models import ActionType
 from src.plugins.domain_events import OrderRequestEvent
-from src.plugins.risk.rules import OrderContext, CapitalSizingRule, NakedShortRule
+from src.plugins.risk.rules import DailyDrawdownKillSwitchRule, OrderContext, CapitalSizingRule, NakedShortRule, SymbolConcentrationRule, VaRBasedRiskRule
 
-def create_mock_order_context(action: ActionType, price: float, qty: int, cash: float, positions: dict, lot_sizes: dict) -> OrderContext:
+def create_mock_order_context(action: ActionType, price: float, qty: int, cash: float, 
+                              total_assets: float = 100000.0, positions: Optional[dict] = None,  
+                              lot_sizes: Optional[dict] = None, daily_pnl: float = 0.0, 
+                              portfolio_var: float = 0.0) -> OrderContext:
     req = OrderRequestEvent(
         timestamp=1700000000.0,
         source_plugin="Test",
@@ -18,10 +23,71 @@ def create_mock_order_context(action: ActionType, price: float, qty: int, cash: 
         request=req,
         cash=cash,
         total_assets=100000.0,
-        positions=positions,
-        lot_sizes=lot_sizes,
-        current_time=1700000000.0
+        positions=positions or {},
+        lot_sizes=lot_sizes or {},
+        current_time=1700000000.0,
+        daily_pnl_pct=daily_pnl,
+        portfolio_var=portfolio_var
     )
+    
+# ==========================================
+# 🛡️ 高阶防护锁测试 (4.2 核心校验)
+# ==========================================
+
+def test_daily_drawdown_kill_switch():
+    """⚔️ 压测：单日最大回撤熔断 (拔网线)"""
+    rule = DailyDrawdownKillSwitchRule(max_drawdown_limit=-0.05) # 5% 熔断
+    
+    # 场景 1：今日微盈 (+2%)，允许买入
+    ctx_ok = create_mock_order_context(ActionType.BUY, 100.0, 10, 5000.0, daily_pnl=0.02)
+    rule.evaluate(ctx_ok)
+    assert ctx_ok.is_rejected is False
+
+    # 场景 2：今日暴跌 (-6%)，触发熔断，拒绝买入
+    ctx_kill = create_mock_order_context(ActionType.BUY, 100.0, 10, 5000.0, daily_pnl=-0.06)
+    rule.evaluate(ctx_kill)
+    assert ctx_kill.is_rejected is True
+    assert "拔网线熔断" in ctx_kill.reject_reason
+
+    # 场景 3：熔断状态下允许卖出 (止损救命)
+    ctx_sell = create_mock_order_context(ActionType.SELL, 100.0, 10, 5000.0, daily_pnl=-0.06)
+    rule.evaluate(ctx_sell)
+    assert ctx_sell.is_rejected is False
+
+def test_var_based_risk_rule():
+    """⚔️ 压测：基于 VaR 的风险拦截"""
+    rule = VaRBasedRiskRule(var_limit_ratio=0.10) # VaR 不能超过总资产 10%
+    
+    # 场景 1：VaR 占比 5% (安全)，允许加仓
+    ctx_safe = create_mock_order_context(ActionType.BUY, 100.0, 10, 5000.0, total_assets=100000.0, portfolio_var=5000.0)
+    rule.evaluate(ctx_safe)
+    assert ctx_safe.is_rejected is False
+
+    # 场景 2：VaR 占比 12% (风险过载)，禁止买入
+    ctx_danger = create_mock_order_context(ActionType.BUY, 100.0, 10, 5000.0, total_assets=100000.0, portfolio_var=12000.0)
+    rule.evaluate(ctx_danger)
+    assert ctx_danger.is_rejected is True
+    assert "VaR 预警" in ctx_danger.reject_reason
+
+def test_symbol_concentration_rule():
+    """⚔️ 压测：单一标的极值仓位锁 (Concentration Check)"""
+    rule = SymbolConcentrationRule(max_weight=0.20) # 单个标的最高 20% 权重
+    total_assets = 100000.0
+
+    # 场景 1：当前持仓 0，买入 15000 元 (15%)，允许
+    ctx_new = create_mock_order_context(ActionType.BUY, 100.0, 150, 20000.0, total_assets=total_assets, positions={"HK.00700": 0})
+    rule.evaluate(ctx_new)
+    assert ctx_new.is_rejected is False
+
+    # 场景 2：已有 100 股 (10k)，再买 150 股 (15k)，总权重 25% > 20%，拦截
+    ctx_heavy = create_mock_order_context(ActionType.BUY, 100.0, 150, 20000.0, total_assets=total_assets, positions={"HK.00700": 100})
+    rule.evaluate(ctx_heavy)
+    assert ctx_heavy.is_rejected is True
+    assert "超过单一标的极值限制" in ctx_heavy.reject_reason
+
+# ==========================================
+# 🛡️ 基础物理规则测试 (存量逻辑回归)
+# ==========================================
 
 def test_capital_sizing_rule_insufficient_funds():
     """

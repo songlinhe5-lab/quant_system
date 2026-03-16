@@ -1,11 +1,11 @@
 import logging
 from typing import List
 from src.core.component import BaseComponent
-from src.core.models import OrderEvent, ActionType
+from src.core.models import FillEvent, OrderEvent, ActionType
 from src.plugins.domain_events import OrderRequestEvent
 
 # 导入规则库及其上下文
-from src.plugins.risk.rules import OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule
+from src.plugins.risk.rules import DailyDrawdownKillSwitchRule, OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule, SymbolConcentrationRule, VaRBasedRiskRule
 
 logger = logging.getLogger("RiskPipeline")
 
@@ -21,8 +21,18 @@ class RiskPipeline(BaseComponent):
         config = self.context.config.get("plugin_configs", {}).get("RiskPipeline", {})
         cooldown = config.get("cooldown_seconds", 60)
         
+        self.dd_limit = config.get("daily_drawdown_limit", -0.05) 
+        self.var_limit = config.get("portfolio_var_limit", 0.08)  
+        
+        # 🌟 初始化状态监控
+        self.start_assets_of_day = 0.0
+        self.current_daily_pnl_pct = 0.0
+        
         # 实例化防御法则链
         self.rules: List[BaseRule] = [
+            DailyDrawdownKillSwitchRule(self.dd_limit),
+            VaRBasedRiskRule(self.var_limit),
+            SymbolConcentrationRule(config.get("max_symbol_weight", 0.25)),
             FrequencyLimitRule(cooldown_seconds=cooldown),
             CapitalSizingRule(),
             NakedShortRule()
@@ -34,10 +44,28 @@ class RiskPipeline(BaseComponent):
     async def startup(self) -> None:
         # 🌟 唯一监听的事件：只等业务层发来下单请求
         self.event_bus.subscribe(OrderRequestEvent, self._handle_order_request)
+        self.event_bus.subscribe(FillEvent, self._on_fill_update) # 🌟 订阅成交以对齐净值
         logger.info(f"🛡️ 风控引擎已就绪 (无状态直读模式) | 法则数量: {len(self.rules)}")
 
     async def shutdown(self) -> None:
         logger.info("🛡️ 风控引擎已下线。")
+        
+    async def _on_fill_update(self, event: FillEvent):
+        """实时更新今日收益率"""
+        if self.context.portfolio:
+            total = self.context.portfolio.global_total_assets
+            if self.start_assets_of_day <= 0: self.start_assets_of_day = total
+            self.current_daily_pnl_pct = (total - self.start_assets_of_day) / self.start_assets_of_day
+
+    def _calculate_simple_var(self) -> float:
+        """[动态风控] 组合 VaR 快速估算引擎"""
+        if not self.context.portfolio: return 0.0
+        total_assets = self.context.portfolio.global_total_assets
+        cash = self.context.portfolio.global_buying_power
+        risky_value = total_assets - cash
+        # 启发式算法：敞口市值 * 2%日波动 * 1.65 (95%置信度)
+        return risky_value * 0.02 * 1.65
+
 
     # ==========================================
     # 🚦 核心风控逻辑
@@ -70,6 +98,8 @@ class RiskPipeline(BaseComponent):
         if total_assets <= 0:
             logger.warning(f"⚠️ [风控预警] 全域资产为 0 (尚未同步或真没钱)，将以购买力 ${buying_power} 强行核查。")
             total_assets = buying_power
+            
+        current_var = self._calculate_simple_var()
 
         # 4. 实例化风控上下文
         current_lot_sizes = getattr(self.context, 'lot_sizes', self.lot_sizes)
@@ -79,7 +109,9 @@ class RiskPipeline(BaseComponent):
             total_assets=total_assets,
             positions={symbol: global_qty},  # 规则只需要知道当前标的的数量
             lot_sizes=current_lot_sizes,
-            current_time=self.context.now_ts
+            current_time=self.context.now_ts,
+            daily_pnl_pct=self.current_daily_pnl_pct,
+            portfolio_var=current_var
         )
         
         # 5. 执行责任链法则核查
