@@ -36,7 +36,7 @@ from src.core.models import StockEntity, TickEvent, SignalEvent, ActionType
 
 # 🌟 业务领域事件：高级路由、新闻感知与微服务 RPC 通信
 from src.plugins.domain_events import (
-    AgentWakeUpEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent, 
+    AgentWakeUpEvent, CorporateActionEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent, 
     NewsEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, TaskScheduleRequestEvent
 )
 
@@ -375,6 +375,21 @@ class AIAgentStrategy(BaseComponent):
     async def on_macro_change(self, event: MacroRegimeChangeEvent) -> None:
         """接收并记忆宏观气象"""
         self.current_macro_regime = event.new_regime
+        
+    async def on_corporate_action(self, event: CorporateActionEvent) -> None:
+        """
+        处理除权除息与拆合股事件
+        将事件下发给特征引擎进行历史 K 线前复权，并清洗局部记忆防止幻觉。
+        """
+        # 1. 物理清洗底层特征引擎
+        self.feature_engine.apply_corporate_action(event)
+        
+        # 2. 清理最新的特征缓存，迫使下个 Tick 重新提取最新指标
+        if event.symbol in self.latest_features:
+            self.latest_features[event.symbol].clear()
+            
+        action_name = "拆合股" if event.action_type == "SPLIT" else "派发股息"
+        logger.warning(f"🌟 [AI 大脑] 已接收 {event.symbol} {action_name} 事件，完成局部记忆清洗以防暴跌幻觉。")
         
     # ==========================================
     # ⏰ 神经元 1.5：时空唤醒接管 (长周期追踪)

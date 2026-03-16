@@ -1,9 +1,12 @@
 
 from typing import cast
+from unittest.mock import MagicMock
 
 import pytest
 import pandas as pd
 from datetime import datetime, timezone, timedelta
+from src.plugins.domain_events import CorporateActionEvent
+from src.plugins.strategies.ai_agent_strategy import AIAgentStrategy
 from src.core.models import StockEntity
 from src.plugins.strategies.feature_engine import FeatureEngine
 
@@ -95,3 +98,89 @@ def test_feature_engine_trend_calculation():
     assert features["Trend_Status"] == "UP_TREND"
     # MA5 必然大于 MA20
     assert features["MA5"] > features["MA20"]
+    
+@pytest.fixture
+def populated_feature_engine():
+    """预先填装好未复权历史数据的特征引擎"""
+    engine = FeatureEngine(max_window=20)
+    symbol = "US.NVDA"
+    
+    # 模拟历史数据，NVDA 在除权前价格为 400.0
+    # 除权日定在 2024-06-10 12:00:00 (UTC)
+    base_ts = pd.Timestamp("2024-06-09 10:00:00", tz='UTC')
+    
+    history_data = []
+    for i in range(10):
+        history_data.append({
+            "timestamp": (base_ts + pd.Timedelta(days=i)).timestamp(),
+            "open_price": 400.0, "high_price": 410.0, "low_price": 390.0, "close_price": 400.0,
+            "volume": 1000
+        })
+    engine.bulk_load(symbol, history_data)
+    return engine, symbol
+
+def test_feature_engine_split_adjustment(populated_feature_engine):
+    """
+    ⚔️ 数学压测：1拆4 的拆合股 (Stock Split) 物理前复权
+    场景：历史价格为 400。除权日发送 1拆4 事件。
+    断言：历史价格全部被精确切分为 100，成交量翻 4 倍为 4000。
+    """
+    engine, symbol = populated_feature_engine
+    
+    # 发布除权日位于最后一天之后的事件
+    ex_ts = pd.Timestamp("2024-06-20 00:00:00", tz='UTC').timestamp()
+    
+    event = CorporateActionEvent(
+        symbol=symbol, action_type="SPLIT", value=4.0, ex_timestamp=ex_ts
+    )
+    
+    engine.apply_corporate_action(event)
+    
+    # 断言：所有的历史价格都已经被降维打击到 100
+    df = engine.market_data[symbol]
+    assert df['close_price'].iloc[0] == 100.0
+    assert df['high_price'].iloc[-1] == 102.5
+    assert df['volume'].iloc[0] == 4000
+
+def test_feature_engine_dividend_adjustment(populated_feature_engine):
+    """
+    ⚔️ 数学压测：现金派息 (Dividend) 的物理前复权
+    场景：历史价格为 400。除息日派息 20 元。
+    断言：计算复权乘数 (400 - 20) / 400 = 0.95。历史价格被同比例缩减为 380。
+    """
+    engine, symbol = populated_feature_engine
+    ex_ts = pd.Timestamp("2024-06-20 00:00:00", tz='UTC').timestamp()
+    
+    event = CorporateActionEvent(
+        symbol=symbol, action_type="DIVIDEND", value=20.0, ex_timestamp=ex_ts
+    )
+    
+    engine.apply_corporate_action(event)
+    
+    df = engine.market_data[symbol]
+    assert df['close_price'].iloc[-1] == pytest.approx(380.0)
+
+@pytest.mark.asyncio
+async def test_ai_strategy_corporate_action_handling(event_bus, system_context):
+    """
+    ⚔️ 链路压测：AI 大脑对于复权事件的内存清洗响应
+    验证收到复权事件后，特征缓存是否被无情抹去。
+    """
+    strategy = AIAgentStrategy(event_bus=event_bus, context=system_context)
+    strategy.on_init()
+    
+    # 模拟 AI 大脑已经计算过一次特征，脑海里留下了未复权的旧数据
+    strategy.latest_features["US.AAPL"] = {"RSI": 70.0, "current_price": 500.0}
+    strategy.feature_engine.apply_corporate_action = MagicMock()
+    
+    event = CorporateActionEvent(
+        symbol="US.AAPL", action_type="SPLIT", value=5.0, ex_timestamp=1700000000.0
+    )
+    
+    await strategy.on_corporate_action(event)
+    
+    # 1. 验证特征引擎的复权动作被触发
+    strategy.feature_engine.apply_corporate_action.assert_called_once_with(event)
+    
+    # 2. 验证大模型的“短期记忆”已被强行清空，下一个 Tick 将重新计算
+    assert strategy.latest_features["US.AAPL"] == {}

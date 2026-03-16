@@ -120,6 +120,20 @@ class MacroRegimeChangeEvent(BaseEvent):
 @dataclass
 class ActiveOrdersSyncEvent(BaseEvent):
     active_orders: List[Dict[str, Any]] 
+    
+# ==========================================
+# 🏢 公司行动与复权事件 (Corporate Actions)
+# ==========================================
+@dataclass(kw_only=True)
+class CorporateActionEvent(BaseEvent):
+    """
+    除权除息与拆合股事件
+    用于触发底层特征引擎的自动前复权，防止 AI 产生暴跌幻觉。
+    """
+    symbol: str
+    action_type: str  # "SPLIT" (拆合股) 或 "DIVIDEND" (派息)
+    value: float      # Split ratio (如 4.0 代表 1拆4) 或 现金派息额 (如 0.50)
+    ex_timestamp: float # 除权除息日的 Unix 时间戳
 
 # ==========================================
 # 🛠️ AI 原子工具箱与调度事件 (Agentic Tools & Scheduler)

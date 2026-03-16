@@ -27,8 +27,11 @@ class FeatureEngine:
             
         df = pd.DataFrame(history_data)
         
-        df['timestamp'] = pd.to_datetime(df['timestamp'])
-        df.set_index('timestamp', inplace=True)
+        # 🌟 核心修复：强制使用 unit='s' 和 utc=True
+        # 1. 防止 1.7e9 级别的秒级时间戳被误判为 1970 年的纳秒。
+        # 2. 确保索引是时区觉醒的 (Aware)，防止后续比较报错。
+        df['datetime'] = pd.to_datetime(df['timestamp'], unit='s', utc=True)
+        df.set_index('datetime', inplace=True)
         
         cols_to_convert = ['open_price', 'high_price', 'low_price', 'close_price', 'volume']
         for col in cols_to_convert:
@@ -37,6 +40,50 @@ class FeatureEngine:
                 
         self.market_data[symbol] = df.tail(self.max_window)
         logger.debug(f"🧮 [FeatureEngine] {symbol} 历史切片加载完毕，当前缓存 {len(self.market_data[symbol])} 根 K 线。")
+        
+    def apply_corporate_action(self, event: Any):
+        """
+        [自动复权引擎] 接收 CorporateActionEvent，对历史 K 线进行物理前复权缩放。
+        防止除权除息引发的跨日跳空导致“暴跌幻觉”。
+        """
+        symbol = event.symbol
+        if symbol not in self.market_data:
+            return
+            
+        df = self.market_data[symbol]
+        if df.empty:
+            return
+            
+        ex_time = pd.to_datetime(event.ex_timestamp, unit='s', utc=True)
+        # 仅对除权日【之前】的 K 线进行缩放
+        mask = df.index < ex_time
+        
+        if not mask.any():
+            return
+            
+        if event.action_type == "SPLIT":
+            ratio = event.value
+            if ratio <= 0: return
+            
+            for col in ['open_price', 'high_price', 'low_price', 'close_price']:
+                df.loc[mask, col] = df.loc[mask, col] / ratio
+            df.loc[mask, 'volume'] = df.loc[mask, 'volume'] * ratio
+            logger.warning(f"🔄 [复权引擎] {symbol} 触发拆合股 (比例 {ratio})，已完成物理前复权缩放！")
+            
+        elif event.action_type == "DIVIDEND":
+            # 获取除权日前的最近收盘价来计算复权乘数
+            try:
+                # 🌟 修复 Pylance 类型推导异常，显式提取 Series 再过滤取值
+                close_series = df['close_price'][mask]
+                close_before = float(close_series.iloc[-1])
+                if close_before > 0:
+                    multiplier = (close_before - event.value) / close_before
+                    if multiplier > 0:
+                        for col in ['open_price', 'high_price', 'low_price', 'close_price']:
+                            df.loc[mask, col] = df.loc[mask, col] * multiplier
+                        logger.warning(f"🔄 [复权引擎] {symbol} 触发派息 (${event.value})，复权乘数 {multiplier:.4f}，已完成物理前复权缩放！")
+            except Exception as e:
+                logger.error(f"❌ [复权引擎] 处理 {symbol} 派息复权失败: {e}")
 
     def push_and_extract(self, tick: StockEntity) -> Dict[str, Any]:
         """

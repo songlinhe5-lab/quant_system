@@ -3,8 +3,9 @@ import logging
 import asyncio
 import pandas as pd
 import yfinance as yf
-from typing import List, Dict, Any
+from typing import List, Dict, Any, cast
 
+from plugins.domain_events import CorporateActionEvent
 from src.core.component import BaseComponent
 from src.core.models import TickEvent, StockEntity, ProviderStatusEvent, ConnectionStatus
 
@@ -19,6 +20,7 @@ class YFinanceMarketProvider(BaseComponent):
     3. 修复同名列导致 Series 无法强转 float 的极端 Bug。
     4. 植入本地生物钟，盘外时间自动休眠，防死水行情与防 IP 封禁。
     5. 🌟 修复开盘 15 分钟内获取 "1d" 数据导致的 delisted 报错误判。
+    6. 🌟 精准时间对齐：兜底轮询提取数据的真实发生时间，防止特征引擎产生时间错觉。
     """
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("YFinanceMarketProvider", {})
@@ -26,7 +28,9 @@ class YFinanceMarketProvider(BaseComponent):
         self.subscribed_symbols = set()
         self.running = False
         self.polling_task = None
-
+        self._corporate_scanner_task = None # 🌟 独立除权除息雷达
+        self.processed_actions = set()      # 🌟 防止重复发送复权事件
+        
     async def startup(self):
         self.running = True
         logger.info("📡 YFinance 历史引擎与兜底轮询模块已就绪。")
@@ -35,11 +39,16 @@ class YFinanceMarketProvider(BaseComponent):
             timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider",
             provider_name="YFinanceMarketProvider", status=ConnectionStatus.CONNECTED
         ))
+        # 🌟 启动独立的复权雷达
+        if not self._corporate_scanner_task or self._corporate_scanner_task.done():
+            self._corporate_scanner_task = asyncio.create_task(self._corporate_action_scanner_loop())
 
     async def shutdown(self):
         self.running = False
         if self.polling_task:
             self.polling_task.cancel()
+        if self._corporate_scanner_task:
+            self._corporate_scanner_task.cancel()
             
     # ==========================================
     # 🕒 市场生物钟判定
@@ -154,6 +163,71 @@ class YFinanceMarketProvider(BaseComponent):
             self.polling_task.cancel()
             self.polling_task = None
 
+    # ==========================================
+    # 🏢 自动除权除息雷达 (Corporate Actions Scanner)
+    # ==========================================
+    async def _corporate_action_scanner_loop(self):
+        """
+        每日低频扫描拆合股与分红，发现后向总线广播 CorporateActionEvent。
+        """
+        logger.info("🔍 [复权雷达] 自动除权除息侦测引擎已点火...")
+        await asyncio.sleep(15) # 错峰启动
+        
+        while self.running:
+            if not self.subscribed_symbols:
+                await asyncio.sleep(60)
+                continue
+                
+            try:
+                for symbol in list(self.subscribed_symbols):
+                    if not self.running: break
+                    yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
+                    
+                    def fetch_actions():
+                        tk = yf.Ticker(yf_symbol)
+                        return tk.actions
+                        
+                    actions_df = await asyncio.to_thread(fetch_actions)
+                    
+                    if actions_df is not None and not actions_df.empty:
+                        now_utc = pd.Timestamp.now(tz='UTC')
+                        # 扫描最近 5 天发生的 Corporate Actions
+                        recent_actions = actions_df[actions_df.index > (now_utc - pd.Timedelta(days=5))]
+                        
+                        for idx, row in recent_actions.iterrows():
+                            # 🌟 修复 Pylance 类型推导异常：将 Hashable 索引显式转为 Timestamp 确保 .timestamp() 可用
+                            ts_obj = pd.Timestamp(cast(Any, idx))
+                            ex_ts = ts_obj.timestamp() if pd.notnull(ts_obj) else self.context.now_ts
+                            
+                            # 1. 处理分红 (Dividends)
+                            div = float(row.get('Dividends', 0.0))
+                            if div > 0:
+                                action_id = f"{symbol}_DIV_{ex_ts}"
+                                if action_id not in self.processed_actions:
+                                    self.processed_actions.add(action_id)
+                                    self.event_bus.publish(CorporateActionEvent(
+                                        timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider",
+                                        symbol=symbol, action_type="DIVIDEND", value=div, ex_timestamp=ex_ts
+                                    ))
+                                    
+                            # 2. 处理拆合股 (Stock Splits)
+                            split = float(row.get('Stock Splits', 0.0))
+                            if split > 0:
+                                action_id = f"{symbol}_SPLIT_{ex_ts}"
+                                if action_id not in self.processed_actions:
+                                    self.processed_actions.add(action_id)
+                                    self.event_bus.publish(CorporateActionEvent(
+                                        timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider",
+                                        symbol=symbol, action_type="SPLIT", value=split, ex_timestamp=ex_ts
+                                    ))
+                    # 避免触发 YFinance 限流
+                    await asyncio.sleep(2.0)
+                    
+            except Exception as e:
+                logger.error(f"❌ [复权雷达] 扫描异常: {e}")
+                
+            # 每 6 小时扫描一次即可 (除权除息是极低频事件)
+            await asyncio.sleep(21600)
 
     async def _polling_loop(self):
         while self.running and self.subscribed_symbols:
