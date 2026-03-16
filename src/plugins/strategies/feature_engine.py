@@ -27,17 +27,29 @@ class FeatureEngine:
             
         df = pd.DataFrame(history_data)
         
+        # 🌟 强力归一化：将各种可能的列名映射到系统标准契约
+        column_mapping = {
+            'close': 'close_price', 'open': 'open_price', 
+            'high': 'high_price', 'low': 'low_price',
+            'Close': 'close_price', 'Open': 'open_price', 
+            'High': 'high_price', 'Low': 'low_price'
+        }
+        df.rename(columns=column_mapping, inplace=True)
+        
         # 🌟 核心修复：强制使用 unit='s' 和 utc=True
         # 1. 防止 1.7e9 级别的秒级时间戳被误判为 1970 年的纳秒。
         # 2. 确保索引是时区觉醒的 (Aware)，防止后续比较报错。
         df['datetime'] = pd.to_datetime(df['timestamp'], unit='s', utc=True)
         df.set_index('datetime', inplace=True)
         
-        cols_to_convert = ['open_price', 'high_price', 'low_price', 'close_price', 'volume']
-        for col in cols_to_convert:
-            if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0)
+        expected_cols = ['open_price', 'high_price', 'low_price', 'close_price', 'volume']
+        for col in expected_cols:
+            if col not in df.columns:
+                df[col] = 0.0
+        for col in expected_cols:
+            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0)
                 
+        df.sort_index(inplace=True)
         self.market_data[symbol] = df.tail(self.max_window)
         logger.debug(f"🧮 [FeatureEngine] {symbol} 历史切片加载完毕，当前缓存 {len(self.market_data[symbol])} 根 K 线。")
         
@@ -173,10 +185,10 @@ class FeatureEngine:
 
     def _calculate_features(self, df: pd.DataFrame) -> Dict[str, Any]:
         """
-        硬核 Pandas 向量化特征计算 (无需外部 C++ 依赖)
+        硬核 Pandas 向量化特征计算。
         """
-        if len(df) < 20:
-            logger.debug(f"🧮 [FeatureEngine] 缓存数据长度不足 20，无法计算特征。")
+        # 🌟 再次防御：如果 DataFrame 还是因为某些极端原因没有 close_price，返回空字典而非崩溃
+        if 'close_price' not in df.columns or len(df) < 20:
             return {}
 
         close = df['close_price']

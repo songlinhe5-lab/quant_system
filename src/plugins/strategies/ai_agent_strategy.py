@@ -46,8 +46,10 @@ class AIAgentStrategy(BaseComponent):
     """
     赛博华尔街战略指挥部 (v3.0 - 依赖倒置 & 黑板直读版)
     架构：Tick闪电驱动 + 异步多智能体集群 + 幕僚长动态路由
-    特性：彻底剥离自身记账逻辑，决策瞬间穿透抽象接口 (IPortfolioService) 获取全域聚合状态。
-        利用统一风控引擎协议，前置阻挡无效推理，彻底告别硬编码的 if-else 防线。
+    特性：
+    彻底剥离自身记账逻辑，决策瞬间穿透抽象接口 (IPortfolioService) 获取全域聚合状态。
+    利用统一风控引擎协议，前置阻挡无效推理，彻底告别硬编码的 if-else 防线。
+    🌟 具备历史数据瞬间冷启动能力。
     """
     
     def on_init(self) -> None:
@@ -388,8 +390,8 @@ class AIAgentStrategy(BaseComponent):
 
     async def on_market_history(self, event: MarketHistoryEvent):
         if event.symbol not in self.watch_list: return
-        if hasattr(self.feature_engine, "bulk_load"):
-             self.feature_engine.bulk_load(event.symbol, event.data)
+        logger.info(f"🚀 [装填完成] {event.symbol} 接收到 {len(event.data)} 根历史K线，灌入引擎。")
+        self.feature_engine.bulk_load(event.symbol, event.data)
         
         if event.data:
             latest_mock_tick = StockEntity(

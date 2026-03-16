@@ -5,7 +5,7 @@ import pandas as pd
 import yfinance as yf
 from typing import List, Dict, Any, Optional, cast
 
-from src.plugins.domain_events import CorporateActionEvent
+from src.plugins.domain_events import CorporateActionEvent, HistoryDataRequestEvent, MarketHistoryEvent
 from src.core.component import BaseComponent
 from src.core.models import TickEvent, StockEntity, ProviderStatusEvent, ConnectionStatus
 
@@ -22,7 +22,9 @@ class YFinanceMarketProvider(BaseComponent):
     5. 🌟 修复开盘 15 分钟内获取 "1d" 数据导致的 delisted 报错误判。
     6. 🌟 精准时间对齐：兜底轮询提取数据的真实发生时间，防止特征引擎产生时间错觉。
     7. 🌟 核心修复：引入全局异步锁 (_yf_lock)，彻底杜绝 yfinance 并发下载时发生的跨线程数据污染 (串台 Bug)！
+    8. 🌟 响应历史 K 线预热请求，供特征引擎冷启动
     """
+    plugin_id = "YFinanceProvider"
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("YFinanceMarketProvider", {})
         self.poll_interval = config.get("poll_interval", 10.0) # 兜底时轮询频率
@@ -41,6 +43,10 @@ class YFinanceMarketProvider(BaseComponent):
             timestamp=self.context.now_ts, source_plugin="YFinanceMarketProvider",
             provider_name="YFinanceMarketProvider", status=ConnectionStatus.CONNECTED
         ))
+        
+        # 🌟 挂载历史数据请求的监听器
+        self.event_bus.subscribe(HistoryDataRequestEvent, self.on_history_request)
+        
         # 🌟 启动独立的复权雷达
         if not self._corporate_scanner_task or self._corporate_scanner_task.done():
             self._corporate_scanner_task = asyncio.create_task(self._corporate_action_scanner_loop())
@@ -51,6 +57,96 @@ class YFinanceMarketProvider(BaseComponent):
             self.polling_task.cancel()
         if self._corporate_scanner_task:
             self._corporate_scanner_task.cancel()
+            
+    def _format_symbol(self, symbol: str) -> str:
+        """
+        🌟 核心修复：将内部标的转换为 Yahoo Finance 专用契约格式
+        1. US.AAPL -> AAPL
+        2. HK.03690 -> 3690.HK (剥离 5 位代码中的前导零，对齐雅虎 4 位格式)
+        3. HK.00700 -> 0700.HK
+        """
+        if not symbol: return ""
+        s = symbol.upper().strip()
+        
+        if s.startswith("US."):
+            return s.replace("US.", "")
+            
+        if s.startswith("HK."):
+            # 提取数字部分 (例如 '03690')
+            raw_code = s.split(".")[-1]
+            # 雅虎港股逻辑：去掉前导 0 后，再补齐到 4 位（不是 5 位！）
+            # 比如 03690 变成 3690，700 变成 0700
+            clean_code = raw_code.lstrip('0')
+            formatted_code = clean_code.zfill(4)
+            return f"{formatted_code}.HK"
+            
+        return s
+            
+    # ==========================================
+    # 🌟 核心新增：处理历史 K 线预热请求
+    # ==========================================
+    async def on_history_request(self, event: HistoryDataRequestEvent):
+        """响应大模型或特征引擎的历史数据预热请求"""
+        symbol = event.symbol
+        yf_symbol = self._format_symbol(symbol)
+        # 映射 timeframe (例如 "5m" -> "5m", "1d" -> "1d")
+        interval = event.timeframe.lower()
+        logger.info(f"📥 收到历史数据预热请求: {event.timeframe} ({interval})") 
+        
+        # 为了拿满 limit 根 K 线，根据周期估算需要拉取的天数 (period)
+        period = "5d"
+        if interval.endswith("m"):
+            if event.limit > 100: period = "1mo"
+            elif event.limit > 50: period = "7d"
+        elif interval.endswith("d"):
+            period = "1y"
+        
+        logger.info(f"📦 [历史预热] 正在从 Yahoo 提取 {symbol} 过去 {period} 的 {interval} K线数据...")
+        
+        try:
+            # 放到后台线程防止阻塞事件循环
+            df = await asyncio.to_thread(self._fetch_yfinance_history, yf_symbol, period, interval)
+            
+            if df is not None and not df.empty:
+                # 截取请求的长度
+                if len(df) > event.limit:
+                    df = df.tail(event.limit)
+                    
+                # 转换为标准字典列表格式回传
+                history_data = []
+                for timestamp, row in df.iterrows():
+                    # 🌟 核心修复：显式使用 cast(Any, ...) 解决 Pylance 针对 Hashable 索引与 to_datetime 重载不匹配的报错
+                    ts_obj = pd.to_datetime(cast(Any, timestamp))
+                    history_data.append({
+                        "timestamp": ts_obj.timestamp(),
+                        "open": float(row['Open']),
+                        "high": float(row['High']),
+                        "low": float(row['Low']),
+                        "close": float(row['Close']),
+                        "volume": int(row['Volume'])
+                    })
+                
+                # 🌟 核心改进：回传事件时带上 timeframe，确保特征引擎能够识别 K 线周期
+                self.event_bus.publish(MarketHistoryEvent(
+                    timestamp=self.context.now_ts, 
+                    source_plugin=self.plugin_id,
+                    symbol=symbol, 
+                    data=history_data,
+                    timeframe=interval 
+                ))
+                logger.info(f"✅ [历史预热] {symbol} 预热包提取成功，已投递 {len(history_data)} 根K线。")
+            else:
+                logger.warning(f"⚠️ [历史预热] {symbol} 提取失败：Yahoo 未返回有效数据。")
+        except Exception as e:
+            logger.error(f"❌ [历史预热] {symbol} 提取异常: {e}")
+            
+    def _fetch_yfinance_history(self, symbol, period, interval):
+        """同步执行 Yahoo 数据抓取"""
+        try:
+            ticker = yf.Ticker(symbol)
+            return ticker.history(period=period, interval=interval)
+        except Exception:
+            return None
             
     # ==========================================
     # 🧹 核心清洗黑科技：物理隔离提取
