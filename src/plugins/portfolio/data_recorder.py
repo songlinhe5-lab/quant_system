@@ -11,7 +11,7 @@ from src.core.models import (
 
 # 🌟 业务领域事件：微服务 RPC 通信
 from src.plugins.domain_events import (
-    MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent  
+    MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, SystemTelemetryEvent  
 )
 
 from src.core.database import DatabaseManager
@@ -21,7 +21,7 @@ logger = logging.getLogger("DataRecorder")
 class DataRecorder(BaseComponent):
     """
     机构级全自动数据刻录机 (v3.0 纯净事件驱动架构)
-    彻底移除组件间强依赖，所有读写操作(包括历史数据索取)100%通过 EventBus 流转。
+    作为事件总线最忠实的“旁观者”，静默地将关键流数据（成交、状态、信号、情报、硬件指标）录入 SQLite 供大屏使用。
     """
     def on_init(self) -> None:
         # 自动寻址挂载数据库
@@ -45,6 +45,8 @@ class DataRecorder(BaseComponent):
         # 🌟 3. 订阅业务层发来的异步查询请求 (RPC Query - 读取)
         self.event_bus.subscribe(MemoryQueryRequestEvent, self.on_memory_query_request)
         self.event_bus.subscribe(NewsEvent, self.on_news) # 🌟 订阅情报流落盘
+        
+        self.event_bus.subscribe(SystemTelemetryEvent, self.on_telemetry) # 🖥️ 订阅硬件监控流
         logger.info("💽 数据刻录机 (DataRecorder v3.0) 已点火！全事件驱动读写分离管道已就绪。")
 
     async def shutdown(self):
@@ -66,6 +68,20 @@ class DataRecorder(BaseComponent):
                 logger.debug(f"💾 [情报落盘] {event.symbol} 新闻已记录。")
         except Exception as e:
             logger.error(f"❌ [数据刻录] 入库 NewsEvent 失败: {e}")
+            
+    async def on_telemetry(self, event: SystemTelemetryEvent):
+        """记录底层硬件与网络状态，供 Dashboard 大屏展现"""
+        try:
+            data = {
+                "timestamp": event.timestamp,
+                "cpu_usage": event.cpu_usage,
+                "ram_usage": event.ram_usage,
+                "api_latency": event.api_latency,
+                "event_queue_size": event.event_queue_size
+            }
+            await self.db_manager.insert_system_telemetry(data)
+        except Exception:
+            pass
 
     # ==========================================
     # 🔍 数据查询服务 (Event-based RPC / 响应大脑 RAG 请求)

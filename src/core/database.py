@@ -122,9 +122,23 @@ class DatabaseManager:
                         title TEXT NOT NULL,
                         content TEXT,
                         source TEXT,
+                        translated_title TEXT,
+                        translated_content TEXT,
                         published_ts REAL,
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                         UNIQUE(symbol, title)
+                    )
+                """)
+                # 7. 🖥️ 系统级硬件遥测表
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS system_telemetry (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp REAL NOT NULL,
+                        cpu_usage REAL NOT NULL,
+                        ram_usage REAL NOT NULL,
+                        api_latency REAL NOT NULL,
+                        event_queue_size INTEGER NOT NULL,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
 
@@ -140,24 +154,21 @@ class DatabaseManager:
     async def upsert_broker_account(self, acc_data: Dict[str, Any]) -> bool:
         sql = """
             INSERT INTO broker_accounts 
-            (account_id, broker_name, market, env, currency, total_assets, cash, buying_power, frozen_cash, positions_val, unrealized_pnl)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (account_id, broker_name, market, env, currency, total_assets, cash, buying_power, frozen_cash, positions_val, unrealized_pnl, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(account_id) DO UPDATE SET
-                total_assets=excluded.total_assets,
-                cash=excluded.cash,
-                buying_power=excluded.buying_power,
-                frozen_cash=excluded.frozen_cash,
-                positions_val=excluded.positions_val,
-                unrealized_pnl=excluded.unrealized_pnl,
-                updated_at=CURRENT_TIMESTAMP
+            broker_name=excluded.broker_name, market=excluded.market, env=excluded.env, currency=excluded.currency,
+            total_assets=excluded.total_assets, cash=excluded.cash, buying_power=excluded.buying_power, 
+            frozen_cash=excluded.frozen_cash, positions_val=excluded.positions_val, unrealized_pnl=excluded.unrealized_pnl, 
+            updated_at=CURRENT_TIMESTAMP
         """
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute(sql, (
                     acc_data.get('account_id'), 
-                    acc_data.get('broker_name', 'UNKNOWN'), 
-                    acc_data.get('market', 'UNKNOWN'), 
-                    acc_data.get('env', 'SIMULATE'), 
+                    acc_data.get('broker_name', ''), 
+                    acc_data.get('market', ''), 
+                    acc_data.get('env', ''), 
                     acc_data.get('currency', 'USD'), 
                     acc_data.get('total_assets', 0.0), 
                     acc_data.get('cash', 0.0), 
@@ -181,8 +192,8 @@ class DatabaseManager:
                 if positions:
                     sql = """
                         INSERT INTO account_positions 
-                        (account_id, symbol, qty, can_sell_qty, avg_cost, market_val, unrealized_pnl)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (account_id, symbol, qty, can_sell_qty, avg_cost, market_val, unrealized_pnl, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                     """
                     values = [
                         (account_id, p.get('symbol'), p.get('qty', 0), p.get('can_sell_qty', 0), 
@@ -314,6 +325,25 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"❌ 写入市场新闻失败: {e}")
             return False
+        
+    async def insert_system_telemetry(self, data: Dict[str, Any]) -> bool:
+        sql = """
+            INSERT INTO system_telemetry 
+            (timestamp, cpu_usage, ram_usage, api_latency, event_queue_size)
+            VALUES (?, ?, ?, ?, ?)
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    data.get('timestamp', 0.0), data.get('cpu_usage', 0.0), data.get('ram_usage', 0.0),
+                    data.get('api_latency', 0.0), data.get('event_queue_size', 0)
+                ))
+                await db.commit()
+            return True
+        except Exception:
+            # 遥测是极高频容错数据，失败直接忽略，防止污染日志
+            return False
+
             
     # ==========================================
     # 🔍 Read (查询方法)

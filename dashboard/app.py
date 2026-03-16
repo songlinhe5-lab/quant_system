@@ -40,7 +40,7 @@ DB_PATH = os.path.join(PROJECT_ROOT, "data", "quant_system.db")
 @st.cache_data(ttl=10)
 def load_system_config():
     try:
-        with open("../config.yaml", "r", encoding="utf-8") as f:
+        with open("config.yaml", "r", encoding="utf-8") as f:
             return yaml.safe_load(f)
     except Exception as e:
         return {}
@@ -240,6 +240,24 @@ def load_market_news():
             df['time_str'] = df['datetime'].dt.strftime('%m-%d %H:%M')
         return df
     except Exception as e:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=3)
+def load_system_telemetry():
+    """加载最新的系统硬件与遥测状态"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        # 加载最近的 60 条记录 (约 5 分钟的遥测数据)
+        query = "SELECT timestamp, cpu_usage, ram_usage, api_latency, event_queue_size FROM system_telemetry ORDER BY timestamp DESC LIMIT 60"
+        df = pd.read_sql_query(query, conn)
+        conn.close()
+        
+        if not df.empty:
+            df['datetime'] = pd.to_datetime(df['timestamp'], unit='s')
+            df['datetime'] = df['datetime'].dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+            df = df.sort_values('datetime') # 画图需要升序
+        return df
+    except Exception:
         return pd.DataFrame()
 
 @st.cache_data(ttl=60)
@@ -522,7 +540,7 @@ with col_feed:
 # 3. 底部探照灯：双轨制监控矩阵
 # ------------------------------------------
 st.markdown("---")
-tab1, tab2, tab3 = st.tabs(["🧠 AI DECISION MATRIX (意向)", "🧾 REAL EXECUTIONS (交割)", "📰 MARKET INTELLIGENCE (情报)"])
+tab1, tab2, tab3, tab4 = st.tabs(["🧠 AI DECISION MATRIX (意向)", "🧾 REAL EXECUTIONS (交割)", "📰 MARKET INTELLIGENCE (情报)", "🖥️ SYSTEM TELEMETRY (系统健康度)"])
 
 with tab1:
     if not df_memory.empty:
@@ -606,8 +624,50 @@ with tab3:
                     if pd.notna(row.get('title')) and row['title'] != display_title:
                         with st.expander("🌍 查看英文原文 (Original Text)"):
                             st.markdown(f"**{row['title']}**")
+                            # 🌟 核心修复：修复了 Python 的致命缩进错误！防止引发 IndentationError 崩溃。
                             if pd.notna(row.get('content')) and row['content']:
                                 st.write(row['content'])
                     st.markdown("<div style='height: 5px;'></div>", unsafe_allow_html=True)
     else:
         st.info("🕸️ 暂无捕获到任何最新的市场突发情报。")
+
+with tab4:
+    st.markdown("### 🖥️ MISSION CONTROL - 核心系统级遥测")
+    st.markdown("<span class='text-muted'>监控服务器物理瓶颈与行情 API 的往返网络延迟，触发 OOM 与网络滑点熔断的绝对指标。</span>", unsafe_allow_html=True)
+    
+    df_sys = load_system_telemetry()
+    if not df_sys.empty:
+        latest = df_sys.iloc[-1] # 由于查询后做了升序排序，最新数据在最后
+        
+        # 顶部 4 个核心遥测指标卡片
+        col_t1, col_t2, col_t3, col_t4 = st.columns(4)
+        col_t1.metric("🖥️ CPU LOAD", f"{latest['cpu_usage']}%")
+        
+        ram_delta = "⚠️ OOM RISK!" if latest['ram_usage'] > 85.0 else "✅ Safe"
+        col_t2.metric("💾 RAM USAGE", f"{latest['ram_usage']}%", delta=ram_delta, delta_color="inverse" if latest['ram_usage'] > 85.0 else "normal")
+        
+        api_latency_ms = latest['api_latency'] * 1000
+        lag_delta = "⚠️ SEVERE LAG!" if api_latency_ms > 1500 else "⚡ Ultra Fast"
+        col_t3.metric("🌐 API LATENCY", f"{api_latency_ms:.0f} ms", delta=lag_delta, delta_color="inverse" if api_latency_ms > 1500 else "normal")
+        
+        col_t4.metric("📨 EVENT QUEUE BACKLOG", f"{latest['event_queue_size']} msgs")
+        
+        st.markdown("<br>", unsafe_allow_html=True)
+        
+        # 使用 Plotly 绘制两张压测图
+        fig = make_subplots(rows=1, cols=2, subplot_titles=("<b>硬件资源占用率 (%)</b>", "<b>API 往返延迟 (ms)</b>"))
+        
+        # 左图：CPU & RAM
+        fig.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['cpu_usage'], name='CPU Load', line=dict(color='#3B82F6', width=2)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['ram_usage'], name='RAM Usage', line=dict(color='#8B5CF6', width=2)), row=1, col=1)
+        
+        # 右图：API Latency
+        fig.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['api_latency'] * 1000, name='API Latency (ms)', fill='tozeroy', line=dict(color='#10B981', width=2)), row=1, col=2)
+        
+        fig.update_layout(height=350, margin=dict(l=0, r=0, t=30, b=0), legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="right", x=1))
+        fig.update_yaxes(title_text="%", range=[0, 100], row=1, col=1)
+        fig.update_yaxes(title_text="Milliseconds (ms)", rangemode="tozero", row=1, col=2)
+        
+        st.plotly_chart(fig, use_container_width=True, theme="streamlit")
+    else:
+        st.info("🔄 系统尚未上报遥测数据。请确保底层环境已安装 `pip install psutil`，且主控制程序正在运行...")

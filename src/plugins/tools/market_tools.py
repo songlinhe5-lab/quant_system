@@ -20,25 +20,26 @@ class MacroResonanceTool(BaseTool):
         return {"type": "object", "properties": {}, "required": []}
 
     async def execute(self, **kwargs) -> Any:
-        symbols = {"DXY": "DX-Y.NYB", "US10Y": "^TNX", "Gold": "GLD", "BTC": "BTC-USD"}
+        symbols = {"DXY": "DX=F", "US10Y": "^TNX", "Gold": "GLD", "BTC": "BTC-USD"}
         results = {}
         try:
             def fetch():
                 data = yf.download(list(symbols.values()), period="5d", interval="1d", progress=False)
+                # 🌟 修复 2: 解决 MultiIndex 降维导致获取到 DataFrame 而非 Series 的致命 Bug
+                # 直接提取 'Close' 面板，剥离 High/Low/Open/Volume 干扰维度
+                if data is not None and isinstance(data.columns, pd.MultiIndex):
+                    if 'Close' in data.columns:
+                        return data['Close']
+                    elif 'Adj Close' in data.columns:
+                        return data['Adj Close']
                 return data
             
             df = await asyncio.to_thread(fetch)
-            if df is None or df.empty:
-                return {"error": "Failed to fetch market data or data is empty"}
-                
-            # 兼容 yfinance 不同的 MultiIndex 返回格式
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = [c[1] if isinstance(c, tuple) else c for c in df.columns]
-            
             for name, ticker in symbols.items():
-                if ticker in df.columns:
+                if df is not None and ticker in df.columns:
                     series = df[ticker].dropna()
                     if len(series) >= 2:
+                        # 现在 series 绝对是一维数据，float 转换固若金汤
                         curr = float(series.iloc[-1])
                         prev = float(series.iloc[-2])
                         pct_change = (curr - prev) / prev * 100
