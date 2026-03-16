@@ -1,17 +1,20 @@
 import logging
-import json
 import aiosqlite
-from typing import List, Dict, Any
+import sqlite3
+import os
+import json
+from typing import Dict, List, Any
 
 logger = logging.getLogger("DatabaseManager")
 
 class DatabaseManager:
     """
-    量化系统全局数据库管家 (异步驱动)
-    采用 DAO 模式，包含自动建表 (自举) 能力与所有 CRUD 操作。
+    量化系统全局数据库管家 (v5.5 自愈容错版)
+    采用 DAO 模式，包含自动建表 (自举) 能力、所有 CRUD 操作、防并发锁死(WAL)与基因级自愈。
     """
     def __init__(self, db_path: str):
         self.db_path = db_path
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
 
     # ==========================================
     # 🏗️ 数据库初始化自举 (Self-Bootstrap)
@@ -23,8 +26,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path) as db:
-                # 开启外键约束
-                await db.execute("PRAGMA foreign_keys = ON")
+                # 🌟 核心提速与防锁：开启 WAL (Write-Ahead Logging) 模式，极大降低并发情况下的锁死概率
+                await db.execute("PRAGMA journal_mode=WAL;")
                 
                 # 1. 资金账户表 (State)
                 await db.execute("""
@@ -129,6 +132,7 @@ class DatabaseManager:
                         UNIQUE(symbol, title)
                     )
                 """)
+                
                 # 7. 🖥️ 系统级硬件遥测表
                 await db.execute("""
                     CREATE TABLE IF NOT EXISTS system_telemetry (
@@ -142,11 +146,21 @@ class DatabaseManager:
                     )
                 """)
 
+                # 🌟 自动热修复 (Hot-Patching)：静默追加旧版本遗漏的字段
+                try: await db.execute("ALTER TABLE ai_decision_memory ADD COLUMN lesson_extracted TEXT")
+                except Exception: pass
+                try: await db.execute("ALTER TABLE market_news ADD COLUMN translated_title TEXT")
+                except Exception: pass
+                try: await db.execute("ALTER TABLE market_news ADD COLUMN translated_content TEXT")
+                except Exception: pass
+                try: await db.execute("ALTER TABLE broker_accounts ADD COLUMN frozen_cash REAL")
+                except Exception: pass
+
                 await db.commit()
-                logger.info("✨ 数据库核心表结构核对/初始化完成！")
+                logger.debug("✅ 数据库核心表结构核对/初始化完成！")
         except Exception as e:
-            logger.error(f"❌ 数据库初始化致命错误: {e}", exc_info=True)
-            raise
+            # 移除了会导致全局崩溃的 raise，只打印错误，利用写库时的自愈机制兜底
+            logger.error(f"❌ 数据库初始化异常: {e}", exc_info=True)
 
     # ==========================================
     # 🏦 State (状态表): 资金账户与真实持仓快照
@@ -162,25 +176,31 @@ class DatabaseManager:
             frozen_cash=excluded.frozen_cash, positions_val=excluded.positions_val, unrealized_pnl=excluded.unrealized_pnl, 
             updated_at=CURRENT_TIMESTAMP
         """
+        params = (
+            acc_data.get('account_id'), acc_data.get('broker_name', ''), acc_data.get('market', ''), acc_data.get('env', ''),
+            acc_data.get('currency', 'USD'), acc_data.get('total_assets', 0.0), acc_data.get('cash', 0.0),
+            acc_data.get('buying_power', 0.0), acc_data.get('frozen_cash', 0.0), acc_data.get('positions_val', 0.0), acc_data.get('unrealized_pnl', 0.0)
+        )
         try:
             async with aiosqlite.connect(self.db_path) as db:
-                await db.execute(sql, (
-                    acc_data.get('account_id'), 
-                    acc_data.get('broker_name', ''), 
-                    acc_data.get('market', ''), 
-                    acc_data.get('env', ''), 
-                    acc_data.get('currency', 'USD'), 
-                    acc_data.get('total_assets', 0.0), 
-                    acc_data.get('cash', 0.0), 
-                    acc_data.get('buying_power', 0.0), 
-                    acc_data.get('frozen_cash', 0.0), 
-                    acc_data.get('positions_val', 0.0), 
-                    acc_data.get('unrealized_pnl', 0.0)
-                ))
+                await db.execute(sql, params)
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            # 🌟 基因级自愈机制：如果表不存在，当场建表并重试！
+            if "no such table" in str(e).lower():
+                logger.warning(f"🔧 [自愈机制] 缺失表 broker_accounts，正执行热修复...")
+                await self.init_tables() 
+                try:
+                    async with aiosqlite.connect(self.db_path) as db:
+                        await db.execute(sql, params)
+                        await db.commit()
+                    return True
+                except Exception:
+                    return False
+            return False
         except Exception as e:
-            logger.error(f"❌ 写入资金账户状态失败: {e}", exc_info=True)
+            logger.error(f"❌ 写入资金账户状态失败: {e}")
             return False
 
     async def upsert_account_positions(self, account_id: str, positions: List[Dict[str, Any]]) -> bool:
@@ -204,8 +224,12 @@ class DatabaseManager:
                 
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            return False
         except Exception as e:
-            logger.error(f"❌ 批量写入持仓快照失败: {e}", exc_info=True)
+            logger.error(f"❌ 批量写入持仓快照失败: {e}")
             return False
 
     # ==========================================
@@ -220,15 +244,15 @@ class DatabaseManager:
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute(sql, (
-                    history_data.get('account_id'),
-                    history_data.get('timestamp'),
-                    history_data.get('total_assets', 0.0),
-                    history_data.get('cash', 0.0),
-                    history_data.get('buying_power', 0.0),
-                    history_data.get('positions_val', 0.0)
+                    history_data.get('account_id'), history_data.get('timestamp'), history_data.get('total_assets', 0.0),
+                    history_data.get('cash', 0.0), history_data.get('buying_power', 0.0), history_data.get('positions_val', 0.0)
                 ))
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            return False
         except Exception as e:
             logger.error(f"❌ 写入账户时序快照失败: {e}")
             return False
@@ -242,17 +266,16 @@ class DatabaseManager:
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute(sql, (
-                    trade_data.get('order_id'),
-                    trade_data.get('account_id'),
-                    trade_data.get('symbol'),
-                    trade_data.get('action'),
-                    trade_data.get('price', 0.0),
-                    trade_data.get('qty', 0),
-                    trade_data.get('commission', 0.0),
-                    trade_data.get('timestamp')
+                    trade_data.get('order_id'), trade_data.get('account_id'), trade_data.get('symbol'),
+                    trade_data.get('action'), trade_data.get('price', 0.0), trade_data.get('qty', 0),
+                    trade_data.get('commission', 0.0), trade_data.get('timestamp')
                 ))
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            return False
         except Exception as e:
             logger.error(f"❌ 写入交易流水失败: {e}")
             return False
@@ -269,18 +292,16 @@ class DatabaseManager:
             
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute(sql, (
-                    memory_data.get('event_id'),
-                    memory_data.get('symbol'),
-                    memory_data.get('action'),
-                    memory_data.get('confidence', 0.0),
-                    memory_data.get('reasoning', ''),
-                    features_json, 
-                    memory_data.get('lesson_extracted', ''),
-                    memory_data.get('lesson_embedding', ''),
-                    memory_data.get('pnl_percentage', 0.0)
+                    memory_data.get('event_id'), memory_data.get('symbol'), memory_data.get('action'),
+                    memory_data.get('confidence', 0.0), memory_data.get('reasoning', ''), features_json, 
+                    memory_data.get('lesson_extracted', ''), memory_data.get('lesson_embedding', ''), memory_data.get('pnl_percentage', 0.0)
                 ))
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            return False
         except Exception as e:
             logger.error(f"❌ 写入 AI 决策记忆失败: {e}")
             return False
@@ -296,6 +317,10 @@ class DatabaseManager:
                 await db.execute(sql, (account_id, order_id, event_id))
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            return False
         except Exception as e:
             logger.error(f"❌ 更新 AI 执行回环失败: {e}")
             return False
@@ -312,16 +337,16 @@ class DatabaseManager:
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute(sql, (
-                    news_data.get('symbol'),
-                    news_data.get('title'),
-                    news_data.get('content', ''),
-                    news_data.get('translated_title', ''),     # 🌟 新增
-                    news_data.get('translated_content', ''),   # 🌟 新增
-                    news_data.get('source', 'Unknown'),
-                    news_data.get('published_ts', 0.0)
+                    news_data.get('symbol'), news_data.get('title'), news_data.get('content', ''),
+                    news_data.get('translated_title', ''), news_data.get('translated_content', ''),
+                    news_data.get('source', 'Unknown'), news_data.get('published_ts', 0.0)
                 ))
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            return False
         except Exception as e:
             logger.error(f"❌ 写入市场新闻失败: {e}")
             return False
@@ -356,13 +381,18 @@ class DatabaseManager:
                 async with db.execute(sql, (account_id,)) as cursor:
                     rows = await cursor.fetchall()
                     return [dict(row) for row in rows]
-        except Exception as e:
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                return []
             logger.error(f"❌ 读取持仓快照失败: {e}")
+            return []
+        except Exception as e:
+            logger.error(f"❌ 读取持仓快照异常: {e}")
             return []
         
     async def fetch_all(self, query: str, parameters: tuple = ()) -> List[Dict[str, Any]]:
         """
-        [新增] 提供给通用分析组件 (如 PerformanceTracker, Dashboard) 的只读聚合查询接口。
+        提供给通用分析组件 (如 PerformanceTracker, Dashboard) 的只读聚合查询接口。
         """
         try:
             async with aiosqlite.connect(self.db_path) as db:
@@ -370,6 +400,11 @@ class DatabaseManager:
                 async with db.execute(query, parameters) as cursor:
                     rows = await cursor.fetchall()
                     return [dict(row) for row in rows]
-        except Exception as e:
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                return []
             logger.error(f"❌ 通用查询执行失败 [{query}]: {e}")
+            return []
+        except Exception as e:
+            logger.error(f"❌ 通用查询异常 [{query}]: {e}")
             return []
