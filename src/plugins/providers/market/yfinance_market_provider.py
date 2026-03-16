@@ -24,7 +24,7 @@ class YFinanceMarketProvider(BaseComponent):
     7. 🌟 核心修复：引入全局异步锁 (_yf_lock)，彻底杜绝 yfinance 并发下载时发生的跨线程数据污染 (串台 Bug)！
     8. 🌟 响应历史 K 线预热请求，供特征引擎冷启动
     """
-    plugin_id = "YFinanceProvider"
+    plugin_id = "YFinanceMarketProvider"
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("YFinanceMarketProvider", {})
         self.poll_interval = config.get("poll_interval", 10.0) # 兜底时轮询频率
@@ -91,7 +91,6 @@ class YFinanceMarketProvider(BaseComponent):
         yf_symbol = self._format_symbol(symbol)
         # 映射 timeframe (例如 "5m" -> "5m", "1d" -> "1d")
         interval = event.timeframe.lower()
-        logger.info(f"📥 收到历史数据预热请求: {event.timeframe} ({interval})") 
         
         # 为了拿满 limit 根 K 线，根据周期估算需要拉取的天数 (period)
         period = "5d"
@@ -101,7 +100,8 @@ class YFinanceMarketProvider(BaseComponent):
         elif interval.endswith("d"):
             period = "1y"
         
-        logger.info(f"📦 [历史预热] 正在从 Yahoo 提取 {symbol} 过去 {period} 的 {interval} K线数据...")
+        # 优化日志：清晰展示转换过程，方便调试 404 问题
+        logger.info(f"📦 [历史预热] 索取 {symbol} ➔ Yahoo格式: {yf_symbol} (周期: {interval}, 跨度: {period})")
         
         try:
             # 放到后台线程防止阻塞事件循环
@@ -134,11 +134,11 @@ class YFinanceMarketProvider(BaseComponent):
                     data=history_data,
                     timeframe=interval 
                 ))
-                logger.info(f"✅ [历史预热] {symbol} 预热包提取成功，已投递 {len(history_data)} 根K线。")
+                logger.info(f"✅ [预热投递] {symbol} 提取成功，已向总线发送 {len(history_data)} 根 K 线。")
             else:
-                logger.warning(f"⚠️ [历史预热] {symbol} 提取失败：Yahoo 未返回有效数据。")
+                logger.debug(f"ℹ️ [预热跳过] {symbol} ({yf_symbol}) 未能获取到数据，可能是盘前无成交。")
         except Exception as e:
-            logger.error(f"❌ [历史预热] {symbol} 提取异常: {e}")
+            logger.error(f"❌ [预热失败] {symbol} 提取异常: {e}")
             
     def _fetch_yfinance_history(self, symbol, period, interval):
         """同步执行 Yahoo 数据抓取"""

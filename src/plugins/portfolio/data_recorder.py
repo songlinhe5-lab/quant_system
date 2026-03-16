@@ -2,6 +2,7 @@ import os
 import json
 import logging
 from pathlib import Path
+from typing import Dict
 from src.core.component import BaseComponent
 
 # 🌟 核心引擎事件：底层的绝对真理与物理状态

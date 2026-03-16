@@ -89,6 +89,9 @@ class AIAgentStrategy(BaseComponent):
         
         self.current_macro_regime = "MACRO_TRANSITION" # 🌟 新增：存放全局宏观记忆
         
+        # 🌟 核心拦截屏障：在收到真实天气前，坚决禁止唤醒大模型
+        self._macro_ready = False 
+        
         self.is_running = False
         
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
@@ -318,6 +321,10 @@ class AIAgentStrategy(BaseComponent):
         self.latest_features[symbol] = features
         
         if self.is_thinking.get(symbol, False): return 
+        
+        # 🌟 核心屏障：宏观雷达未就绪前，只存数据，决不唤醒大模型瞎推理
+        if not getattr(self, '_macro_ready', False):
+            return
             
         # 🌟 核心升级：接入 context.now_ts 全局时钟，完全免疫操作系统时间，支持历史回测！
         now = self.context.now_ts
@@ -360,6 +367,9 @@ class AIAgentStrategy(BaseComponent):
             "score": getattr(event, 'sentiment_score', 0.0),
             "title": event.title
         })
+        
+        # 🌟 核心屏障同样适用于新闻突发通道
+        if not getattr(self, '_macro_ready', False): return
         
         # AI 正在思考，或者距离上次突发新闻不到 60 秒 -> 静默蓄水
         now = self.context.now_ts
@@ -417,6 +427,11 @@ class AIAgentStrategy(BaseComponent):
     async def on_macro_change(self, event: MacroRegimeChangeEvent) -> None:
         """接收并记忆宏观气象"""
         self.current_macro_regime = event.new_regime
+        # 🌟 核心解锁：收到第一帧确切的宏观天气后，永久解除对齐屏障！
+        if not getattr(self, '_macro_ready', False):
+            self._macro_ready = True
+            logger.info("🔓 [对齐屏障解除] 宏观基准数据已就绪，AI 大脑正式接管市场事件流！")
+        logger.warning(f"🌍 [大脑感知] 全局宏观气候已同步: {event.new_regime}")
         
     async def on_corporate_action(self, event: CorporateActionEvent) -> None:
         """

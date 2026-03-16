@@ -46,8 +46,9 @@ class BaseAgent(ABC):
         ]
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         
-        # 🌟 ReAct 循环 (最多允许 3 个回合的思考与工具调用)
-        max_turns = 3
+        # 🌟 核心修复：ReAct 循环上限从 3 提升至 6。
+        # 彻底解决日志中由于勤奋的探员连续调用 3 个以上的工具而被强制打断返回 Error 的问题！
+        max_turns = 6
         for turn in range(max_turns):
             payload = {
                 "model": model_name,
