@@ -175,3 +175,18 @@ class EODSyncRequestEvent(BaseEvent):
     用于触发底层网关拉取券商真实资产快照，强行覆盖本地内存。
     """
     market: str             # 目标清算市场: "HK", "US", 或 "ALL"
+    
+# ==========================================
+# 🌟 新增：组合全域风险度量事件
+# ==========================================
+@dataclass(kw_only=True)
+class PortfolioRiskEvent(BaseEvent):
+    """
+    组合风险状态事件
+    由 RiskPipeline 定期广播，包含当前组合的 VaR 等风险度量，用于触发自动对冲保护伞。
+    """
+    total_assets: float
+    buying_power: float
+    portfolio_var: float
+    var_ratio: float
+    daily_pnl_pct: float

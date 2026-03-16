@@ -36,7 +36,7 @@ from src.core.models import StockEntity, TickEvent, SignalEvent, ActionType
 
 # 🌟 业务领域事件：高级路由、新闻感知与微服务 RPC 通信
 from src.plugins.domain_events import (
-    AgentWakeUpEvent, CorporateActionEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, SubscribeRequestEvent, 
+    AgentWakeUpEvent, CorporateActionEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, PortfolioRiskEvent, SubscribeRequestEvent, 
     NewsEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, TaskScheduleRequestEvent
 )
 
@@ -179,6 +179,8 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.subscribe(MemoryQueryResponseEvent, self.on_memory_query_response)
         self.event_bus.subscribe(MacroRegimeChangeEvent, self.on_macro_change) 
         self.event_bus.subscribe(AgentWakeUpEvent, self.on_agent_wakeup) # 🌟 监听闹钟
+        self.event_bus.subscribe(CorporateActionEvent, self.on_corporate_action)
+        self.event_bus.subscribe(PortfolioRiskEvent, self.on_portfolio_risk) # 🌟 挂载对冲保护伞
         
         logger.info(f"🤖 AI 战略内阁已就绪 (接口直读版) | 模型: {self.model_name}")
         
@@ -205,6 +207,44 @@ class AIAgentStrategy(BaseComponent):
         if self.session and not self.session.closed:
             await self.session.close()
         logger.info("🤖 AI 战略内阁下线。")
+        
+    # ==========================================
+    # ☂️ 自动对冲保护伞 (Hedging Advisor)
+    # ==========================================
+    async def on_portfolio_risk(self, event: PortfolioRiskEvent) -> None:
+        """
+        [自动对冲机制] 监控全域风险，若 VaR 占比过高，自动呼叫 SQQQ 实施物理对冲
+        """
+        var_ratio = event.var_ratio
+        hedge_threshold = 0.08 # 超过 8% 触发硬对冲
+        
+        if var_ratio > hedge_threshold:
+            hedge_symbol = "US.SQQQ" 
+            now = self.context.now_ts
+            
+            # 安全冷却：1小时内只发一次对冲信号，防止反复轰炸
+            if now - self.last_signal_time.get(hedge_symbol, 0) < 3600:
+                return
+                
+            self.last_signal_time[hedge_symbol] = now
+            
+            logger.error(f"🚨 [自动对冲伞触发] 检测到组合 VaR ({var_ratio*100:.2f}%) 超过危险阈值 ({hedge_threshold*100:.2f}%)！")
+            
+            # 发射对冲信号：买入 SQQQ，交给 KellySizer 进行合理缩放，但给予 100% 极高置信度
+            sig = SignalEvent(
+                timestamp=now,
+                source_plugin="AIAgentStrategy",
+                symbol=hedge_symbol,
+                action=ActionType.BUY,
+                suggested_quantity=100, 
+                confidence_score=100.0, 
+                rationale=f"Systematic Hedge Triggered. Portfolio VaR reached {var_ratio*100:.2f}%. Buying Inverse ETF.",
+                price=0.0, 
+                order_type="MARKET",
+                algo_name="NONE"
+            )
+            self.event_bus.publish(sig)
+            logger.warning(f"☂️ [保护伞开启] 已紧急向总线发射 {hedge_symbol} 做多信号，执行防崩盘硬对冲！")
     
     # ==========================================
     # 📅 第三维：日历雷达与时空规划引擎

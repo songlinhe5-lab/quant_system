@@ -1,8 +1,9 @@
+import asyncio
 import logging
 from typing import List
 from src.core.component import BaseComponent
 from src.core.models import FillEvent, OrderEvent, ActionType
-from src.plugins.domain_events import OrderRequestEvent
+from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent
 
 # 导入规则库及其上下文
 from src.plugins.risk.rules import DailyDrawdownKillSwitchRule, OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule, SymbolConcentrationRule, VaRBasedRiskRule
@@ -16,6 +17,9 @@ class RiskPipeline(BaseComponent):
     1. 彻底移除自身的状态维护！不监听任何 Sync/Fill 事件。
     2. 零延迟核查：在发单瞬间，穿透读取 context.portfolio (IPortfolioService) 接口。
     3. 订单签发：审核通过后，将 Request 转化为正式的 Order。
+    4. 实时监控全域资产回撤，触发物理级“拔网线”熔断。
+    5. 引入 VaR (风险价值) 模型评估当前投资组合风险水平。
+    6. 🌟 新增：驻留监控协程，每分钟向大盘广播全局 VaR 风险事件，为对冲保护伞供弹。
     """
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("RiskPipeline", {})
@@ -27,6 +31,9 @@ class RiskPipeline(BaseComponent):
         # 🌟 初始化状态监控
         self.start_assets_of_day = 0.0
         self.current_daily_pnl_pct = 0.0
+        
+        self._running = False
+        self._monitor_task = None
         
         # 实例化防御法则链
         self.rules: List[BaseRule] = [
@@ -46,9 +53,48 @@ class RiskPipeline(BaseComponent):
         self.event_bus.subscribe(OrderRequestEvent, self._handle_order_request)
         self.event_bus.subscribe(FillEvent, self._on_fill_update) # 🌟 订阅成交以对齐净值
         logger.info(f"🛡️ 风控引擎已就绪 (无状态直读模式) | 法则数量: {len(self.rules)}")
+            
+        # 🌟 启动全局风险监控广播
+        self._running = True
+        if not self._monitor_task or self._monitor_task.done():
+            self._monitor_task = asyncio.create_task(self._risk_monitor_loop())
 
     async def shutdown(self) -> None:
+        self._running = False
+        if self._monitor_task and not self._monitor_task.done():
+            self._monitor_task.cancel()
         logger.info("🛡️ 风控引擎已下线。")
+        
+    async def _risk_monitor_loop(self):
+        """【对冲雷达】定期核算全局 VaR 并向总线广播"""
+        await asyncio.sleep(5) # 错峰启动，等待底层加载资产
+        while self._running:
+            try:
+                self._broadcast_risk_event()
+            except Exception as e:
+                logger.error(f"风控监控循环异常: {e}")
+            await asyncio.sleep(60) # 每分钟评估一次全局风险
+            
+    def _broadcast_risk_event(self):
+        """提取广播逻辑，方便压测触发"""
+        if not self.context.portfolio: return
+        
+        total_assets = self.context.portfolio.global_total_assets
+        if total_assets <= 0: return
+        
+        var_val = self._calculate_simple_var()
+        var_ratio = var_val / total_assets
+        
+        event = PortfolioRiskEvent(
+            timestamp=self.context.now_ts,
+            source_plugin="RiskPipeline",
+            total_assets=total_assets,
+            buying_power=self.context.portfolio.global_buying_power,
+            portfolio_var=var_val,
+            var_ratio=var_ratio,
+            daily_pnl_pct=self.current_daily_pnl_pct
+        )
+        self.event_bus.publish(event)
         
     async def _on_fill_update(self, event: FillEvent):
         """实时更新今日收益率"""

@@ -1,7 +1,7 @@
 import pytest
 import asyncio
 from src.core.models import ActionType, FillEvent, OrderEvent
-from src.plugins.domain_events import OrderRequestEvent
+from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent
 from src.plugins.risk.risk_pipeline import RiskPipeline
 
 class MockPortfolio:
@@ -227,3 +227,24 @@ async def test_risk_pipeline_portfolio_offline(risk_pipeline, event_bus, system_
 
     # 断言：必须拦截
     assert len(emitted_orders) == 0
+    
+@pytest.mark.asyncio
+async def test_pipeline_portfolio_risk_broadcast(risk_pipeline, event_bus):
+    """⚔️ 链路压测：验证风控引擎能否定期广播组合 VaR 风险事件以触发保护伞"""
+    emitted_risk_events = []
+    async def catch_risk(e: PortfolioRiskEvent):
+        emitted_risk_events.append(e)
+    event_bus.subscribe(PortfolioRiskEvent, catch_risk)
+
+    # 设定 100k 资产，20k 现金 (即 80k 敞口暴露)
+    # VaR 估算 = 80000 * 0.02 * 1.65 = 2640. 占比为 2.64%
+    risk_pipeline.context.portfolio.assets = 100000.0
+    risk_pipeline.context.portfolio.cash = 20000.0 
+    
+    # 主动触发单次保护伞风控广播 (在实盘中由 _risk_monitor_loop 每分钟自动触发)
+    risk_pipeline._broadcast_risk_event()
+    
+    await asyncio.sleep(0.02)
+    assert len(emitted_risk_events) == 1, "❌ 风险事件未成功广播到总线"
+    assert emitted_risk_events[0].var_ratio == pytest.approx(0.0264)
+    assert emitted_risk_events[0].portfolio_var == pytest.approx(2640.0)
