@@ -3,17 +3,15 @@ from collections import deque
 from typing import Dict
 from datetime import datetime
 
+from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.models import TickEvent, SignalEvent, ActionType
 
 logger = logging.getLogger("dual_ma_strategy")
 
-class DualMAStrategy:
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
-        
+class DualMAStrategy(BaseComponent):
+    def on_init(self) -> None:
         # 策略参数：快线与慢线窗口
         self.short_window = 5
         self.long_window = 10
