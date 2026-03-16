@@ -6,6 +6,25 @@ from src.core.agentic_tools import BaseTool
 
 logger = logging.getLogger("SmartMoneyTools")
 
+def format_yf_symbol(symbol: str) -> str:
+    """
+    将系统内部代码格式(HK.00700 / US.AAPL / 700) 
+    统一转换为 yfinance 识别格式 (0700.HK / AAPL)
+    """
+    if not symbol: return ""
+    s = str(symbol).upper().strip()
+    if s.startswith("HK."):
+        # HK.00700 -> 0700.HK
+        code = s.split(".")[-1].lstrip('0').zfill(4)
+        return f"{code}.HK"
+    if s.startswith("US."):
+        # US.AAPL -> AAPL
+        return s.split(".")[-1]
+    # 处理纯数字场景 (3690 -> 3690.HK)
+    if s.isdigit():
+        return f"{s.zfill(4)}.HK"
+    return s
+
 class OptionsOddsTool(BaseTool):
     @property
     def name(self) -> str: return "get_options_odds"
@@ -19,10 +38,13 @@ class OptionsOddsTool(BaseTool):
         return {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
 
     async def execute(self, **kwargs) -> Any:
-        symbol = kwargs.get("symbol", "").replace("US.", "")
+        # 🌟 职责回归：工具知道自己要查 yfinance，所以它自己负责转换
+        raw_symbol = kwargs.get("symbol", "")
+        yf_symbol = format_yf_symbol(raw_symbol)
+        if not yf_symbol: return {"error": "Missing symbol"}
         try:
             def fetch():
-                tk = yf.Ticker(symbol)
+                tk = yf.Ticker(yf_symbol)
                 opts = tk.options
                 if not opts: return {"error": "无期权链数据"}
                 

@@ -177,7 +177,7 @@ class MemoryPortfolio(BaseComponent):
         if "frozen_cash" not in self.account_data:
             self.account_data["frozen_cash"] = current_frozen
             
-        logger.debug(f"🏦 [内存同步] 账户资金已对齐: {self.account_data.get('account_id')}")
+        logger.info(f"🏦 [内存同步] 账户资金已对齐: {self.account_data.get('account_id')}")
 
     async def on_position_sync(self, event: PositionSyncEvent):
         """接收底层的绝对持仓真理，校准内存"""

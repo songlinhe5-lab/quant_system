@@ -9,6 +9,25 @@ from src.core.agentic_tools import BaseTool
 
 logger = logging.getLogger("DeepResearchTools")
 
+def format_yf_symbol(symbol: str) -> str:
+    """
+    将系统内部代码格式(HK.00700 / US.AAPL / 700) 
+    统一转换为 yfinance 识别格式 (0700.HK / AAPL)
+    """
+    if not symbol: return ""
+    s = str(symbol).upper().strip()
+    if s.startswith("HK."):
+        # HK.00700 -> 0700.HK
+        code = s.split(".")[-1].lstrip('0').zfill(4)
+        return f"{code}.HK"
+    if s.startswith("US."):
+        # US.AAPL -> AAPL
+        return s.split(".")[-1]
+    # 处理纯数字场景 (3690 -> 3690.HK)
+    if s.isdigit():
+        return f"{s.zfill(4)}.HK"
+    return s
+
 class LocalResearchTool(BaseTool):
     @property
     def name(self) -> str: return "read_local_research"
@@ -26,7 +45,7 @@ class LocalResearchTool(BaseTool):
         }
 
     async def execute(self, **kwargs) -> Any:
-        symbol = kwargs.get("symbol", "").replace("US.", "").replace("HK.", "")
+        symbol = format_yf_symbol(kwargs.get("symbol", ""))
         base_dir = f"data/research_reports/{symbol}"
         if not os.path.exists(base_dir):
             return f"未找到 {symbol} 的本地研报目录 ({base_dir})。"
@@ -72,7 +91,8 @@ class EarningsConsensusTool(BaseTool):
         return {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
 
     async def execute(self, **kwargs) -> Any:
-        symbol = kwargs.get("symbol", "").replace("US.", "")
+        symbol = kwargs.get("symbol", "")
+        symbol = format_yf_symbol(symbol)
         try:
             tk = yf.Ticker(symbol)
             earnings_dates = tk.earnings_dates

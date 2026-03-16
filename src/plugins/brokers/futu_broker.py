@@ -19,6 +19,7 @@ from futu import (
     TradeDealHandlerBase,
     TradeOrderHandlerBase
 )
+import futu
 import pandas as pd
 
 from src.plugins.domain_events import EODSyncRequestEvent
@@ -187,7 +188,11 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
 
 class FutuBroker(BaseComponent):
     """
-    Futu 交易执行网关 (v5.0 物理隔离与定时器可控版)
+    Futu 交易执行网关 (v5.7 聚合式全域对账版)
+    职责：
+    1. 建立物理交易链路。
+    2. 🌟 聚合式冷启动对账：解决多市场环境下持仓相互覆盖的 Bug。
+    3. 提升数据一致性：确保 AccountSyncEvent 携带最完整的 AUM 信息。
     """
     plugin_id = "FutuBroker"
 
@@ -221,12 +226,25 @@ class FutuBroker(BaseComponent):
             logger.info("🟢 富途多市场券商通道就绪！")
             
             # 🌟 记录句柄以便后续取消
-            self._timers.append(self.loop.call_later(2.0, self._sync_account_and_positions))
-            self._timers.append(self.loop.call_later(3.0, self._sync_active_orders))
+            # self._timers.append(self.loop.call_later(2.0, self._sync_account_and_positions))
+            # self._timers.append(self.loop.call_later(3.0, self._sync_active_orders))
+            
+            # 🌟 核心修复：启动触发逻辑
+            # 我们不使用 call_later，而是创建一个异步 Task。
+            # 这样可以利用 asyncio.to_thread 将阻塞的富途查询移出主线程，保护 UI 和策略流不卡顿。
+            asyncio.create_task(self._initial_sync_delay())
             
         except Exception as e:
             logger.error(f"❌ 富途启动失败: {e}")
             raise
+    
+    async def _initial_sync_delay(self):
+        """[启动对账] 避开连接瞬间的 CPU/网络高峰，延迟 2-3 秒进行全量对账"""
+        await asyncio.sleep(2.5)
+        logger.info("🚀 [冷启动] 正在执行首次全量资金与持仓同步...")
+        # 使用 to_thread 运行同步阻塞的查询逻辑
+        await asyncio.to_thread(self._sync_account_and_positions, "ALL")
+        await asyncio.to_thread(self._sync_active_orders)
 
     def _init_futu_contexts(self):
         # 🌟 日志归聚到物理初始化方法内
@@ -340,25 +358,100 @@ class FutuBroker(BaseComponent):
         logger.info(f"💰 [全球通道成交] {acc_id} | {action_enum.name} {symbol} | {fill_qty}股 @ ${fill_price:.3f}")
 
     def _sync_account_and_positions(self, target_market="ALL"):
+        """
+        核心对账逻辑：聚合拉取全市场真实状态。
+        🌟 架构级修复：将结果聚合后再发布，防止 MemoryPortfolio 被多次 clear 导致持仓丢失。
+        """
+        import futu
+        
+        # 临时聚合容器
+        aggregated_positions = []
+        best_account_snapshot = None
+        
+        logger.info(f"🔄 [对账引擎] 启动全域同步 (目标: {target_market})...")
+        
         for market, ctx in self.trd_ctxs.items():
-            if target_market != "ALL" and market != target_market: continue
-            ret, data = self._safe_query(ctx.accinfo_query, trd_env=self.trd_env, acc_id=self.acc_id)
-            if ret == RET_OK and not data.empty:
-                row = data.iloc[0]
-                acc_evt = AccountSyncEvent(
-                    timestamp=self.context.now_ts, source_plugin=self.plugin_id,
-                    account_data={
-                        "account_id": str(self.acc_id),
-                        "total_assets": safe_float(row.get('total_assets')),
-                        "cash": safe_float(row.get('cash')),
-                        "buying_power": safe_float(row.get('power')),
-                        "currency": str(row.get('currency', 'USD'))
-                    }
-                )
-                if self.loop and not self.loop.is_closed():
-                    self.loop.call_soon_threadsafe(self.event_bus.publish, acc_evt)
+            if target_market != "ALL" and market != target_market: 
+                continue
+            
+            # --- 1. 同步资金 (Account Info) ---
+            try:
+                ret, data = self._safe_query(ctx.accinfo_query, trd_env=self.trd_env, acc_id=self.acc_id)
+                if ret == futu.RET_OK and not data.empty:
+                    row = data.iloc[0]
+                    # 选取资产数额最大的那个 snapshot (防止某些市场返回 0 资产的空包)
+                    current_assets = safe_float(row.get('total_assets'))
+                    if best_account_snapshot is None or current_assets > best_account_snapshot['total_assets']:
+                        best_account_snapshot = {
+                            "account_id": str(self.acc_id),
+                            "broker_name": "Futu",
+                            "market": market,
+                            "env": self.trd_env,
+                            "total_assets": current_assets,
+                            "cash": safe_float(row.get('cash')),
+                            "buying_power": safe_float(row.get('power')),
+                            "currency": str(row.get('currency', 'USD'))
+                        }
+                    logger.debug(f"💰 [数据采集] 已获取 {market} 资金分片数据。")
                 else:
-                    self.event_bus.publish(acc_evt)
+                    logger.error(f"❌ [{market}] 资金拉取失败: {data}")
+            except Exception as e:
+                logger.error(f"💥 [{market}] 资金同步环节崩溃: {e}")
+
+            # --- 2. 同步持仓 (Positions) ---
+            try:
+                ret_pos, data_pos = self._safe_query(ctx.position_list_query, trd_env=self.trd_env, acc_id=self.acc_id)
+                if ret_pos == futu.RET_OK:
+                    if not data_pos.empty:
+                        for _, prow in data_pos.iterrows():
+                            pos_item = {
+                                "symbol": str(prow.get('code', '')),
+                                "qty": int(safe_float(prow.get('qty'))),
+                                "can_sell_qty": int(safe_float(prow.get('can_sell_qty'))),
+                                "avg_cost": safe_float(prow.get('cost_price')),
+                                "market_val": safe_float(prow.get('market_val')),
+                                "unrealized_pnl": safe_float(prow.get('pl_val'))
+                            }
+                            # 去重检查（以防多市场上下文返回重复代码）
+                            if not any(p['symbol'] == pos_item['symbol'] for p in aggregated_positions):
+                                aggregated_positions.append(pos_item)
+                    logger.debug(f"🎯 [数据采集] 已获取 {market} 持仓分片 (当前累计: {len(aggregated_positions)} 个标的)。")
+                else:
+                    logger.error(f"❌ [{market}] 持仓拉取失败: {data_pos}")
+            except Exception as e:
+                logger.error(f"💥 [{market}] 持仓同步环节崩溃: {e}")
+
+        # ==========================================
+        # 🚀 统一发射：确保内存账本一次性对齐，无视覆写风险
+        # ==========================================
+        
+        # 1. 发射全域资金事件
+        if best_account_snapshot:
+            acc_evt = AccountSyncEvent(
+                timestamp=self.context.now_ts,
+                source_plugin=self.plugin_id,
+                account_data=best_account_snapshot
+            )
+            # 🛡️ 安全穿透：利用事件循环调度回主线程执行
+            if self.loop and not self.loop.is_closed():
+                self.loop.call_soon_threadsafe(self.event_bus.publish, acc_evt)
+            else:
+                self.event_bus.publish(acc_evt)
+            logger.info(f"✅ [对账完成] 全域资金已同步 | 资产: {best_account_snapshot['total_assets']} | 现金: {best_account_snapshot['cash']}")
+        
+        # 2. 发射全域持仓事件
+        pos_evt = PositionSyncEvent(
+            timestamp=self.context.now_ts,
+            source_plugin=self.plugin_id,
+            account_id=str(self.acc_id),
+            positions=aggregated_positions
+        )
+        if self.loop and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self.event_bus.publish, pos_evt)
+        else:
+            self.event_bus.publish(pos_evt)
+        logger.info(f"✅ [对账完成] 全域持仓已聚合同步 (共 {len(aggregated_positions)} 个标的)。")
+
 
     def _sync_active_orders(self):
         active_statuses = [OrderStatus.SUBMITTED, OrderStatus.FILLED_PART]
