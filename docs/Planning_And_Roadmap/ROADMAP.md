@@ -25,7 +25,7 @@
 [x] 2.3 富途高频实盘网关 (Futu Quote)：直连底层 C++ 隧道，实现毫秒级真实 Tick 监听与防腐层无缝穿透。
 [x] 2.4 物理记忆热机引擎 (Warm-up Engine)：开机瞬间自动拉取底层历史 K 线填充滑动窗口，完美消除盘中重启后的 AI 认知盲区。
 [x] 2.5 智能端点路由与持久化熔断 (OpenBB)：实现二维路由矩阵与 24 小时状态冷却锁，应对外部 API 严苛限流。
-[ ] 2.6 自动除权除息与复权引擎 (Corporate Actions & Price Adjustment)
+[x] 2.6 自动除权除息与复权引擎 (Corporate Actions & Price Adjustment)
 痛点：分红派息导致的股价跳空会引发 AI 的“暴跌幻觉”，造成毁灭性误判。
 演进：接入复权因子数据。在接收历史 K 线或跨日 Tick 时，自动清洗并修正价格曲线，确保 AI 看到的永远是平滑真实的资产成长轨迹。
 [x] 2.7 非结构化另类数据流 (Unstructured Alternative Data)
@@ -64,8 +64,8 @@
 目标：建立多重装甲门防御极端行情，并提供科幻级的实盘遥测反馈。
 
 [x] 4.1 漏斗式防弹风控 (Simple Risk)：实现“高频发单冷却锁”、“禁止裸卖空法则”，强制阻断 AI 幻觉下单。
-[ ] 4.2 高阶资金防护锁 (Advanced Risk)：单日最大回撤拔网线机制、单一标的极值仓位锁 (Position Sizing)。
-  [ ] 4.2.1 高阶动态风控 (Advanced Risk):
+[x] 4.2 高阶资金防护锁 (Advanced Risk)：单日最大回撤拔网线机制、单一标的极值仓位锁 (Position Sizing)。
+  [x] 4.2.1 高阶动态风控 (Advanced Risk):
   引入 VaR 风险价值模型。
   动态对冲机制: 实现基于反指 ETF (SQQQ/7500.HK) 的自动保护伞，抵御系统性崩盘。
 [x] 4.3 盘后资产可视化 (Performance Tracker)：彻底摒弃内存列表缓顾，改为关机时直连 DB 提取全量时序数据。异步挂载 YFinance 拉取基准指数 (如 ^HSI)，实现异构时间轴智能对齐与时区剥离。实时计算 Alpha 超额收益与最大回撤 (MDD)，输出机构级暗黑风双曲线战报。

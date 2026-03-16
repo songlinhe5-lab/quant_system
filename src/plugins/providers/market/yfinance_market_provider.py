@@ -5,7 +5,7 @@ import pandas as pd
 import yfinance as yf
 from typing import List, Dict, Any, cast
 
-from plugins.domain_events import CorporateActionEvent
+from src.plugins.domain_events import CorporateActionEvent
 from src.core.component import BaseComponent
 from src.core.models import TickEvent, StockEntity, ProviderStatusEvent, ConnectionStatus
 
