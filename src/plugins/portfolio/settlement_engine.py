@@ -3,7 +3,7 @@ import asyncio
 from datetime import datetime, timezone, timedelta
 
 from src.core.component import BaseComponent
-from src.plugins.domain_events import EODSyncRequestEvent
+from src.plugins.domain_events import CashFlowSyncRequestEvent, EODSyncRequestEvent
 
 logger = logging.getLogger("SettlementEngine")
 
@@ -13,7 +13,7 @@ class SettlementEngine(BaseComponent):
     定位: 系统的中后台 (Middle/Back Office)。
     职责: 
     1. 负责每日的盘末绝对对账 (EOD Sync)。
-    2. 未来可扩展：每日收益核算、多账户资金划拨、盘后账单生成等财务逻辑。
+    2. 🌟 负责每日盘后拉取绝对现金流水 (CashFlow Sync) 以便计算真实 TWRR 收益率。
     """
     plugin_id = "SettlementEngine"
 
@@ -49,6 +49,7 @@ class SettlementEngine(BaseComponent):
                 tz_utc_8 = timezone(timedelta(hours=8))
                 now = datetime.now(tz_utc_8)
                 hm = now.hour * 100 + now.minute
+                clearing_date_str = now.strftime('%Y-%m-%d')
                 
                 # 每天中午 12:00 准时重置当天的对账标志位
                 if hm == 1200:
@@ -66,6 +67,10 @@ class SettlementEngine(BaseComponent):
                     self.event_bus.publish(EODSyncRequestEvent(
                         timestamp=self.context.now_ts, source_plugin=self.plugin_id, market="HK"
                     ))
+                    # 🌟 同步拉取当日现金流水
+                    self.event_bus.publish(CashFlowSyncRequestEvent(
+                        timestamp=self.context.now_ts, source_plugin=self.plugin_id, market="HK", clearing_date=clearing_date_str
+                    ))
                     hk_synced_today = True
                     
                 # 🇺🇸 美股对账：北京时间 06:00 (美股常规交易最晚到北京时间 05:00，设在 06:00 完美避开所有夏冬令时延后)
@@ -73,6 +78,10 @@ class SettlementEngine(BaseComponent):
                     logger.warning("🧹 [EOD 审计] 触发美股 (US) 盘末绝对对账，强制清扫内存账本漂移！")
                     self.event_bus.publish(EODSyncRequestEvent(
                         timestamp=self.context.now_ts, source_plugin=self.plugin_id, market="US"
+                    ))
+                    # 🌟 同步拉取当日现金流水 (美股结算日期使用北京时间的当天日期亦可，富途底层支持宽泛查询)
+                    self.event_bus.publish(CashFlowSyncRequestEvent(
+                        timestamp=self.context.now_ts, source_plugin=self.plugin_id, market="US", clearing_date=clearing_date_str
                     ))
                     us_synced_today = True
                     

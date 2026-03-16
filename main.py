@@ -17,10 +17,11 @@ sys.path.append(os.getcwd())
 # 强行屏蔽第三方库的噪音
 logging.getLogger('matplotlib').setLevel(logging.WARNING)
 
+from src.plugins.domain_events import NotificationEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
-from src.core.models import TickEvent, NotificationEvent
+from src.core.models import TickEvent
 
 VERSION = "v0.7.0"
 

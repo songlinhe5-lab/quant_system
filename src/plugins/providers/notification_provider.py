@@ -4,8 +4,9 @@ import logging
 import asyncio
 import aiohttp
 
+from src.plugins.domain_events import NotificationEvent
 from src.core.component import BaseComponent
-from src.core.models import FillEvent, NotificationEvent, ActionType
+from src.core.models import FillEvent, ActionType
 
 logger = logging.getLogger("notification_gateway")
 

@@ -6,12 +6,12 @@ from src.core.component import BaseComponent
 
 # 🌟 核心引擎事件：底层的绝对真理与物理状态
 from src.core.models import (
-    SignalEvent, FillEvent, PortfolioSnapshotEvent, AccountSyncEvent, PositionSyncEvent
+    SignalEvent, FillEvent, AccountSyncEvent, PositionSyncEvent
 )
 
 # 🌟 业务领域事件：微服务 RPC 通信
 from src.plugins.domain_events import (
-    MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, SystemTelemetryEvent  
+    CashFlowSyncEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent  
 )
 
 from src.core.database import DatabaseManager
@@ -23,16 +23,19 @@ class DataRecorder(BaseComponent):
     机构级全自动数据刻录机 (v3.0 纯净事件驱动架构)
     作为事件总线最忠实的“旁观者”，静默地将关键流数据（成交、状态、信号、情报、硬件指标）录入 SQLite 供大屏使用。
     """
+    plugin_id = "DataRecorder"
+    
     def on_init(self) -> None:
         # 自动寻址挂载数据库
-        project_root = Path(__file__).resolve().parent.parent.parent.parent
-        db_path = os.path.join(project_root, "data", "quant_system.db")
+        db_path = os.path.join(os.getcwd(), "data", "quant_system.db")
         self.db_manager = DatabaseManager(db_path)
-        
-        # 🚫 已彻底移除 self.context.plugins["DatabaseManager"] = self.db_manager 的违建强耦合！
-        # 现在的 DataRecorder 是一座真正的孤岛，仅通过事件总线与外界通讯。
+        # 🌟 新增：用于桥接订单与 AI 信号的血缘映射缓存
+        self._order_to_signal: Dict[str, str] = {}
 
     async def startup(self):
+        # 1. 确保所有数据库表结构就绪 (含热修复)
+        await self.db_manager.init_tables()
+        
         # 1. 订阅时序流事件 (Stream - 写入)
         self.event_bus.subscribe(SignalEvent, self.on_signal)
         self.event_bus.subscribe(FillEvent, self.on_fill)
@@ -47,6 +50,11 @@ class DataRecorder(BaseComponent):
         self.event_bus.subscribe(NewsEvent, self.on_news) # 🌟 订阅情报流落盘
         
         self.event_bus.subscribe(SystemTelemetryEvent, self.on_telemetry) # 🖥️ 订阅硬件监控流
+        
+        # 🌟 3. 挂载 V6.5 专属财务与风控监听器
+        self.event_bus.subscribe(CashFlowSyncEvent, self.on_cashflow_sync)
+        self.event_bus.subscribe(TradingLimitSyncEvent, self.on_trading_limit_sync)
+        self.event_bus.subscribe(MarginRatioSyncEvent, self.on_margin_ratio_sync)
         logger.info("💽 数据刻录机 (DataRecorder v3.0) 已点火！全事件驱动读写分离管道已就绪。")
 
     async def shutdown(self):
@@ -54,16 +62,16 @@ class DataRecorder(BaseComponent):
         
     async def on_news(self, event: NewsEvent):
         try:
-            news_data = {
+            data = {
                 "symbol": event.symbol,
                 "title": event.title,
                 "content": event.content,
-                "translated_title": event.translated_title,       # 🌟 获取翻译字段
-                "translated_content": event.translated_content,   # 🌟 获取翻译字段
-                "source": getattr(event, 'source', 'Unknown'),
-                "published_ts": getattr(event, 'published_ts', self.context.now_ts)
+                "translated_title": getattr(event, 'translated_title', event.title),
+                "translated_content": getattr(event, 'translated_content', event.content),
+                "source": event.source,
+                "published_ts": event.published_ts
             }
-            success = await self.db_manager.insert_market_news(news_data)
+            success = await self.db_manager.insert_market_news(data)
             if success:
                 logger.debug(f"💾 [情报落盘] {event.symbol} 新闻已记录。")
         except Exception as e:
@@ -126,16 +134,25 @@ class DataRecorder(BaseComponent):
     # 🏦 记录资金账户与持仓快照 (State - 绝对真理)
     # ==========================================
     async def on_account_sync(self, event: AccountSyncEvent):
-        """记录券商传回的账户绝对资产状态"""
-        success = await self.db_manager.upsert_broker_account(event.account_data)
-        if success:
-            logger.debug(f"⚖️ [绝对账本] 账户 {event.account_data.get('account_id')} 资金状态已锚定。")
+        """记录当前资金账户快照 (Upsert 与时序追加)"""
+        try:
+            data = event.account_data.copy()
+            # 1. 覆盖当前最新状态
+            await self.db_manager.upsert_broker_account(data)
+            # 2. 追加至时序历史用于画收益曲线
+            data["timestamp"] = event.timestamp
+            await self.db_manager.insert_account_history(data)
+        except Exception as e:
+            logger.debug(f"同步账户状态异常: {e}")
 
     async def on_position_sync(self, event: PositionSyncEvent):
-        """记录券商传回的账户绝对持仓明细"""
-        success = await self.db_manager.upsert_account_positions(event.account_id, event.positions)
-        if success:
-            logger.debug(f"⚖️ [绝对持仓] 账户 {event.account_id} 的真实持仓快照已覆写。")
+        """完全覆盖当前账户持仓记录"""
+        try:
+            success = await self.db_manager.upsert_account_positions(event.account_id, event.positions)
+            if success:
+                logger.debug(f"⚖️ [绝对持仓] 账户 {event.account_id} 的真实持仓快照已覆写。")
+        except Exception as e:
+            logger.debug(f"同步持仓异常: {e}")
 
     # ==========================================
     # 🧠 记录 AI 决策海马体 (Stream)
@@ -159,7 +176,7 @@ class DataRecorder(BaseComponent):
                 logger.debug(f"💾 [记忆凝固] {event.symbol} 的神经决策信号已封存至海马体。")
                 
         except Exception as e:
-            logger.error(f"❌ [数据刻录] 记录 SignalEvent 失败: {e}", exc_info=True)
+            logger.debug(f"记录 AI 信号异常: {e}")
 
     # ==========================================
     # 🧾 记录真实成交凭证 (Stream)
@@ -167,9 +184,8 @@ class DataRecorder(BaseComponent):
     async def on_fill(self, event: FillEvent):
         try:
             trade_data = {
-                "order_id": getattr(event, 'exchange_order_id', event.event_id),
-                # 兼容处理：获取交易归属账户，如果无明确挂载，给个默认系统标识
-                "account_id": getattr(event, 'account_id', 'SYSTEM_DEFAULT'), 
+                "order_id": event.order_id,
+                "account_id": event.account_id,
                 "symbol": event.symbol,
                 "action": event.action.name,
                 "price": event.filled_price,
@@ -182,17 +198,17 @@ class DataRecorder(BaseComponent):
             if success:
                 logger.debug(f"💾 [发票落盘] {event.symbol} 的成交流水账单已存底。")
                 
-            # 🌟 回环对齐：如果这是 AI 触发的订单，把成交结果反写回记忆海马体
-            signal_id = getattr(event, 'source_signal_id', None)
+            # 🌟 修复：通过内部缓存的映射表，找回该订单对应的 AI 信号源 ID
+            signal_id = self._order_to_signal.get(event.order_id)
             if signal_id:
                 await self.db_manager.update_ai_memory_execution(
-                    event_id=signal_id, 
-                    account_id=trade_data['account_id'], 
-                    order_id=trade_data['order_id']
+                    signal_id, event.account_id, event.order_id
                 )
+                # 清理缓存，防止内存泄漏
+                self._order_to_signal.pop(event.order_id, None)
                 
         except Exception as e:
-            logger.error(f"❌ [数据刻录] 记录 FillEvent 失败: {e}", exc_info=True)
+            logger.error(f"记录成交明细异常: {e}")
 
     # ==========================================
     # 📈 记录资金净值快照 (Stream)
@@ -214,3 +230,27 @@ class DataRecorder(BaseComponent):
                 
         except Exception as e:
             logger.error(f"❌ [数据刻录] 记录 Snapshot 失败: {e}", exc_info=True)
+            
+    # ==========================================
+    # 🏦 V6.5 新增风控与财务路由处理器
+    # ==========================================
+    async def on_cashflow_sync(self, event: CashFlowSyncEvent):
+        """记录底层券商返回的现金流结单凭证"""
+        try:
+            await self.db_manager.insert_account_cash_flow(event.cashflows)
+        except Exception as e:
+            logger.error(f"落盘现金流水异常: {e}")
+
+    async def on_trading_limit_sync(self, event: TradingLimitSyncEvent):
+        """更新个股的杠杆多空物理极限额度"""
+        try:
+            await self.db_manager.upsert_trading_limits(event.account_id, event.limits)
+        except Exception as e:
+            logger.error(f"落盘物理交易额度异常: {e}")
+
+    async def on_margin_ratio_sync(self, event: MarginRatioSyncEvent):
+        """更新个股的融券做空池和利息参数"""
+        try:
+            await self.db_manager.upsert_stock_margin_rates(event.rates)
+        except Exception as e:
+            logger.error(f"落盘融券风控数据异常: {e}")

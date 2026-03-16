@@ -1,14 +1,12 @@
 import asyncio
 import logging
 import time
-from typing import Dict, Any, List
+from typing import Dict, Any
 from src.core.component import BaseComponent
 from src.plugins.portfolio.fee_models import FeeEngine
-from src.core.event_bus import EventBus
-from src.core.context import SystemContext
 # 注意：业务事件从 domain_events 导入，核心事件从 models 导入
 from src.core.models import (
-    AccountSyncEvent, FillEvent, OrderEvent, OrderState, OrderUpdateEvent, PortfolioSnapshotEvent, TickEvent, 
+    AccountSyncEvent, FillEvent, OrderEvent, OrderState, OrderUpdateEvent, TickEvent, 
     ActionType, PositionSyncEvent
 )
 from src.plugins.domain_events import SubscribeRequestEvent

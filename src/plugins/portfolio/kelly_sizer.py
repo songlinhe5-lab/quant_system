@@ -1,11 +1,9 @@
-import logging
-import time
+import logging 
 from typing import Optional
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.domain_events import MacroRegimeChangeEvent, OrderRequestEvent
 from src.core.component import BaseComponent
-from src.core.models import ActionType, SignalEvent, PortfolioSnapshotEvent
-
+from src.core.models import ActionType, SignalEvent
 logger = logging.getLogger("KellySizer")
 
 class KellyPositionSizer(BaseComponent):

@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import os
 import logging
@@ -9,24 +10,39 @@ from dotenv import load_dotenv
 from futu import (
     RET_ERROR,
     RET_OK,
-    OpenHKTradeContext,
-    OpenUSTradeContext,
+    OpenSecTradeContext, # 🌟 核心升级：引入新版统一证券交易上下文
+    SecurityFirm,        # 🌟 核心升级：引入券商标识枚举
+    OpenQuoteContext,
     OrderStatus,
     OrderType,
     TrdEnv,
     TrdMarket,
     TrdSide,
     TradeDealHandlerBase,
-    TradeOrderHandlerBase
+    TradeOrderHandlerBase,
+    Currency,
+    AssetCategory,
+    CashFlowDirection,
+    Session,
+    SubAccType
 )
 import futu
 import pandas as pd
 
-from src.plugins.domain_events import EODSyncRequestEvent
+from src.plugins.domain_events import (
+    EODSyncRequestEvent,
+    CashFlowSyncRequestEvent,
+    TradingLimitQueryRequestEvent,
+    MarginRatioSyncRequestEvent,
+    CashFlowSyncEvent,
+    TradingLimitSyncEvent,
+    MarginRatioSyncEvent
+)
 from src.core.component import BaseComponent
 from src.core.models import (
     AccountSyncEvent, 
-    ActionType, 
+    ActionType,
+    BaseEvent, 
     FillEvent, 
     OrderEvent, 
     OrderState, 
@@ -79,10 +95,8 @@ class FutuDealHandler(TradeDealHandlerBase):
         deal_id = str(row['deal_id'])
         direction = row['trd_side']
         
-        # 🌟 探针：将原始推送落盘为独立 JSON 文件
         try:
             raw_payload = row.to_dict() if hasattr(row, 'to_dict') else dict(row)
-            logger.debug(f"🔍 [原始回环数据] 富途底层成交推送: {raw_payload}")
             
             log_dir = os.path.join(os.getcwd(), "logs", "order")
             os.makedirs(log_dir, exist_ok=True)
@@ -113,20 +127,17 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
         self.broker = broker_instance
 
     def on_recv_rsp(self, rsp_pb):
-        # 1. 物理层探测 PB 字段
         pb_status = OrderStatus.NONE
         try:
             if hasattr(rsp_pb, 's2c') and hasattr(rsp_pb.s2c, 'order'):
                 pb_status = getattr(rsp_pb.s2c.order, 'orderStatus', OrderStatus.NONE)
         except Exception: pass
 
-        # 2. 调用 SDK 原生解析
         ret_code, data = super().on_recv_rsp(rsp_pb)
         
         if ret_code != RET_OK or not isinstance(data, pd.DataFrame) or data.empty:
             return ret_code, data
 
-        # 3. 逐行执行双源交叉验证
         for _, row in data.iterrows():
             try:
                 df_status_str = str(row.get('order_status', '')).upper()
@@ -169,7 +180,6 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
                     )
                     self.broker.loop.call_soon_threadsafe(self.broker.event_bus.publish, update_evt)
 
-                # 🛸 [兜底引擎] 强行剥离成交凭证
                 if is_filled and final_fill_qty > 0:
                     if final_order_id not in self.broker.processed_fallback_orders:
                         self.broker.processed_fallback_orders.add(final_order_id)
@@ -188,11 +198,11 @@ class OrderUpdateHandler(TradeOrderHandlerBase):
 
 class FutuBroker(BaseComponent):
     """
-    Futu 交易执行网关 (v5.7 聚合式全域对账版)
+    Futu 交易执行网关 (v6.6 OpenSecTrade 统一上下文重构版)
     职责：
-    1. 建立物理交易链路。
-    2. 🌟 聚合式冷启动对账：解决多市场环境下持仓相互覆盖的 Bug。
-    3. 提升数据一致性：确保 AccountSyncEvent 携带最完整的 AUM 信息。
+    1. 物理层交互枢纽 (HK/US)，全量切换至 OpenSecTradeContext。
+    2. 引入真实账号智能探测器，消除单表 ID 覆盖陷阱。
+    3. 全量支持最大额度(Buying Power)、做空池(Short Pool)与现金流水测算。
     """
     plugin_id = "FutuBroker"
 
@@ -205,33 +215,36 @@ class FutuBroker(BaseComponent):
         self.trd_env = TrdEnv.SIMULATE if self.config.get("trd_env") == "SIMULATE" else TrdEnv.REAL
         self.unlock_pwd = os.getenv("FUTU_UNLOCK_PWD", "")
         
+        # 🌟 获取券商标识，默认 FUTUSECURITIES (富途香港/国际)
+        firm_str = self.config.get("security_firm", "FUTUSECURITIES").upper()
+        self.security_firm = getattr(SecurityFirm, firm_str, SecurityFirm.FUTUSECURITIES)
+        
         self.trd_ctxs: Dict[str, Any] = {} 
         self.local_to_broker = {}
         self.broker_to_local = {}
         self.processed_fallback_orders = set()
-        self.loop = None # 延迟到 startup 绑定
+        self.loop = None 
         
-        # 🌟 追踪所有异步句柄，防止单测“卡住”
         self._timers: List[asyncio.TimerHandle] = []
+        self._resolved_acc_ids: Dict[int, int] = {} # 🌟 缓存内存对象的物理 ID，防高频查询被风控
 
     async def startup(self) -> None:
         self.loop = asyncio.get_running_loop()
         
         try:
-            # 🌟 这里的日志移动到具体的 _init 方法中，防止 Mock 时依然打印误导信息
             await asyncio.to_thread(self._init_futu_contexts)
+            
+            # 🌟 基础订阅
             self.event_bus.subscribe(OrderEvent, self._handle_order_event)
             self.event_bus.subscribe(EODSyncRequestEvent, self.on_eod_sync)
             
+            # 🌟 V6.5 财务与风控协议订阅
+            self.event_bus.subscribe(CashFlowSyncRequestEvent, self.on_cashflow_sync_request)
+            self.event_bus.subscribe(TradingLimitQueryRequestEvent, self.on_trading_limit_query)
+            self.event_bus.subscribe(MarginRatioSyncRequestEvent, self.on_margin_ratio_query)
+            
             logger.info("🟢 富途多市场券商通道就绪！")
             
-            # 🌟 记录句柄以便后续取消
-            # self._timers.append(self.loop.call_later(2.0, self._sync_account_and_positions))
-            # self._timers.append(self.loop.call_later(3.0, self._sync_active_orders))
-            
-            # 🌟 核心修复：启动触发逻辑
-            # 我们不使用 call_later，而是创建一个异步 Task。
-            # 这样可以利用 asyncio.to_thread 将阻塞的富途查询移出主线程，保护 UI 和策略流不卡顿。
             asyncio.create_task(self._initial_sync_delay())
             
         except Exception as e:
@@ -239,25 +252,28 @@ class FutuBroker(BaseComponent):
             raise
     
     async def _initial_sync_delay(self):
-        """[启动对账] 避开连接瞬间的 CPU/网络高峰，延迟 2-3 秒进行全量对账"""
+        """[启动对账] 避开连接瞬间的 CPU/网络高峰"""
         await asyncio.sleep(2.5)
-        logger.info("🚀 [冷启动] 正在执行首次全量资金与持仓同步...")
-        # 使用 to_thread 运行同步阻塞的查询逻辑
+        logger.info("🚀 [冷启动] 正在执行首次全量资金、持仓与风控池同步...")
         await asyncio.to_thread(self._sync_account_and_positions, "ALL")
         await asyncio.to_thread(self._sync_active_orders)
+        # 🌟 核心升级：启动时自动提取当天日期并同步现金流，防范系统离线时错失出入金或派息
+        today_str = datetime.fromtimestamp(self.context.now_ts).strftime('%Y-%m-%d')
+        await asyncio.to_thread(self._sync_cash_flow, "ALL", today_str)
 
     def _init_futu_contexts(self):
-        # 🌟 日志归聚到物理初始化方法内
-        logger.info(f"🔗 正在建立 FutuOpenD 物理连接 [{self.host}:{self.port}] | 模式: {self.trd_env}")
+        logger.info(f"🔗 正在建立 FutuOpenD 物理连接 [{self.host}:{self.port}] | 模式: {self.trd_env} | 券商: {self.security_firm}")
         
+        # 🌟 核心升级：全线采用 OpenSecTradeContext 替换旧版的 OpenHKTradeContext 和 OpenUSTradeContext
         if "HK" in self.markets:
-            hk_ctx = OpenHKTradeContext(host=self.host, port=self.port)
+            hk_ctx = OpenSecTradeContext(filter_trdmarket=TrdMarket.HK, host=self.host, port=self.port, security_firm=self.security_firm)
             hk_ctx.set_handler(FutuDealHandler(self))
             hk_ctx.set_handler(OrderUpdateHandler(self))
             self._unlock_ctx(hk_ctx, "HK")
             self.trd_ctxs["HK"] = hk_ctx
+            
         if "US" in self.markets:
-            us_ctx = OpenUSTradeContext(host=self.host, port=self.port)
+            us_ctx = OpenSecTradeContext(filter_trdmarket=TrdMarket.US, host=self.host, port=self.port, security_firm=self.security_firm)
             us_ctx.set_handler(FutuDealHandler(self))
             us_ctx.set_handler(OrderUpdateHandler(self))
             self._unlock_ctx(us_ctx, "US")
@@ -275,6 +291,13 @@ class FutuBroker(BaseComponent):
             logger.error(f"💥 物理接口崩溃 [{func_name}]: {e}")
             return RET_ERROR, str(e)
 
+    def _safe_publish(self, event: BaseEvent):
+        """🌟 高度防弹的跨线程总线穿透发射器"""
+        if self.loop and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self.event_bus.publish, event)
+        else:
+            self.event_bus.publish(event)
+
     def _unlock_ctx(self, ctx, market_name):
         if self.trd_env == TrdEnv.REAL:
             pwd = self.config.get("trade_password_md5", "")
@@ -284,10 +307,107 @@ class FutuBroker(BaseComponent):
                 else: logger.error(f"⛔ [{market_name}] 解锁失败: {data}")
         else:
             logger.info(f"🔓 [{market_name}] 模拟盘免锁")
+            
+    def _get_market_acc_ids(self, ctx, market_name: str) -> List[int]:
+        """🌟 审计专用：获取特定市场下所有符合条件的物理账户 ID 列表"""
+        import futu
+        ret, data = self._safe_query(ctx.get_acc_list)
+        if ret == futu.RET_OK and not data.empty:
+            # 🌟 核心修复 1：适配最新 SDK，trd_env 可能是字符串 'SIMULATE' 或是整数 '1'
+            env_target = "SIMULATE" if self.trd_env == futu.TrdEnv.SIMULATE else "REAL"
+            env_num = "1" if self.trd_env == futu.TrdEnv.SIMULATE else "0"
+            
+            env_mask = data['trd_env'].astype(str).str.upper().isin([env_target, env_num])
+            env_df = data[env_mask]
+            
+            if not env_df.empty:
+                valid_df = env_df
+                
+                # 🌟 核心修复 2：过滤出股票账户，适配 SDK 字符串 'STOCK' 或是整数 '1'
+                if self.trd_env == futu.TrdEnv.SIMULATE:
+                    if 'sim_acc_type' in valid_df.columns:
+                        stock_mask = valid_df['sim_acc_type'].astype(str).str.upper().isin(['1', 'STOCK'])
+                        stock_sim_df = valid_df[stock_mask]
+                        if not stock_sim_df.empty:
+                            valid_df = stock_sim_df
+                
+                # 🌟 核心修复 3：适配最新 SDK 市场权限字段名的变动 (trdmarket_auth vs trdmarket_authlist)
+                market_filter = "HK" if market_name == "HK" else "US"
+                auth_col = 'trdmarket_auth' if 'trdmarket_auth' in valid_df.columns else 'trdmarket_authlist'
+                
+                if auth_col in valid_df.columns:
+                    mask = valid_df[auth_col].astype(str).str.upper().str.contains(market_filter, na=False)
+                    market_df = valid_df[mask]
+                    if not market_df.empty:
+                        return market_df['acc_id'].astype(int).tolist()
+                
+                # 如果匹配不到，退回所有过滤好的股票账户
+                return valid_df['acc_id'].astype(int).tolist()
+                    
+        return [self.acc_id] if self.acc_id != 0 else []
 
+    def _get_real_acc_id(self, ctx, market_name: str) -> int:
+        """🌟 真实账户探测器：强行索要当前市场的独立底层牛牛号"""
+        ctx_id = id(ctx)
+        if ctx_id in self._resolved_acc_ids:
+            return self._resolved_acc_ids[ctx_id]
+            
+        if self.acc_id != 0:
+            return self.acc_id
+            
+        import futu
+        ret, data = self._safe_query(ctx.get_acc_list)
+        if ret == futu.RET_OK and not data.empty:
+            env_filter = 1 if self.trd_env == futu.TrdEnv.SIMULATE else 0
+            env_df = data[data['trd_env'] == env_filter]
+            
+            if not env_df.empty:
+                valid_df = env_df
+                
+                # 🌟 核心终极防线：在模拟盘环境，绝对优先筛选股票账户 (sim_acc_type == 1)！
+                # 阻止其错误抓取到期权(2)或期货(3)账户，杜绝 Nonexisting acc_id 惨剧
+                if self.trd_env == futu.TrdEnv.SIMULATE:
+                    stock_sim_df = valid_df[valid_df['sim_acc_type'] == 1]
+                    if not stock_sim_df.empty:
+                        valid_df = stock_sim_df
+                
+                # 如果仍有多个匹配 (比如实盘或环境未过滤干净)，尝试按市场权限再缩小范围
+                if len(valid_df) > 1:
+                    market_filter = "HK" if market_name == "HK" else "US"
+                    market_enum = str(futu.TrdMarket.HK if market_name == "HK" else futu.TrdMarket.US)
+                    
+                    # 容错匹配：尝试提取文本中的 'HK' 抑或枚举值
+                    mask = valid_df['trdmarket_authlist'].astype(str).str.contains(market_filter, na=False) | \
+                           valid_df['trdmarket_authlist'].astype(str).str.contains(market_enum, na=False)
+                    
+                    market_df = valid_df[mask]
+                    if not market_df.empty:
+                        valid_df = market_df
+
+                # 最终一锤定音
+                real_id = int(valid_df.iloc[0]['acc_id'])
+                self._resolved_acc_ids[ctx_id] = real_id
+                return real_id
+            
+        return self.acc_id
+
+    def _get_all_valid_acc_ids(self, ctx) -> List[int]:
+        """🌟 审计专用：获取当前交易环境下所有的有效物理账户 ID 列表"""
+        import futu
+        ret, data = self._safe_query(ctx.get_acc_list)
+        if ret == futu.RET_OK and not data.empty:
+            env_filter = 1 if self.trd_env == futu.TrdEnv.SIMULATE else 0
+            env_df = data[data['trd_env'] == env_filter]
+            if not env_df.empty:
+                # 返回所有符合当前实盘/模拟盘环境的账号 (含股票、期权等)
+                return env_df['acc_id'].astype(int).tolist()
+        return [self.acc_id] if self.acc_id != 0 else []
+
+    # ==========================================
+    # 🏦 发单与底层路由操作 (Trading Actions)
+    # ==========================================
     async def _handle_order_event(self, event: OrderEvent):
         if not self.trd_ctxs: return
-        # 将发单任务推入线程池，防止阻塞事件循环
         await asyncio.to_thread(self._place_futu_order, event)
 
     def _place_futu_order(self, event: OrderEvent):
@@ -306,14 +426,14 @@ class FutuBroker(BaseComponent):
         ctx = self.trd_ctxs.get(market_key)
         if not ctx: return
 
-        # 映射物理订单类型
         order_type_str = getattr(event, 'order_type', 'MARKET')
         futu_order_type = OrderType.NORMAL
         if order_type_str == "STOP": futu_order_type = OrderType.ABSOLUTE_LIMIT
         
         futu_side = TrdSide.BUY if event.action == ActionType.BUY else TrdSide.SELL
         
-        # 🛡️ 物理发单安全隔离
+        current_acc_id = self._get_real_acc_id(ctx, market_key)
+        
         ret, data = self._safe_query(
             ctx.place_order, 
             price=round(float(price), 2), 
@@ -322,7 +442,7 @@ class FutuBroker(BaseComponent):
             trd_side=futu_side,
             order_type=futu_order_type,
             trd_env=self.trd_env, 
-            acc_id=self.acc_id
+            acc_id=current_acc_id
         )
         
         if ret == RET_OK and not data.empty:
@@ -332,15 +452,13 @@ class FutuBroker(BaseComponent):
             logger.info(f"✅ {market_key} 发单成功: {event.event_id} -> {futu_order_id}")
         else:
             logger.error(f"❌ {market_key} 发单失败: {data}")
-            # 签发拒绝通知以解冻资金
             update_evt = OrderUpdateEvent(
                 timestamp=self.context.now_ts, source_plugin=self.plugin_id,
-                account_id=str(self.acc_id), order_id=event.event_id if event.event_id is not None else "", symbol=symbol,
+                account_id=str(current_acc_id), order_id=event.event_id if event.event_id is not None else "", symbol=symbol,
                 action=event.action, state=OrderState.REJECTED, filled_quantity=0,
                 total_quantity=qty, order_price=price, message=str(data)
             )
-            if self.loop is not None:
-                self.loop.call_soon_threadsafe(self.event_bus.publish, update_evt)
+            self._safe_publish(update_evt)
 
     def _publish_fill_event(self, symbol, fill_price, fill_qty, direction, futu_order_id, deal_id, acc_id):
         action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL
@@ -351,129 +469,249 @@ class FutuBroker(BaseComponent):
             symbol=symbol, action=action_enum, filled_quantity=fill_qty,
             filled_price=fill_price, order_id=local_id, account_id=acc_id
         )
-        # 估算佣金 (0.15%)
         fill_evt.commission = fill_price * fill_qty * 0.0015
         
         self.event_bus.publish(fill_evt)
         logger.info(f"💰 [全球通道成交] {acc_id} | {action_enum.name} {symbol} | {fill_qty}股 @ ${fill_price:.3f}")
 
+    # ==========================================
+    # 🏦 V6.5 对账与审计全量网络 (Audit & Sync)
+    # ==========================================
     def _sync_account_and_positions(self, target_market="ALL"):
         """
-        核心对账逻辑：聚合拉取全市场真实状态。
-        🌟 架构级修复：将结果聚合后再发布，防止 MemoryPortfolio 被多次 clear 导致持仓丢失。
+        🌟 核心架构升级：按市场网关分别获取所属 Account ID，彻底隔离查询防止跨界报错。
         """
         import futu
+        logger.info(f"🔄 [对账引擎] 启动全域多账户同步 (目标: {target_market})...")
         
-        # 临时聚合容器
-        aggregated_positions = []
-        best_account_snapshot = None
-        
-        logger.info(f"🔄 [对账引擎] 启动全域同步 (目标: {target_market})...")
-        
+        if not self.trd_ctxs: return
+
         for market, ctx in self.trd_ctxs.items():
             if target_market != "ALL" and market != target_market: 
                 continue
-            
-            # --- 1. 同步资金 (Account Info) ---
-            try:
-                ret, data = self._safe_query(ctx.accinfo_query, trd_env=self.trd_env, acc_id=self.acc_id)
-                if ret == futu.RET_OK and not data.empty:
-                    row = data.iloc[0]
-                    # 选取资产数额最大的那个 snapshot (防止某些市场返回 0 资产的空包)
-                    current_assets = safe_float(row.get('total_assets'))
-                    if best_account_snapshot is None or current_assets > best_account_snapshot['total_assets']:
-                        best_account_snapshot = {
-                            "account_id": str(self.acc_id),
+                
+            # 🌟 针对当前上下文的市场 (HK/US)，提取合法账户
+            market_acc_ids = self._get_market_acc_ids(ctx, market)
+            if not market_acc_ids:
+                logger.warning(f"⚠️ 无法获取 {market} 市场的任何有效账户 ID。")
+                continue
+
+            logger.info(f"🔍 [{market}] 发现 {len(market_acc_ids)} 个有效账户 ID: {market_acc_ids}")
+            for current_acc_id in market_acc_ids:
+                # --- 1. 同步资金 (Account Info) ---
+                try:
+                    ret, data = self._safe_query(ctx.accinfo_query, trd_env=self.trd_env, acc_id=current_acc_id)
+                    if ret == futu.RET_OK and not data.empty:
+                        row = data.iloc[0]
+                        final_acc_id = str(row.get('acc_id', current_acc_id))
+                        
+                        raw_currency = str(row.get('currency', 'USD'))
+                        currency = "USD" if "N/A" in raw_currency else raw_currency
+                        
+                        account_snapshot = {
+                            "account_id": final_acc_id,
                             "broker_name": "Futu",
-                            "market": market,
+                            "market": target_market if target_market != "ALL" else "ALL",
                             "env": self.trd_env,
-                            "total_assets": current_assets,
+                            "total_assets": safe_float(row.get('total_assets')),
                             "cash": safe_float(row.get('cash')),
                             "buying_power": safe_float(row.get('power')),
-                            "currency": str(row.get('currency', 'USD'))
+                            "frozen_cash": safe_float(row.get('frozen_cash')),
+                            "positions_val": safe_float(row.get('market_val')),
+                            "unrealized_pnl": safe_float(row.get('unrealized_pl')),
+                            "currency": currency
                         }
-                    logger.debug(f"💰 [数据采集] 已获取 {market} 资金分片数据。")
-                else:
-                    logger.error(f"❌ [{market}] 资金拉取失败: {data}")
-            except Exception as e:
-                logger.error(f"💥 [{market}] 资金同步环节崩溃: {e}")
+                        
+                        acc_evt = AccountSyncEvent(
+                            timestamp=self.context.now_ts, source_plugin=self.plugin_id, account_data=account_snapshot
+                        )
+                        self._safe_publish(acc_evt)
+                        logger.debug(f"💰 [数据采集] 账户 {final_acc_id} 资金分片同步完成。")
+                    elif ret != futu.RET_OK and "Nonexisting" not in str(data):
+                        logger.error(f"❌ [账户 {current_acc_id}] 资金拉取失败: {data}")
+                except Exception as e:
+                    logger.error(f"💥 [账户 {current_acc_id}] 资金同步环节崩溃: {e}")
 
-            # --- 2. 同步持仓 (Positions) ---
-            try:
-                ret_pos, data_pos = self._safe_query(ctx.position_list_query, trd_env=self.trd_env, acc_id=self.acc_id)
-                if ret_pos == futu.RET_OK:
-                    if not data_pos.empty:
-                        for _, prow in data_pos.iterrows():
-                            pos_item = {
-                                "symbol": str(prow.get('code', '')),
-                                "qty": int(safe_float(prow.get('qty'))),
-                                "can_sell_qty": int(safe_float(prow.get('can_sell_qty'))),
-                                "avg_cost": safe_float(prow.get('cost_price')),
-                                "market_val": safe_float(prow.get('market_val')),
-                                "unrealized_pnl": safe_float(prow.get('pl_val'))
-                            }
-                            # 去重检查（以防多市场上下文返回重复代码）
-                            if not any(p['symbol'] == pos_item['symbol'] for p in aggregated_positions):
+                # --- 2. 同步持仓 (Positions) ---
+                try:
+                    aggregated_positions = []
+                    ret_pos, data_pos = self._safe_query(ctx.position_list_query, trd_env=self.trd_env, acc_id=current_acc_id)
+                    if ret_pos == futu.RET_OK:
+                        if not data_pos.empty:
+                            for _, prow in data_pos.iterrows():
+                                qty = int(safe_float(prow.get('qty')))
+                                if qty <= 0: continue
+                                    
+                                pos_item = {
+                                    "symbol": str(prow.get('code', '')),
+                                    "qty": qty,
+                                    "can_sell_qty": int(safe_float(prow.get('can_sell_qty'))),
+                                    "avg_cost": safe_float(prow.get('cost_price')),
+                                    "market_val": safe_float(prow.get('market_val')),
+                                    "unrealized_pnl": safe_float(prow.get('pl_val'))
+                                }
                                 aggregated_positions.append(pos_item)
-                    logger.debug(f"🎯 [数据采集] 已获取 {market} 持仓分片 (当前累计: {len(aggregated_positions)} 个标的)。")
-                else:
-                    logger.error(f"❌ [{market}] 持仓拉取失败: {data_pos}")
-            except Exception as e:
-                logger.error(f"💥 [{market}] 持仓同步环节崩溃: {e}")
+                                
+                        pos_evt = PositionSyncEvent(
+                            timestamp=self.context.now_ts, source_plugin=self.plugin_id,
+                            account_id=str(current_acc_id), positions=aggregated_positions
+                        )
+                        self._safe_publish(pos_evt)
+                        logger.debug(f"🎯 [数据采集] 账户 {current_acc_id} 持仓分片同步完成。")
+                    elif ret_pos != futu.RET_OK and "Nonexisting" not in str(data_pos):
+                        logger.error(f"❌ [账户 {current_acc_id}] 持仓拉取失败: {data_pos}")
+                except Exception as e:
+                    logger.error(f"💥 [账户 {current_acc_id}] 持仓同步环节崩溃: {e}")
 
-        # ==========================================
-        # 🚀 统一发射：确保内存账本一次性对齐，无视覆写风险
-        # ==========================================
+        logger.info(f"✅ [对账完成] 全域多账户同步结束。")
+
+    def _sync_cash_flow(self, target_market: str, clearing_date: str):
+        """💸 抓取物理级现金流凭证 (出入金/利息/交收)"""
+        logger.info(f"💸 [对账引擎] 启动全账户现金流水同步 (日期: {clearing_date})...")
         
-        # 1. 发射全域资金事件
-        if best_account_snapshot:
-            acc_evt = AccountSyncEvent(
-                timestamp=self.context.now_ts,
-                source_plugin=self.plugin_id,
-                account_data=best_account_snapshot
+        if not self.trd_ctxs: return
+        
+        for market, ctx in self.trd_ctxs.items():
+            if target_market != "ALL" and market != target_market: continue
+            
+            market_acc_ids = self._get_market_acc_ids(ctx, market)
+            for current_acc_id in market_acc_ids:
+                try:
+                    # 🌟 核心修复：补齐 cashflow_direction=CashFlowDirection.NONE 规范请求参数
+                    ret, data = self._safe_query(
+                        ctx.get_acc_cash_flow, 
+                        clearing_date=clearing_date, 
+                        trd_env=self.trd_env, 
+                        acc_id=current_acc_id,
+                        cashflow_direction=CashFlowDirection.NONE
+                    )
+                    if ret == futu.RET_OK and not data.empty:
+                        cashflows = []
+                        for _, row in data.iterrows():
+                            cashflows.append({
+                                "cashflow_id": str(row.get('cashflow_id', '')),
+                                "acc_id": str(current_acc_id),
+                                "clearing_date": str(row.get('clearing_date', '')),
+                                "settlement_date": str(row.get('settlement_date', '')),
+                                "currency": str(row.get('currency', 'USD')),
+                                "cashflow_type": str(row.get('cashflow_type', '')),
+                                "cashflow_direction": str(row.get('cashflow_direction', '')),
+                                "cashflow_amount": safe_float(row.get('cashflow_amount')),
+                                "cashflow_remark": str(row.get('cashflow_remark', ''))
+                            })
+                        evt = CashFlowSyncEvent(
+                            timestamp=self.context.now_ts, source_plugin=self.plugin_id, 
+                            account_id=str(current_acc_id), cashflows=cashflows
+                        )
+                        self._safe_publish(evt)
+                        logger.info(f"✅ [对账完成] 账户 {current_acc_id} 现金流水已同步 ({len(cashflows)} 条)。")
+                    elif ret != futu.RET_OK and "Nonexisting" not in str(data):
+                        logger.error(f"❌ [账户 {current_acc_id}] 现金流水拉取失败: {data}")
+                except Exception as e:
+                    logger.error(f"💥 [账户 {current_acc_id}] 现金流水同步环节崩溃: {e}")
+
+    def _query_trading_limits(self, symbol: str, price: float):
+        """🛡️ 抓取极限物理购买力 (带杠杆多空极限)"""
+        market = "US" if symbol.startswith("US.") else "HK"
+        ctx = self.trd_ctxs.get(market)
+        if not ctx: return
+            
+        current_acc_id = self._get_real_acc_id(ctx, market)
+        try:
+            ret, data = self._safe_query(
+                ctx.acctradinginfo_query, order_type=futu.OrderType.NORMAL, code=symbol, 
+                price=price, trd_env=self.trd_env, acc_id=current_acc_id
             )
-            # 🛡️ 安全穿透：利用事件循环调度回主线程执行
-            if self.loop and not self.loop.is_closed():
-                self.loop.call_soon_threadsafe(self.event_bus.publish, acc_evt)
+            if ret == futu.RET_OK and not data.empty:
+                row = data.iloc[0]
+                limits = [{
+                    "symbol": symbol,
+                    "price_ref": price,
+                    "max_cash_buy": safe_float(row.get('max_cash_buy')),
+                    "max_margin_buy": safe_float(row.get('max_cash_and_margin_buy')), 
+                    "max_position_sell": safe_float(row.get('max_position_sell')),
+                    "max_sell_short": safe_float(row.get('max_sell_short')),
+                    "long_required_im": safe_float(row.get('long_required_im'))
+                }]
+                evt = TradingLimitSyncEvent(
+                    timestamp=self.context.now_ts, source_plugin=self.plugin_id, 
+                    account_id=str(current_acc_id), limits=limits
+                )
+                self._safe_publish(evt)
+                logger.debug(f"📊 [风控基建] {symbol} 极值测算完成 (带杠杆可买: {limits[0]['max_margin_buy']} 股)。")
             else:
-                self.event_bus.publish(acc_evt)
-            logger.info(f"✅ [对账完成] 全域资金已同步 | 资产: {best_account_snapshot['total_assets']} | 现金: {best_account_snapshot['cash']}")
-        
-        # 2. 发射全域持仓事件
-        pos_evt = PositionSyncEvent(
-            timestamp=self.context.now_ts,
-            source_plugin=self.plugin_id,
-            account_id=str(self.acc_id),
-            positions=aggregated_positions
-        )
-        if self.loop and not self.loop.is_closed():
-            self.loop.call_soon_threadsafe(self.event_bus.publish, pos_evt)
-        else:
-            self.event_bus.publish(pos_evt)
-        logger.info(f"✅ [对账完成] 全域持仓已聚合同步 (共 {len(aggregated_positions)} 个标的)。")
+                logger.error(f"❌ [{market}] 交易额度测算失败 ({symbol}): {data}")
+        except Exception as e:
+            logger.error(f"💥 [{market}] 交易额度测算崩溃 ({symbol}): {e}")
 
+    def _sync_margin_ratios(self, symbols: List[str]):
+        """📊 抓取全局做空池子与利息 (调用 TradeContext)"""
+        if not symbols: return
+        logger.info(f"📊 [风控基建] 启动标的融资融券参数同步 (共 {len(symbols)} 个标的)...")
+        
+        rates = []
+        for market, ctx in self.trd_ctxs.items():
+            market_symbols = [s for s in symbols if (s.startswith("US.") and market == "US") or (s.startswith("HK.") and market == "HK")]
+            if not market_symbols: 
+                continue
+                
+            try:
+                # 🌟 核心修复：get_margin_ratio 属于交易上下文 (TradeContext)，不需要行情上下文
+                # 富途接口入参要求为 code_list
+                ret, data = self._safe_query(ctx.get_margin_ratio, code_list=market_symbols)
+                if ret == futu.RET_OK and not data.empty:
+                    for _, row in data.iterrows():
+                        rates.append({
+                            "symbol": str(row.get('code')),
+                            "is_long_permit": bool(row.get('is_long_permit', True)),
+                            "is_short_permit": bool(row.get('is_short_permit', False)),
+                            "short_pool_remain": safe_float(row.get('short_pool_remain')),
+                            "short_fee_rate": safe_float(row.get('short_fee_rate')),
+                            "im_long_ratio": safe_float(row.get('im_long_ratio', 1.0)),
+                            "im_short_ratio": safe_float(row.get('im_short_ratio', 1.0)),
+                            "mm_long_ratio": safe_float(row.get('mm_long_ratio', 1.0))
+                        })
+                else:
+                    logger.error(f"❌ [{market}] 融资融券参数查询失败: {data}")
+            except Exception as e:
+                logger.error(f"💥 [{market}] 融资融券参数查询崩溃: {e}")
+
+        if rates:
+            evt = MarginRatioSyncEvent(timestamp=self.context.now_ts, source_plugin=self.plugin_id, rates=rates)
+            self._safe_publish(evt)
+            logger.info(f"✅ [风控基建] 融资融券参数已更新 ({len(rates)} 个标的)。")
 
     def _sync_active_orders(self):
         active_statuses = [OrderStatus.SUBMITTED, OrderStatus.FILLED_PART]
+        if not self.trd_ctxs: return
+        
         for market, ctx in self.trd_ctxs.items():
-            self._safe_query(ctx.order_list_query, trd_env=self.trd_env, acc_id=self.acc_id, status_filter_list=active_statuses)
+            market_acc_ids = self._get_market_acc_ids(ctx, market)
+            for current_acc_id in market_acc_ids:
+                self._safe_query(ctx.order_list_query, trd_env=self.trd_env, acc_id=current_acc_id, status_filter_list=active_statuses)
 
+    # ==========================================
+    # 🔗 桥接 EventBus (Async Handlers)
+    # ==========================================
     async def on_eod_sync(self, event: EODSyncRequestEvent):
         await asyncio.to_thread(self._sync_account_and_positions, event.market)
 
+    async def on_cashflow_sync_request(self, event: CashFlowSyncRequestEvent):
+        await asyncio.to_thread(self._sync_cash_flow, event.market, event.clearing_date)
+
+    async def on_trading_limit_query(self, event: TradingLimitQueryRequestEvent):
+        await asyncio.to_thread(self._query_trading_limits, event.symbol, event.price)
+
+    async def on_margin_ratio_query(self, event: MarginRatioSyncRequestEvent):
+        await asyncio.to_thread(self._sync_margin_ratios, event.symbols)
+
     async def shutdown(self):
-        """
-        🌟 核心修复：清理异步积压，确保单测秒速退出
-        """
-        # 1. 强制取消所有正在排队的 call_later 任务
         for h in self._timers:
             h.cancel()
         self._timers.clear()
         
-        # 2. 安全关闭所有物理上下文
         for market, ctx in self.trd_ctxs.items():
             try:
                 ctx.close()
                 logger.info(f"🛑 Futu [{market}] 通道已关闭")
-            except:
-                pass
+            except: pass

@@ -167,29 +167,10 @@ class PositionSyncEvent(BaseEvent):
     account_id: str
     positions: List[Dict[str, Any]] 
         
-@dataclass
-class PortfolioSnapshotEvent(BaseEvent):
-    total_assets: float      
-    cash: float              
-    positions_value: float   
-    positions: Dict[str, int] = field(default_factory=dict)
-    hk_assets: float = 0.0
-    us_assets: float = 0.0
-    
-@dataclass
-class ActiveOrdersSyncEvent(BaseEvent):
-    active_orders: List[Dict[str, Any]] 
 
 # ==========================================
 # 系统与状态机事件
 # ==========================================
-
-@dataclass
-class NotificationEvent(BaseEvent):
-    msg_type: str            
-    title: str               
-    content: str             
-    image_path: str = ""   
 
 class ConnectionStatus(Enum):
     CONNECTING = "CONNECTING"

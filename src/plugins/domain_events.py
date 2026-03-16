@@ -2,7 +2,7 @@
 业务领域与扩展事件契约 (Domain & Plugin Events)
 包含特定插件交互、路由请求、RPC通信、数据回放等业务级事件。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
 from functools import cached_property
 import pandas as pd
@@ -47,33 +47,15 @@ class MarketHistoryEvent(BaseEvent):
     @property
     def volumes(self) -> List[float]:
         return [float(bar.get("volume", 0.0)) for bar in self.data]
-
-@dataclass
-class NewsEvent(BaseEvent):
-    """非结构化新闻与情绪事件"""
-    symbol: str
-    title: str
-    content: str
-    source: str  
-    translated_title: Optional[str] = None
-    translated_content: Optional[str] = None
-    impact_level: str = "NORMAL"  
-    published_ts: float = 0.0
-    sentiment_score: float = 0.0  # 🌟 新增：NLP 情感极性分 (-1.0 极度利空 到 1.0 极度利好)
     
 @dataclass
-class OrderRequestEvent(BaseEvent):
-    """风控管线处理前的意向订单请求"""
-    symbol: str
-    action: ActionType     
-    target_weight: float   
-    confidence: float      
-    current_price: float  
-    source_signal_id: Optional[str] = None  # 父级 AI 决策的 Signal ID
-    quantity: int = 0                       # 凯利引擎计算出的精确股数
-    order_type: str = "MARKET"              # 订单类型
-    limit_price: Optional[float] = None     # 限价单的价格
-    rationale: str = ""                     # 资金分配理由 
+class PortfolioSnapshotEvent(BaseEvent):
+    total_assets: float      
+    cash: float              
+    positions_value: float   
+    positions: Dict[str, int] = field(default_factory=dict)
+    hk_assets: float = 0.0
+    us_assets: float = 0.0 
 
 # ==========================================
 # 🌟 微服务 RPC 专属事件 (Event-based RPC)
@@ -120,9 +102,16 @@ class MacroRegimeChangeEvent(BaseEvent):
 @dataclass
 class ActiveOrdersSyncEvent(BaseEvent):
     active_orders: List[Dict[str, Any]] 
+
+@dataclass
+class NotificationEvent(BaseEvent):
+    msg_type: str            
+    title: str               
+    content: str             
+    image_path: str = ""   
     
 # ==========================================
-# 🏢 公司行动与复权事件 (Corporate Actions)
+# 📰 情报与宏观事件
 # ==========================================
 @dataclass(kw_only=True)
 class CorporateActionEvent(BaseEvent):
@@ -134,6 +123,19 @@ class CorporateActionEvent(BaseEvent):
     action_type: str  # "SPLIT" (拆合股) 或 "DIVIDEND" (派息)
     value: float      # Split ratio (如 4.0 代表 1拆4) 或 现金派息额 (如 0.50)
     ex_timestamp: float # 除权除息日的 Unix 时间戳
+
+@dataclass
+class NewsEvent(BaseEvent):
+    """非结构化新闻与情绪事件"""
+    symbol: str
+    title: str
+    content: str
+    source: str  
+    translated_title: Optional[str] = None
+    translated_content: Optional[str] = None
+    impact_level: str = "NORMAL"  
+    published_ts: float = 0.0
+    sentiment_score: float = 0.0  # 🌟 新增：NLP 情感极性分 (-1.0 极度利空 到 1.0 极度利好)
 
 # ==========================================
 # 🛠️ AI 原子工具箱与调度事件 (Agentic Tools & Scheduler)
@@ -167,14 +169,20 @@ class ToolExecutionRequestEvent(BaseEvent):
     tool_name: str
     arguments: Dict[str, Any]
     correlation_id: str     # 用于将结果回调给正确的探员
-    
-@dataclass(kw_only=True)
-class EODSyncRequestEvent(BaseEvent):
-    """
-    盘末绝对对账与审计请求 (EOD Reconciliation)
-    用于触发底层网关拉取券商真实资产快照，强行覆盖本地内存。
-    """
-    market: str             # 目标清算市场: "HK", "US", 或 "ALL"
+
+@dataclass
+class OrderRequestEvent(BaseEvent):
+    """风控管线处理前的意向订单请求"""
+    symbol: str
+    action: ActionType     
+    target_weight: float   
+    confidence: float      
+    current_price: float  
+    source_signal_id: Optional[str] = None  # 父级 AI 决策的 Signal ID
+    quantity: int = 0                       # 凯利引擎计算出的精确股数
+    order_type: str = "MARKET"              # 订单类型
+    limit_price: Optional[float] = None     # 限价单的价格
+    rationale: str = ""                     # 资金分配理由
     
 # ==========================================
 # 🌟 新增：组合全域风险度量事件
@@ -204,3 +212,43 @@ class SystemTelemetryEvent(BaseEvent):
     ram_usage: float
     api_latency: float
     event_queue_size: int
+    
+# ==========================================
+# 🏦 财务审计与融券风控事件 (V6.5 新增)
+# ==========================================
+
+@dataclass(kw_only=True)
+class EODSyncRequestEvent(BaseEvent):
+    """
+    盘末绝对对账与审计请求 (EOD Reconciliation)
+    用于触发底层网关拉取券商真实资产快照，强行覆盖本地内存。
+    """
+    market: str             # 目标清算市场: "HK", "US", 或 "ALL"
+    
+@dataclass(kw_only=True)
+class CashFlowSyncRequestEvent(BaseEvent):
+    market: str
+    clearing_date: str
+
+@dataclass(kw_only=True)
+class CashFlowSyncEvent(BaseEvent):
+    account_id: str
+    cashflows: List[Dict[str, Any]]
+
+@dataclass(kw_only=True)
+class TradingLimitQueryRequestEvent(BaseEvent):
+    symbol: str
+    price: float
+
+@dataclass(kw_only=True)
+class TradingLimitSyncEvent(BaseEvent):
+    account_id: str
+    limits: List[Dict[str, Any]]
+
+@dataclass(kw_only=True)
+class MarginRatioSyncRequestEvent(BaseEvent):
+    symbols: List[str]
+
+@dataclass(kw_only=True)
+class MarginRatioSyncEvent(BaseEvent):
+    rates: List[Dict[str, Any]]
