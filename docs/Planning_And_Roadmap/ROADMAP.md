@@ -28,10 +28,10 @@
 [ ] 2.6 自动除权除息与复权引擎 (Corporate Actions & Price Adjustment)
 痛点：分红派息导致的股价跳空会引发 AI 的“暴跌幻觉”，造成毁灭性误判。
 演进：接入复权因子数据。在接收历史 K 线或跨日 Tick 时，自动清洗并修正价格曲线，确保 AI 看到的永远是平滑真实的资产成长轨迹。
-[ ] 2.7 非结构化另类数据流 (Unstructured Alternative Data)
+[x] 2.7 非结构化另类数据流 (Unstructured Alternative Data)
 痛点：K 线反映滞后，无法捕捉突发新闻与情绪。
 演进：引入 NLP 数据泵。接入财联社、SEC 财报 (Edgar) 或 X (Twitter) 财经流，发布 NewsEvent。让 AI 大脑秒级阅读新闻并判断多空情绪，实现“基本面 + 技术面”双击。
-[ ] 2.8 NLP 情感与技术面特征的时间对齐机制 (Data Alignment)
+[x] 2.8 NLP 情感与技术面特征的时间对齐机制 (Data Alignment)
 痛点：新闻是离散的（随时发生），K 线是连续的（每 5 分钟）。当 AI 拿到切片时，怎么知道这条新闻对当前的 K 线还有没有效？
 演进：引入“特征衰减机制 (Decay Factor)”。一条利好新闻的权重应该随着时间推移呈指数级下降，直到被市场消化。
 

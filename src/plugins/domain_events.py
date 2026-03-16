@@ -59,6 +59,7 @@ class NewsEvent(BaseEvent):
     translated_content: Optional[str] = None
     impact_level: str = "NORMAL"  
     published_ts: float = 0.0
+    sentiment_score: float = 0.0  # 🌟 新增：NLP 情感极性分 (-1.0 极度利空 到 1.0 极度利好)
     
 @dataclass
 class OrderRequestEvent(BaseEvent):

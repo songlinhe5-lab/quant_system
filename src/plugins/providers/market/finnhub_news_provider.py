@@ -4,7 +4,7 @@ import aiohttp
 import json
 import os
 from datetime import datetime, timedelta, time as dt_time
-from typing import List
+from typing import List, Tuple
 from pathlib import Path
 import pytz
 
@@ -110,6 +110,62 @@ class FinnhubNewsProvider(BaseComponent):
         self.subscribed_symbols.update(us_symbols)
         if not self._polling_task or self._polling_task.done():
             self._polling_task = asyncio.create_task(self._news_polling_loop())
+            
+    # 🌟 核心跃迁：赋予 LLM 情感打分能力！
+    async def _translate_and_score_news(self, title: str, content: str, session: aiohttp.ClientSession) -> Tuple[str, str, float]:
+        if not title.strip() and not content.strip(): 
+            return title, content, 0.0
+            
+        system_prompt = (
+            "你是一个专业的金融同传翻译员与量化情感分析师。\n"
+            "请将输入的英文财经新闻翻译成流畅的专业中文，并评估其对该股票的短期多空影响。\n"
+            "严格以 JSON 格式返回，必须包含以下三个字段：\n"
+            "1. 'title': 翻译后的标题\n"
+            "2. 'content': 翻译后的正文\n"
+            "3. 'sentiment_score': 浮点数，范围从 -1.0 (极度利空) 到 1.0 (极度利好)，0.0 为中性。\n"
+            "不要返回任何其他内容或解释。"
+        )
+        user_text = f"Title: {title}\nContent: {content}"
+        timeout = aiohttp.ClientTimeout(total=10)
+
+        if self.gemini_api_key:
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
+            gemini_payload = {
+                "contents": [{"parts": [{"text": f"System Instruction: {system_prompt}\n\nNews to process:\n{user_text}"}]}],
+                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
+            }
+            try:
+                async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        candidates = data.get("candidates", [])
+                        if candidates:
+                            res_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                            if res_text:
+                                res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
+                                return res_json.get("title", title), res_json.get("content", content), float(res_json.get("sentiment_score", 0.0))
+            except Exception as e: 
+                logger.debug(f"⚠️ Gemini 情感融合异常: {e}")
+
+        if self.llm_api_key:
+            headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
+            ds_payload = {
+                "model": "deepseek-chat",
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_text}],
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"} 
+            }
+            try:
+                async with session.post(self.llm_api_url, headers=headers, json=ds_payload, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        res_text = data["choices"][0]["message"]["content"].strip()
+                        res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
+                        return res_json.get("title", title), res_json.get("content", content), float(res_json.get("sentiment_score", 0.0))
+            except Exception as e: 
+                logger.debug(f"⚠️ DeepSeek 情感融合异常: {e}")
+                
+        return title, content, 0.0
     
     async def _translate_to_chinese(self, text: str, session: aiohttp.ClientSession) -> str:
         """异步调用大模型进行极速神经汉化 (Gemini -> DeepSeek 降级模式)"""

@@ -1,5 +1,6 @@
 import logging
 import json
+import math
 import os
 import time
 import uuid
@@ -65,6 +66,10 @@ class AIAgentStrategy(BaseComponent):
         self.feature_engine = FeatureEngine(max_window=20)
         self.latest_features: Dict[str, dict] = {sym: {} for sym in self.watch_list}
         self.is_thinking: Dict[str, bool] = {sym: False for sym in self.watch_list}
+        
+        # 🌟 专用于存储带有时间戳的情感记忆，为衰减引擎供弹
+        self.news_sentiment_memory: Dict[str, List[Dict[str, Any]]] = {sym: [] for sym in self.watch_list}
+        self.news_buffer: Dict[str, List[str]] = {sym: [] for sym in self.watch_list}
         
         self.rag_cache: Dict[str, str] = {}
         self.rag_cache_time: Dict[str, float] = {}
@@ -303,9 +308,16 @@ class AIAgentStrategy(BaseComponent):
         
         features = self.latest_features.get(symbol, {})
         
-        # 🌟 入池：不管三七二十一，新闻先存入蓄水池
+        # 🌟 缓存新闻文本供 LLM 阅读
         time_str = datetime.fromtimestamp(event.published_ts).strftime('%H:%M')
         self.news_buffer[symbol].append(f"[{time_str}] {event.title} - {event.content}")
+                
+        # 🌟 并入情感衰减记忆库
+        self.news_sentiment_memory[symbol].append({
+            "ts": event.published_ts,
+            "score": getattr(event, 'sentiment_score', 0.0),
+            "title": event.title
+        })
         
         # AI 正在思考，或者距离上次突发新闻不到 60 秒 -> 静默蓄水
         now = self.context.now_ts
@@ -424,6 +436,23 @@ class AIAgentStrategy(BaseComponent):
             features["current_ts"] = self.context.now_ts
             features["buying_power"] = getattr(self._get_portfolio(), "global_buying_power", 0.0)
             
+            # 🌟 【降维对齐】NLP 情感的物理衰减积分 (Decay Factor) 🌟
+            half_life = 3600 * 2  # 新闻半衰期为 2 小时 (7200秒)
+            decay_rate = math.log(2) / half_life
+            total_sentiment = 0.0
+            valid_memory = []
+            
+            for news_item in self.news_sentiment_memory.get(symbol, []):
+                age_seconds = features["current_ts"] - news_item["ts"]
+                if age_seconds < 3600 * 24 * 3: # 丢弃超过 3 天的老新闻，防止内存无限胀大
+                    weight = math.exp(-decay_rate * max(0, age_seconds))
+                    total_sentiment += news_item["score"] * weight
+                    valid_memory.append(news_item)
+                    
+            self.news_sentiment_memory[symbol] = valid_memory
+            features["NLP_Decayed_Sentiment"] = round(total_sentiment, 3)
+            # 🌟 此时 features 里已完美融合连续的量价与离散衰减的 NLP 情绪
+            
             decision = await self._conduct_swarm_meeting(symbol, features)
             await self._process_decision(symbol, decision, features)
         except Exception as e:
@@ -478,29 +507,21 @@ class AIAgentStrategy(BaseComponent):
             else:
                 continue
             
-            # ========================================================
-            # 🌟 降维打击与越级特权拦截区 (将详细报告清洗后透传给 UI 与落盘)
-            # ========================================================
-            
-            # 1. 严谨的否决标签 (防范极端系统风险)
+            # 🌟 越级特权拦截区
             if "<VETO_EXECUTED>" in str(report).upper():
-                logger.warning(f"🛑 [{agent_name}] 行使一票否决权！侦测到极端系统风险，强制阻断做多计划。")
-                clean_report = report.replace("<VETO_EXECUTED>", "").strip()
-                return {"action": "HOLD", "reason": f"VETO (Crash Protection) by {agent_name}: {clean_report}", "confidence": 100}
+                logger.warning(f"🛑 [{agent_name}] 触发一票否决！")
+                clean = report.replace("<VETO_EXECUTED>", "").strip()
+                return {"action": "HOLD", "reason": f"VETO by {agent_name}: {clean}", "confidence": 100}
                 
-            # 2. 聪明钱的强制做多特权 (直接越过 CIO)
             if "<STRONG_OVERRIDE_BUY>" in str(report).upper():
-                logger.warning(f"🚀 [{agent_name}] 侦测到巨量资金买入异动！触发特权越级做多。")
-                clean_report = report.replace("<STRONG_OVERRIDE_BUY>", "").strip()
-                return {"action": "BUY", "reason": f"OVERRIDE BUY by {agent_name}: {clean_report}", "confidence": 95}
+                logger.warning(f"🚀 [{agent_name}] 触发越权做多！")
+                clean = report.replace("<STRONG_OVERRIDE_BUY>", "").strip()
+                return {"action": "BUY", "reason": f"OVERRIDE BUY by {agent_name}: {clean}", "confidence": 95}
 
-            # 3. 聪明钱的强制做空/清仓特权 (直接越过 CIO)
             if "<STRONG_OVERRIDE_SELL>" in str(report).upper():
-                logger.warning(f"💥 [{agent_name}] 侦测到巨量资金抛售异动！触发特权越级做空。")
-                clean_report = report.replace("<STRONG_OVERRIDE_SELL>", "").strip()
-                return {"action": "SELL", "reason": f"OVERRIDE SELL by {agent_name}: {clean_report}", "confidence": 95}
-            
-            # ========================================================
+                logger.warning(f"💥 [{agent_name}] 触发越权做空！")
+                clean = report.replace("<STRONG_OVERRIDE_SELL>", "").strip()
+                return {"action": "SELL", "reason": f"OVERRIDE SELL by {agent_name}: {clean}", "confidence": 95}
             
             reports_summary.append(result)
         
@@ -526,22 +547,18 @@ class AIAgentStrategy(BaseComponent):
         elif self.current_macro_regime == "BEAR_CRASH":
             system_prompt += "   -> EXTREME DANGER. Systemic crash detected. Strictly favor HOLD or SELL. Reject all long positions.\n"
         
-        # 🌟 情绪提权核心：突发新闻时的强制导向
         if has_news:
             system_prompt += (
                 "🚨 CRITICAL: This is an EMERGENCY meeting triggered by BREAKING NEWS.\n"
-                "Pay EXTREME ATTENTION to the 'Sentiment_Hound' report.\n"
-                "If the news is highly actionable (e.g., HIGHLY BULLISH or HIGHLY BEARISH), "
-                "you MUST strongly favor executing a directional trade (BUY/SELL) with high confidence (e.g., 85+), "
-                "unless the technical agents warn of immediate severe crash risks.\n"
-                "Do NOT default to HOLD when there is a clear directional news catalyst.\n"
+                "Pay EXTREME ATTENTION to the 'Sentiment_Hound' report and 'NLP_Decayed_Sentiment' in features. "
+                "If the news is highly actionable and positive, favor a BUY.\n"
             )
 
         system_prompt += (
             "Rules:\n"
-            "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), heavily lean towards HOLD or SELL.\n"
-            "2. If Breakout_Sniper reports a massive volume surge matching the trend, assign high confidence to BUY.\n"
-            "3. If System Memory warns of a previous loss in a similar pattern, strictly override to HOLD.\n"
+            "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
+            "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
+            "3. If System Memory warns of a previous loss, strictly override to HOLD.\n"
             "You MUST output strictly in JSON format:\n"
             "{\n"
             "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"

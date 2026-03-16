@@ -511,7 +511,8 @@ async def test_pure_llm_call_branches(ai_strategy):
         assert "Network Error" in res
         
     # 🌟 核心小修复：消灭 "Unclosed client session" 的控制台红字强迫症
-    await ai_strategy.session.close()
+    if ai_strategy.session and not ai_strategy.session.closed:
+        await ai_strategy.session.close()
 
 @pytest.mark.asyncio
 async def test_process_decision_edge_cases(ai_strategy):
@@ -531,3 +532,34 @@ async def test_process_decision_edge_cases(ai_strategy):
         def evaluate(self, ctx): ctx.reject("Position Full")
     ai_strategy.pre_signal_rules.append(RejectRule())
     await ai_strategy._process_decision("US.AAPL", decision2, {"current_price": 100})
+    
+@pytest.mark.asyncio
+async def test_ask_cio_judge_prompt_construction(ai_strategy):
+    """
+    🎯 核心覆盖：CIO System Prompt 动态构建逻辑 (含突发新闻紧急会议与 JSON 规则校验)
+    验证系统发往大模型的系统提示词是否精准包含了预期的硬性指令。
+    """
+    with patch.object(ai_strategy, '_pure_llm_call', new_callable=AsyncMock) as mock_llm_call:
+        mock_llm_call.return_value = '{"action": "HOLD", "confidence": 0}'
+        
+        # 1. 验证 has_news=True 时的动态注入
+        await ai_strategy._ask_cio_judge("US.AAPL", [], "", has_news=True)
+        args, kwargs = mock_llm_call.call_args
+        system_prompt = args[0] if len(args) > 0 else kwargs.get("system_prompt", "")
+        
+        # 核心断言：检测突发新闻警告词是否被成功注入
+        assert "EMERGENCY meeting triggered by BREAKING NEWS" in system_prompt
+        assert "'Sentiment_Hound'" in system_prompt
+        # 核心断言：检测 JSON 结构强制要求是否被成功注入
+        assert "You MUST output strictly in JSON format" in system_prompt
+        assert "\"algo_name\": \"NONE\"|\"TWAP\"" in system_prompt
+        
+        # 2. 验证 has_news=False 时的规避
+        mock_llm_call.reset_mock()
+        await ai_strategy._ask_cio_judge("US.AAPL", [], "", has_news=False)
+        args, kwargs = mock_llm_call.call_args
+        system_prompt = args[0] if len(args) > 0 else kwargs.get("system_prompt", "")
+        
+        # 核心断言：非新闻状态下，绝不能带有紧急会议指令，但必须依然保留 JSON 格式限制
+        assert "EMERGENCY meeting triggered by BREAKING NEWS" not in system_prompt
+        assert "You MUST output strictly in JSON format" in system_prompt
