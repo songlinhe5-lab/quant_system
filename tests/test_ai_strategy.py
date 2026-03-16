@@ -1,9 +1,13 @@
+import pandas as pd
 import pytest
 import asyncio
 import aiohttp
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.core.models import FillEvent, NotificationEvent, SignalEvent, ActionType
+from src.plugins.portfolio.mem_portfolio import MemoryPortfolio
+from src.plugins.risk.rules import MarketTimeRule
+from src.plugins.domain_events import AgentWakeUpEvent, MemoryQueryResponseEvent, NewsEvent, TaskScheduleRequestEvent
+from src.core.models import FillEvent, NotificationEvent, SignalEvent, ActionType, StockEntity, TickEvent
 from src.plugins.strategies.ai_agent_strategy import AIAgentStrategy
 from src.plugins.providers.notification_provider import NotificationProvider
 
@@ -324,3 +328,206 @@ async def test_no_webhook_url_silence(system_context, event_bus):
         mock_post.assert_not_called()
         
     await provider.shutdown()
+    
+# ==========================================
+# 🚀 新增：全分支覆盖率补齐压测
+# ==========================================
+
+@pytest.mark.asyncio
+async def test_get_portfolio_fallback(ai_strategy, event_bus, system_context):
+    """🎯 覆盖 139-146：测试 Portfolio 的定位器降级逻辑"""
+    ai_strategy.context.portfolio = None
+    
+    # 🌟 核心修复：直接使用真实的 MemoryPortfolio 以完美通过 isinstance(plugin, IPortfolioService) 的运行时校验
+    mock_port = MemoryPortfolio(event_bus=event_bus, context=system_context)
+    mock_port.positions = {"US.AAPL": 10, "HK.00700": 0}
+    ai_strategy.context.plugins = {"MockPort": mock_port}
+    
+    portfolio = ai_strategy._get_portfolio()
+    assert portfolio is not None
+    assert ai_strategy.positions == {"US.AAPL": 10, "HK.00700": 0}
+
+@pytest.mark.asyncio
+async def test_startup_no_api_key(event_bus, system_context):
+    """🎯 覆盖 159-160：测试缺少 API_KEY 时的安全挂起"""
+    strategy = AIAgentStrategy(event_bus=event_bus, context=system_context)
+    with patch("os.getenv", return_value=""):
+        strategy.on_init()
+    await strategy.startup()
+    assert not strategy.is_running
+
+@pytest.mark.asyncio
+async def test_init_calendar_and_scheduler(ai_strategy):
+    """🎯 覆盖 209-255：测试财报日历探测与异常保护"""
+    ai_strategy.watch_list = ["US.AAPL", "US.SPY"] # SPY 应被过滤
+    
+    # 模拟 yfinance 财报日返回
+    mock_dates = pd.Series([None], index=[pd.Timestamp.now(tz='UTC') + pd.Timedelta(days=2)])
+    async def mock_to_thread(func, *args, **kwargs):
+        return mock_dates.index[0].timestamp()
+
+    with patch("asyncio.to_thread", side_effect=mock_to_thread):
+        with patch.object(ai_strategy.event_bus, "publish") as mock_pub:
+            await ai_strategy._init_calendar_and_scheduler()
+            # 只有 AAPL 会触发唤醒定闹钟，SPY 被过滤
+            assert mock_pub.call_count == 1
+            call_arg = mock_pub.call_args[0][0]
+            assert isinstance(call_arg, TaskScheduleRequestEvent)
+            assert call_arg.symbol == "US.AAPL"
+
+@pytest.mark.asyncio
+async def test_on_tick_branches(ai_strategy):
+    """🎯 覆盖 261-298：Tick 涌入时的各类风控拦截"""
+    # 1. 标的不在监控白名单
+    tick1 = TickEvent(entity=StockEntity(symbol="US.UNKNOWN", price=100, volume=10, timestamp=0))
+    await ai_strategy.on_tick(tick1) 
+    
+    # 2. 价格异常 (<= 0)
+    tick2 = TickEvent(entity=StockEntity(symbol="US.AAPL", price=0, volume=10, timestamp=0))
+    await ai_strategy.on_tick(tick2) 
+    
+    # 3. 特征数据不足 (返回空字典)
+    ai_strategy.feature_engine.push_and_extract = MagicMock(return_value={})
+    tick3 = TickEvent(entity=StockEntity(symbol="US.AAPL", price=100, volume=10, timestamp=0))
+    await ai_strategy.on_tick(tick3) 
+    
+    # 4. 风控规则前置拒绝
+    ai_strategy.feature_engine.push_and_extract = MagicMock(return_value={"MA5": 100})
+    class RejectRule:
+        def evaluate(self, ctx): ctx.reject("Time Closed")
+    ai_strategy.pre_inference_rules.append(RejectRule())
+    
+    with patch.object(ai_strategy, '_think_and_act', new_callable=AsyncMock) as mock_think:
+        await ai_strategy.on_tick(tick3)
+        mock_think.assert_not_called() # 验证已被成功拦截
+
+@pytest.mark.asyncio
+async def test_on_news_received_branches(ai_strategy):
+    """🎯 覆盖 301-335：突发新闻的缓存与节流"""
+    # 1. 标的拦截
+    news1 = NewsEvent(symbol="US.UNKNOWN", title="T", content="C", source_plugin="", published_ts=0, source="Test")
+    await ai_strategy.on_news_received(news1)
+    
+    # 2. 风控拦截 (比如不在交易时段，则只存不发)
+    ai_strategy.news_buffer["US.AAPL"] = []
+    
+    # 🌟 核心修复：必须继承 MarketTimeRule，因为代码里写死了 if isinstance(rule, MarketTimeRule):
+    class RejectRule(MarketTimeRule):
+        def evaluate(self, ctx): ctx.reject("Time Closed")
+        
+    ai_strategy.pre_inference_rules.append(RejectRule())
+    
+    news2 = NewsEvent(symbol="US.AAPL", title="T", content="C", source_plugin="", published_ts=0, source="Test")
+    with patch.object(ai_strategy, '_think_and_act', new_callable=AsyncMock) as mock_think:
+        await ai_strategy.on_news_received(news2)
+        mock_think.assert_not_called()
+        assert len(ai_strategy.news_buffer["US.AAPL"]) == 1 # 验证已成功缓存等待后续合并
+
+@pytest.mark.asyncio
+async def test_memory_query_response(ai_strategy):
+    """🎯 覆盖 338-352：RPC 异步通信回环"""
+    future = asyncio.Future()
+    ai_strategy._pending_queries["corr_123"] = future
+    event = MemoryQueryResponseEvent(correlation_id="corr_123", data=[{}], source_plugin="", timestamp=0)
+    
+    await ai_strategy.on_memory_query_response(event)
+    assert future.done()
+
+@pytest.mark.asyncio
+async def test_agent_wakeup_standalone_branches(ai_strategy):
+    """🎯 覆盖 358-387, 391-416：独立探员唤醒的异常保护"""
+    # 1. 探员不存在
+    event = AgentWakeUpEvent(agent_name="Ghost", symbol="US.AAPL", task_id="1", context_data={}, source_plugin="", timestamp=0)
+    with patch.object(ai_strategy, '_think_and_act_standalone', new_callable=AsyncMock) as mock_think:
+        await ai_strategy.on_agent_wakeup(event)
+        mock_think.assert_not_called()
+
+    agent = ai_strategy.agents[0]
+    # 2. 探员正常返回 2个参数 (不包含挂起意图)
+    agent.analyze = AsyncMock(return_value=("Agent", "Report"))
+    await ai_strategy._think_and_act_standalone(agent, "US.AAPL", {})
+    assert not ai_strategy.is_thinking["US.AAPL"]
+
+    # 3. 探员返回异常类型或抛出异常
+    agent.analyze = AsyncMock(side_effect=Exception("Crash"))
+    await ai_strategy._think_and_act_standalone(agent, "US.AAPL", {})
+    assert not ai_strategy.is_thinking["US.AAPL"] # 确保 finally 执行，释放锁
+
+@pytest.mark.asyncio
+async def test_conduct_swarm_meeting_branches(ai_strategy):
+    """🎯 覆盖 440-479：内阁会议的极端争吵场景"""
+    # 1. 没有探员苏醒
+    for a in ai_strategy.agents:
+        a.should_wake_up = MagicMock(return_value=False)
+    res = await ai_strategy._conduct_swarm_meeting("US.AAPL", {})
+    assert res["action"] == "HOLD"
+    
+    # 2. STRONG_OVERRIDE_SELL 越权做空，且混杂其他抛出异常的探员
+    ai_strategy.agents[0].should_wake_up = MagicMock(return_value=True)
+    ai_strategy.agents[0].analyze = AsyncMock(return_value=("A1", "Bad <STRONG_OVERRIDE_SELL>"))
+    
+    ai_strategy.agents[1].should_wake_up = MagicMock(return_value=True)
+    ai_strategy.agents[1].analyze = AsyncMock(side_effect=Exception("Timeout"))
+    
+    ai_strategy.agents[2].should_wake_up = MagicMock(return_value=True)
+    ai_strategy.agents[2].analyze = AsyncMock(return_value=("Just one string",)) # 非标准返回
+    
+    res = await ai_strategy._conduct_swarm_meeting("US.AAPL", {})
+    assert res["action"] == "SELL"
+
+@pytest.mark.asyncio
+async def test_ask_cio_judge_macro_regimes(ai_strategy):
+    """🎯 覆盖 499-531：CIO 语境随宏观天气切换"""
+    ai_strategy._pure_llm_call = AsyncMock(return_value='{"action": "BUY", "confidence": 80}')
+    
+    for regime in ["BULL_TREND", "VOLATILE_CHOP", "BEAR_CRASH"]:
+        ai_strategy.current_macro_regime = regime
+        res = await ai_strategy._ask_cio_judge("US.AAPL", [], "", has_news=True)
+        assert res["action"] == "BUY"
+
+@pytest.mark.asyncio
+async def test_pure_llm_call_branches(ai_strategy):
+    """🎯 覆盖 566-587：底层网络引擎熔断保护"""
+    ai_strategy.session = None
+    res = await ai_strategy._pure_llm_call("", "")
+    assert "HOLD" in res
+    
+    ai_strategy.session = aiohttp.ClientSession()
+    
+    # 模拟 HTTP 500
+    class MockResp:
+        status = 500
+        async def text(self): return "Internal Server Error"
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+    
+    with patch.object(ai_strategy.session, 'post', return_value=MockResp()):
+        res = await ai_strategy._pure_llm_call("", "")
+        assert "API Error: 500" in res
+        
+    # 模拟网络超时
+    with patch.object(ai_strategy.session, 'post', side_effect=Exception("Timeout")):
+        res = await ai_strategy._pure_llm_call("", "")
+        assert "Network Error" in res
+        
+    # 🌟 核心小修复：消灭 "Unclosed client session" 的控制台红字强迫症
+    await ai_strategy.session.close()
+
+@pytest.mark.asyncio
+async def test_process_decision_edge_cases(ai_strategy):
+    """🎯 覆盖 599-675：大模型输出脏数据时的物理拦截"""
+    # 1. 脏数据类型容错 (字符串代替数字)
+    decision = {
+        "action": "BUY", "confidence": "high", "limit_price": "abc", "algo_duration": "none" 
+    }
+    await ai_strategy._process_decision("US.AAPL", decision, {"current_price": 100})
+    
+    # 2. 价格异常 (0元)
+    decision2 = {"action": "BUY", "confidence": 90.0}
+    await ai_strategy._process_decision("US.AAPL", decision2, {"current_price": 0})
+    
+    # 3. 发单前风控拦截
+    class RejectRule:
+        def evaluate(self, ctx): ctx.reject("Position Full")
+    ai_strategy.pre_signal_rules.append(RejectRule())
+    await ai_strategy._process_decision("US.AAPL", decision2, {"current_price": 100})
