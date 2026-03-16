@@ -190,3 +190,17 @@ class PortfolioRiskEvent(BaseEvent):
     portfolio_var: float
     var_ratio: float
     daily_pnl_pct: float
+    
+# ==========================================
+# 🖥️ 新增：系统级硬件与网络遥测事件
+# ==========================================
+@dataclass(kw_only=True)
+class SystemTelemetryEvent(BaseEvent):
+    """
+    系统遥测事件 (System Telemetry)
+    由风控/监控组件广播，携带 CPU/RAM、API 延迟与总线积压情况，用于防范 OOM 与网络故障。
+    """
+    cpu_usage: float
+    ram_usage: float
+    api_latency: float
+    event_queue_size: int

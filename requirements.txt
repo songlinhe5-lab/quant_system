@@ -25,3 +25,6 @@ aiosqlite
 # 搜索引擎与文档处理
 duckduckgo-search 
 PyMuPDF
+
+# 监控系统资源
+psutil
