@@ -144,17 +144,41 @@ if not df_hist.empty:
 </div>
 """, unsafe_allow_html=True)
 
-    fig_nav = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.7, 0.3])
+    # 🌟 核心拆分：将原本的 make_subplots 彻底分离为两个独立的物理画布，解决 Y 轴极值冲突！
     
-    fig_nav.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['total_assets'], name='Total Assets', line=dict(color='#2962FF', width=2)), row=1, col=1)
-    fig_nav.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['HWM'], name='High Water Mark', line=dict(color='#E11D48', width=1, dash='dash')), row=1, col=1)
-    fig_nav.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['Drawdown'], name='Drawdown (%)', fill='tozeroy', line=dict(color='#EF4444', width=1)), row=2, col=1)
+    # 1. 独立渲染资产净值画布 (贴近波动区间)
+    min_asset = df_agg['total_assets'].min()
+    max_asset = df_agg['total_assets'].max()
+    # 动态计算 10% 的窄幅上下边距，如果是一条直线则给 1% 的默认边距
+    padding = (max_asset - min_asset) * 0.1 if max_asset > min_asset else (max_asset * 0.01 if max_asset > 0 else 1.0)
     
-    fig_nav.update_layout(height=500, margin=dict(l=0, r=0, t=10, b=0), showlegend=False)
-    fig_nav.update_yaxes(title_text="Total Assets ($)", row=1, col=1)
-    fig_nav.update_yaxes(title_text="Drawdown (%)", range=[min(-5, max_dd*1.1), 0], row=2, col=1)
+    fig_assets = go.Figure()
+    fig_assets.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['total_assets'], name='Total Assets', line=dict(color='#2962FF', width=2)))
+    # 移除了 HWM 虚线，保持主曲线极简与专注
     
-    st.plotly_chart(fig_nav, use_container_width=True)
+    fig_assets.update_layout(
+        height=350, margin=dict(l=0, r=0, t=10, b=0), showlegend=False,
+        yaxis=dict(
+            title_text="Total Assets ($)", 
+            range=[min_asset - padding, max_asset + padding],  # 🌟 强制动态锁定绝对极值，拒绝无效留白
+            tickformat=",.2f"
+        )
+    )
+    st.plotly_chart(fig_assets, use_container_width=True)
+
+    # 2. 独立渲染水下回撤画布 (专注风险深度)
+    fig_dd = go.Figure()
+    fig_dd.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['Drawdown'], name='Drawdown (%)', line=dict(color='#EF4444', width=1)))
+    
+    fig_dd.update_layout(
+        height=150, margin=dict(l=0, r=0, t=10, b=0), showlegend=False,
+        yaxis=dict(
+            title_text="Drawdown (%)", 
+            autorange=True,  # 🌟 动态自适应水下深度
+            tickformat=".2f"
+        )
+    )
+    st.plotly_chart(fig_dd, use_container_width=True)
 
 # ------------------------------------------
 # 🧠 模块 2：AI 意识流与复盘散点图 (AI Decision & Memory Matrix)
