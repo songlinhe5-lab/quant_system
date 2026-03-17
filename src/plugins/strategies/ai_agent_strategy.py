@@ -619,8 +619,13 @@ class AIAgentStrategy(BaseComponent):
 
     async def _ask_cio_judge(self, symbol: str, reports: list, memory: str, has_news: bool = False) -> dict:
         debate_context = ""
-        for agent_name, report in reports:
-            debate_context += f"--- [{agent_name}] Report ---\n{report}\n\n"
+        # 🌟 核心修复：采用安全索引取值，完美兼容 2 元素与 3 元素的元组！
+        for res in reports:
+            if not res or len(res) < 2:
+                continue
+            agent_name = res[0]
+            report = res[1]
+            debate_context += f"[{agent_name}]: {report}\n\n"
 
         system_prompt = (
             "You are the Chief Investment Officer (CIO) of an elite quant fund. "
@@ -644,15 +649,32 @@ class AIAgentStrategy(BaseComponent):
                 "If the news is highly actionable and positive, favor a BUY.\n"
             )
 
+        # system_prompt += (
+        #     "Rules:\n"
+        #     "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
+        #     "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
+        #     "3. If System Memory warns of a previous loss, strictly override to HOLD.\n"
+        #     "You MUST output strictly in JSON format:\n"
+        #     "{\n"
+        #     "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
+        #     "  \"reason\": \"<brief synthesis>\",\n"
+        #     "  \"confidence\": <0-100>,\n"
+        #     "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
+        #     "  \"limit_price\": <float, 0 if MARKET>,\n"
+        #     "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
+        #     "  \"algo_duration\": <seconds, e.g., 1800 for 30 minutes if TWAP>\n"
+        #     "}"
+        # )
+        # 🌟 合并并清理冗余的 Prompt，直接要求 reason 输出专业中文
         system_prompt += (
             "Rules:\n"
             "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
             "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
-            "3. If System Memory warns of a previous loss, strictly override to HOLD.\n"
-            "You MUST output strictly in JSON format:\n"
+            "3. If System Memory warns of a previous loss, strictly override to HOLD.\n\n"
+            "【CRITICAL INSTRUCTION】You MUST output strictly in JSON format. The 'reason' field MUST be written in professional Chinese (简体中文) without any English translation.\n"
             "{\n"
             "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
-            "  \"reason\": \"<brief synthesis>\",\n"
+            "  \"reason\": \"<在这里直接用专业的纯中文(简体)撰写你的最终综合研判逻辑>\",\n"
             "  \"confidence\": <0-100>,\n"
             "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
             "  \"limit_price\": <float, 0 if MARKET>,\n"
