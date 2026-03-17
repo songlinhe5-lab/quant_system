@@ -688,6 +688,7 @@ class AIAgentStrategy(BaseComponent):
     async def _process_decision(self, symbol: str, decision: Dict[str, Any], features: Dict[str, Any]):
         action_str = str(decision.get("action", "HOLD")).upper()
         reason = str(decision.get("reason", "No reason provided"))
+        reason_zh = str(decision.get("reason_zh", ""))
         order_type = str(decision.get("order_type", "MARKET")).upper()
         algo_name = str(decision.get("algo_name", "NONE")).upper()
         
@@ -705,12 +706,17 @@ class AIAgentStrategy(BaseComponent):
         
         algo_log = f" [冰山模式: {algo_name}]" if algo_name != "NONE" else ""
         
-        logger.info(
+        # 🌟 动态拼接日志，将中英双语同传加入控制台显示
+        log_msg = (
             f"🧠 [ 意识流转译 | 标的: {symbol} ]\n"
             f"   ├─ 潜意识置信度: {confidence}%\n"
             f"   ├─ 逻辑推理回放: 「{reason}」\n"
-            f"   └─ 最终神经指令: {decision_color} 执行 {action_str} [{order_type}]{algo_log} 协议"
         )
+        if reason_zh:
+            log_msg += f"   ├─ 中文推演同传: 「{reason_zh}」\n"
+        log_msg += f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"
+        
+        logger.info(log_msg)
         
         if action_str in ["BUY", "SELL"] and confidence >= 70.0:
             if curr_price <= 0: return
