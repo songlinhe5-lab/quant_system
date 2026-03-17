@@ -119,31 +119,28 @@ if not df_hist.empty:
         # 🌟 修复点：利用 enumerate 拿到严格的整数索引 i，完美匹配 cols 的索引要求
         for i, (idx, row) in enumerate(df_acc_info.iterrows()):
             with cols[i]:
+                # 🌟 修复：左对齐消除 Markdown 缩进带来的代码块转义陷阱
                 st.markdown(f"""
-                <div style='background: var(--secondary-background-color); padding: 15px; border-radius: 8px; border-top: 4px solid #8B5CF6; box-shadow: 0 2px 5px rgba(0,0,0,0.05); margin-bottom: 15px;'>
-                    <div style='margin-bottom: 5px;'>
-                        <strong style='font-size: 1.1em;'>{row.get('security_firm', 'Broker')}</strong> | <span style='color: gray;'>{row['acc_id']}</span>
-                    </div>
-                    <div style='font-size: 0.85em; color: gray; margin-bottom: 10px;'>
-                        环境: {row.get('trd_env', 'N/A')} | 币种: {row.get('currency', 'USD')}
-                    </div>
-                    <div style='font-size: 0.95em; line-height: 1.6;'>
-                        总资产: <b>{row.get('total_assets', 0.0):,.2f}</b><br>
-                        可用现金: <b style='color: #10B981;'>{row.get('cash', 0.0):,.2f}</b><br>
-                        持仓市值: <b>{row.get('market_val', 0.0):,.2f}</b><br>
-                        冻结资金: <b style='color: #EF4444;'>{row.get('frozen_cash', 0.0):,.2f}</b>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
+<div style='background: var(--secondary-background-color); padding: 15px; border-radius: 8px; border-top: 4px solid #8B5CF6; box-shadow: 0 2px 5px rgba(0,0,0,0.05); margin-bottom: 15px;'>
+    <div style='margin-bottom: 5px;'>
+        <strong style='font-size: 1.1em;'>{row.get('security_firm', 'Broker')}</strong> | <span style='color: gray;'>{row['acc_id']}</span>
+    </div>
+    <div style='font-size: 0.85em; color: gray; margin-bottom: 10px;'>
+        环境: {row.get('trd_env', 'N/A')} | 币种: {row.get('currency', 'USD')}
+    </div>
+    <div style='font-size: 0.95em; line-height: 1.6;'>
+        总资产: <b>{row.get('total_assets', 0.0):,.2f}</b><br>
+        可用现金: <b style='color: #10B981;'>{row.get('cash', 0.0):,.2f}</b><br>
+        持仓市值: <b>{row.get('market_val', 0.0):,.2f}</b><br>
+        冻结资金: <b style='color: #EF4444;'>{row.get('frozen_cash', 0.0):,.2f}</b>
+    </div>
+</div>
+""", unsafe_allow_html=True)
 
-    # 双轴图表：上方净值，下方回撤面积图
     fig_nav = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.7, 0.3])
     
-    # 主图：净值与 HWM
     fig_nav.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['total_assets'], name='Total Assets', line=dict(color='#2962FF', width=2)), row=1, col=1)
     fig_nav.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['HWM'], name='High Water Mark', line=dict(color='#E11D48', width=1, dash='dash')), row=1, col=1)
-    
-    # 副图：水下回撤图
     fig_nav.add_trace(go.Scatter(x=df_agg['datetime'], y=df_agg['Drawdown'], name='Drawdown (%)', fill='tozeroy', line=dict(color='#EF4444', width=1)), row=2, col=1)
     
     fig_nav.update_layout(height=500, margin=dict(l=0, r=0, t=10, b=0), showlegend=False)
@@ -161,8 +158,6 @@ st.subheader("🧠 硅谷内阁决策基阵 (AI Swarm Decision Matrix)")
 if not df_ai.empty:
     df_ai['datetime'] = pd.to_datetime(df_ai['created_at']).dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
     
-    # AI 决策散点图：置信度 vs 决策方向
-    # 过滤出 BUY 和 SELL 信号，HOLD 不显示在散点中以免重叠
     df_action = df_ai[df_ai['action'].isin(['BUY', 'SELL'])]
     
     if not df_action.empty:
@@ -179,7 +174,6 @@ if not df_ai.empty:
             st.plotly_chart(fig_ai, use_container_width=True)
             
         with col_ai2:
-            # 决策行为饼图
             action_counts = df_ai['action'].value_counts().reset_index()
             action_counts.columns = ['Action', 'Count']
             fig_pie = px.pie(action_counts, values='Count', names='Action', hole=0.4, 
@@ -188,23 +182,25 @@ if not df_ai.empty:
             fig_pie.update_layout(height=400)
             st.plotly_chart(fig_pie, use_container_width=True)
             
-    # 展示最近的 5 条决策流
     st.markdown("**🗯️ 最近 5 次硅谷专家决策日志：**")
     for _, row in df_ai.head(5).iterrows():
         color = "🟢" if row['action'] == 'BUY' else "🔴" if row['action'] == 'SELL' else "⚪"
         
-        # 🌟 核心双语展现逻辑
-        reason_en = row.get('original_reasoning', '')
-        reason_zh = row.get('translated_reasoning', '')
+        reason_en = str(row.get('original_reasoning', '')).strip()
+        reason_zh = str(row.get('translated_reasoning', '')).strip()
         
-        if pd.notna(reason_zh) and str(reason_zh).strip():
-            reason_html = f"""
-            <div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: #E5E7EB; line-height: 1.4;'>🇺🇸 {reason_en}</div>
-            <div style='font-size: 0.95em; color: #9CA3AF; border-top: 1px dashed #4B5563; padding-top: 6px; line-height: 1.5;'>🇨🇳 {reason_zh}</div>
-            """
+        # 兼容策略：有翻译则双语对照，没有(旧数据)则回退显示单英文
+        if pd.notna(reason_zh) and reason_zh and reason_zh != "None":
+            reason_html = (
+                f"<div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: #E5E7EB; line-height: 1.4;'>🇺🇸 {reason_en}</div>\n"
+                f"<div style='font-size: 0.95em; color: #9CA3AF; border-top: 1px dashed #4B5563; padding-top: 6px; line-height: 1.5;'>🇨🇳 {reason_zh}</div>"
+            )
         else:
             reason_html = f"<div style='font-family: monospace; font-size: 0.9em; color: #E5E7EB; line-height: 1.4;'>{reason_en}</div>"
 
+        bg_color = "#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"
+
+        # 🌟 修复：左对齐消除 Markdown 缩进陷阱，确保 HTML 标签被浏览器解析而不是被当成代码块打印
         st.markdown(f"""
         <div style='background: var(--secondary-background-color); padding: 12px; border-radius: 6px; margin-bottom: 10px; border-left: 3px solid {"#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"}; box-shadow: 0 2px 5px rgba(0,0,0,0.05);'>
             <div style='margin-bottom: 6px;'>
