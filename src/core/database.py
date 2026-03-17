@@ -509,7 +509,7 @@ class DatabaseManager:
                 await db.execute(sql, (
                     str(memory_data.get('event_id')), str(memory_data.get('symbol')), str(memory_data.get('action')),
                     float(memory_data.get('confidence', 0.0)), 
-                    str(memory_data.get('reasoning', '')), 
+                    str(memory_data.get('original_reasoning', '')), 
                     features_json, 
                     str(memory_data.get('lesson_extracted', '')), str(memory_data.get('lesson_embedding', '')), 
                     float(memory_data.get('pnl_percentage', 0.0))

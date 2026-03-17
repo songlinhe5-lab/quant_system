@@ -733,6 +733,61 @@ class AIAgentStrategy(BaseComponent):
         except Exception as e:
             err_type = type(e).__name__
             return f'{{"action": "HOLD", "reason": "Network Error [{err_type}]", "confidence": 0}}'
+        
+    def _calculate_dynamic_threshold(self, action: str, symbol: str, features: Dict[str, Any]) -> float:
+        """
+        [高级动态风控] 计算大模型决策的自适应置信度阈值 (Macro-Adaptive Confidence Threshold)
+        
+        【规则设计原则 (Factors Considered)】
+        1. 宏观气候基准 (Macro Regime Baseline): 
+           - BULL_TREND (牛市): 顺势而为，放宽做多标准 (BUY 60%)，收紧做空标准 (SELL 85%)。
+           - BEAR_CRASH (股灾): 防御优先，极度收紧做多 (BUY 85%)，放宽做空逃生 (SELL 60%)。
+           - VOLATILE_CHOP (震荡): 维持中性标准 (70%)。
+           
+        2. 微观波动率惩罚 (Micro Volatility Penalty):
+           - 如果标的正在剧烈震荡（如 VIX 飙升或近期 ATR 放量），市场充满噪音。
+           - 动作：全局阈值上调 +5.0%，要求大模型给出更高的确定性才开火。
+           
+        3. 突发催化剂奖励 (News Catalyst Reward):
+           - 如果刚刚截获了突发新闻，这意味着存在右侧动量驱动。
+           - 动作：全局阈值下调 -5.0%，鼓励系统积极抢筹或抢跑。
+           
+        4. 账户健康度防御 (Portfolio Health Defense):
+           - 当账户现金耗尽（购买力不足总资产 20%），说明仓位已重。
+           - 动作：全局阈值上调 +5.0%，极度克制新开仓，防止倒在黎明前。
+        """
+        base_threshold = 70.0
+        threshold = base_threshold
+        
+        # --- 因子 1: 宏观气候基准 ---
+        if self.current_macro_regime == "BULL_TREND":
+            threshold = 60.0 if action == "BUY" else 85.0
+        elif self.current_macro_regime == "BEAR_CRASH":
+            threshold = 85.0 if action == "BUY" else 60.0
+            
+        # --- 因子 2: 微观波动率惩罚 ---
+        # 提取特征库里的波动率指标（以近5日振幅或标准差为例，此处设定一个泛化逻辑）
+        volatility = features.get("Volatility", 0.0) 
+        if volatility > 0.05:  # 假设日均波动率超过 5% 即视为高危高噪
+            threshold += 5.0
+            
+        # --- 因子 3: 突发催化剂奖励 ---
+        has_news = bool(features.get("Latest_News"))
+        if has_news:
+            threshold -= 5.0
+            
+        # --- 因子 4: 账户健康度防御 ---
+        portfolio = self._get_portfolio()
+        if portfolio:
+            total_assets = getattr(portfolio, "global_total_assets", 1.0)
+            buying_power = getattr(portfolio, "global_buying_power", 1.0)
+            if total_assets > 0 and (buying_power / total_assets) < 0.2:
+                # 弹药快打光了，非极其确定的神仙机会绝不开枪
+                threshold += 5.0
+                
+        # --- 终极边界约束 (Clamp) ---
+        # 无论因子如何叠加，阈值永远不能低于 50% (瞎猜)，也不能高于 95% (永分开火)
+        return max(50.0, min(threshold, 95.0))
 
     # ==========================================
     # 🎯 神经元 4：决策解析与信号发射 (黑板直读)
@@ -768,10 +823,12 @@ class AIAgentStrategy(BaseComponent):
         logger.info(log_msg)
         
         # 🌟 核心升级：拆分判断，增加拦截日志与动态阈值预留
-        base_threshold = 70.0
+        # base_threshold = 70.0
         
         if action_str in ["BUY", "SELL"]:
-            if confidence >= base_threshold:
+            # 🌟 核心升级：实时计算多维动态阈值
+            dynamic_threshold = self._calculate_dynamic_threshold(action_str, symbol, features)
+            if confidence >= dynamic_threshold:
                 if curr_price <= 0: return
                 curr_price = round(float(curr_price), 3)
                 
@@ -818,7 +875,7 @@ class AIAgentStrategy(BaseComponent):
                 logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} {order_type} 信号出膛！")
             else:
                 # 🛡️ 新增：潜意识拦截日志
-                logger.info(f"🛡️ [大脑静默拦截] {symbol} {action_str} 意图被否决: 当前置信度 {confidence}% 未达到发射阈值 {base_threshold}%。")
+                logger.info(f"🛡️ [大脑静默拦截] {symbol} {action_str} 意图被否决: 当前置信度 {confidence}% 未达到发射阈值 {dynamic_threshold}%。")
     
     async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
         if not self.gemini_api_key: return None
