@@ -2,13 +2,13 @@ import argparse
 import asyncio
 from datetime import datetime
 from pathlib import Path
-import sqlite3
 import aiohttp
 import json
 import numpy as np
 import os
+import time
 from dotenv import load_dotenv
-import pandas as pd
+import aiosqlite
 
 # 1. 加载 .env 文件中的环境变量
 load_dotenv(override=True)
@@ -18,55 +18,45 @@ API_KEY = os.getenv("GEMINI_API_KEY")
 if not API_KEY:
     raise ValueError("🚨 致命错误: 未在 .env 文件中找到 GEMINI_API_KEY！")
 
-# 3. 升级为最新的轻量级高频模型
+# 3. 指定使用的轻量级高频模型与向量模型
 MODEL_NAME = "gemini-3.1-flash-lite-preview"
-EMBED_MODEL = "gemini-embedding-001"  # 向量模型保持不变 (3072维)
+EMBED_MODEL = "gemini-embedding-001"
 
-# 🌟 无论你在哪个目录下执行脚本，都能精准锁定数据库位置
+# 🌟 精准锁定数据库位置 (兼容根目录或 scripts 目录下执行)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = os.path.join(PROJECT_ROOT, "data", "quant_system.db")
+if not os.path.exists(DB_PATH):
+    DB_PATH = os.path.join(os.getcwd(), "data", "quant_system.db")
 
-# 配置文件路径
-STATS_FILE = os.path.join(PROJECT_ROOT, "logs", "gemini_usage_stats.csv")
+async def _log_api_usage(db: aiosqlite.Connection, model_name: str, prompt_tokens: int, candidate_tokens: int = 0):
+    """🌟 核心升级：将 API 消耗直接记录到全域数据库的物理账本中 (ai_token_ledger)"""
+    try:
+        await db.execute("""
+            INSERT INTO ai_token_ledger 
+            (timestamp, source_plugin, model_name, prompt_tokens, completion_tokens, total_tokens)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            time.time(), 
+            "OfflineReflectionEngine", # 标记调用来源为离线反思引擎
+            model_name, 
+            prompt_tokens, 
+            candidate_tokens, 
+            prompt_tokens + candidate_tokens
+        ))
+        await db.commit()
+    except Exception as e:
+        print(f"⚠️ 无法写入 Token 账本: {e}")
 
-# 2. 计价配置 (单位: USD/1M tokens)
-PRICING = {
-    "gemini-3.1-pro-preview": {"input": 2.00, "output": 12.00},
-    "gemini-3.1-flash-lite-preview": {"input": 0.25, "output": 1.50},
-    "gemini-3-flash-preview": {"input": 0.50, "output": 3.00},
-    "gemini-embedding-001": {"input": 0.15, "output": 0.40},
-}
-
-def log_api_usage(model_name, prompt_tokens, candidate_tokens=0):
-    """记录 API 消耗并计算成本"""
-    now = datetime.now()
-    rates = PRICING.get(model_name, {"input": 0, "output": 0})
-    cost = (prompt_tokens / 1_000_000 * rates["input"]) + \
-           (candidate_tokens / 1_000_000 * rates["output"])
-    
-    data = {
-        "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "date": now.strftime("%Y-%m-%d"),
-        "month": now.strftime("%Y-%m"),
-        "model": model_name,
-        "p_tokens": prompt_tokens,
-        "c_tokens": candidate_tokens,
-        "cost_usd": round(cost, 6)
-    }
-    
-    os.makedirs(os.path.dirname(STATS_FILE), exist_ok=True)
-    df = pd.DataFrame([data])
-    df.to_csv(STATS_FILE, mode='a', index=False, header=not Path(STATS_FILE).exists())
-
-async def _generate_reflection(session: aiohttp.ClientSession, action, symbol, reasoning, context, pnl_pct, max_retries=3):
+async def _generate_reflection(session: aiohttp.ClientSession, db: aiosqlite.Connection, action: str, symbol: str, reasoning: str, features_json: str, pnl_pct: float, max_retries: int = 3):
+    """向大模型发起反思，提取交易规则 (Lesson)"""
     outcome = "PROFITABLE" if pnl_pct > 0 else ("LOSS-MAKING" if pnl_pct < 0 else "NEUTRAL")
     prompt = f"""
     You are a highly critical Quantitative Trading Evaluator. Review this decision:
     - Asset: {symbol}
     - Action: {action}
     - PnL: {pnl_pct:+.2f}% ({outcome})
-    - Context: {context}
-    - Reasoning: "{reasoning}"
+    - Market Features: {features_json}
+    - Original Reasoning: "{reasoning}"
     
     Task:
     1. Critically analyze the logic. EVEN IF PnL is 0.0% (Neutral), you MUST evaluate if the reasoning was theoretically sound based on the context.
@@ -88,8 +78,9 @@ async def _generate_reflection(session: aiohttp.ClientSession, action, symbol, r
                 data = await resp.json()
                 if 'candidates' in data:
                     usage = data.get('usageMetadata', {})
-                    log_api_usage(
-                        MODEL_NAME, 
+                    # 🌟 记账
+                    await _log_api_usage(
+                        db, MODEL_NAME, 
                         usage.get('promptTokenCount', 0), 
                         usage.get('candidatesTokenCount', 0)
                     )
@@ -114,7 +105,8 @@ async def _generate_reflection(session: aiohttp.ClientSession, action, symbol, r
     print("      ❌ [文字生成] 达到最大重试次数，放弃本次生成。")
     return None, None
 
-async def _generate_embedding(session: aiohttp.ClientSession, text: str, max_retries=3):
+async def _generate_embedding(session: aiohttp.ClientSession, db: aiosqlite.Connection, text: str, max_retries: int = 3):
+    """将反思得出的 Lesson 转换为高维向量 Blob"""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{EMBED_MODEL}:embedContent?key={API_KEY}"
     payload = {
         "model": f"models/{EMBED_MODEL}",
@@ -126,7 +118,10 @@ async def _generate_embedding(session: aiohttp.ClientSession, text: str, max_ret
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 data = await resp.json()
                 if 'embedding' in data and 'values' in data['embedding']:
-                    log_api_usage(EMBED_MODEL, len(text) // 4, 0)
+                    # 🌟 向量模型计费：以字符量粗略估算 input tokens，输出记 0
+                    approx_tokens = len(text) // 4
+                    await _log_api_usage(db, EMBED_MODEL, approx_tokens, 0)
+                    
                     vector = data['embedding']['values']
                     return np.array(vector, dtype=np.float32).tobytes()
                     
@@ -146,95 +141,87 @@ async def _generate_embedding(session: aiohttp.ClientSession, text: str, max_ret
 
 async def backfill(target_market: str):
     print(f"🚀 启动 [{target_market}] 战区历史决策回填作业...")
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
     
-    # 🌟 核心改造：根据传入的 target_market 动态生成 SQL 过滤条件
-    query = """
-        SELECT id, symbol, action, market_context, original_reasoning 
-        FROM ai_decision_memory 
-        WHERE (post_reflection IS NULL OR lesson_extracted = 'No lesson')
-    """
-    params = ()
-    
-    if target_market != "ALL":
-        # 利用 LIKE 'US.%' 或 LIKE 'HK.%' 来精准过滤
-        query += " AND symbol LIKE ?"
-        params = (f"{target_market}.%",)
-        
-    cursor.execute(query, params)
-    rows = cursor.fetchall()
-    print(f"🔍 找到 {len(rows)} 条未复盘的 [{target_market}] 记录。")
-    
-    if not rows:
-        print("✅ 该战区当前无待反思数据。")
-        conn.close()
-        return
-
-    # 💡 滴流阀门基准间隔：8.5秒。
+    # 💡 滴流阀门基准间隔：8.5秒 (防封杀)。
     BASE_DELAY = 8.5
 
-    async with aiohttp.ClientSession() as session:
-        for idx, row in enumerate(rows):
-            db_id, symbol, action, context_str, reasoning = row
-            print(f"[{idx+1}/{len(rows)}] 正在让大模型反思 {symbol} 的 {action} 决策...")
-            
-            pnl_pct = 0.0 
-            
-            try:
-                # 1. 文本反思
-                critique, lesson = await _generate_reflection(session, action, symbol, reasoning, context_str, pnl_pct)
-                
-                # 🛡️ 拦截器：反思无效直接跳过
-                if not lesson or lesson == "No lesson":
-                    print(f"   ⚠️ 提取出的教训无效，放弃落盘，留作后续处理。")
-                    continue
-                
-                # 2. 向量化
-                vector_blob = await _generate_embedding(session, lesson)
-                if not vector_blob:
-                    print("   ⚠️ 向量生成失败，放弃落盘。")
-                    continue
-                
-                # 3. 只有两者都成功，才执行数据库写入
-                cursor.execute("""
-                    UPDATE ai_decision_memory 
-                    SET pnl_percentage = ?, post_reflection = ?, lesson_extracted = ?, lesson_embedding = ?
-                    WHERE id = ?
-                """, (pnl_pct, critique, lesson, vector_blob, db_id))
-                conn.commit()
-                print(f"   ✅ 完成！提取教训: {lesson}")
-                
-            except Exception as e:
-                print(f"   ❌ 第 {db_id} 条处理失败: {e}")
-            finally:
-                # 🛡️ 【核心滴流控制】保护额度
-                await asyncio.sleep(BASE_DELAY)
+    # 🌟 采用 aiosqlite 进行全异步查写
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 🌟 核心修复：自动检查并挂载缺失的 RAG 记忆字段
+        try:
+            await db.execute("ALTER TABLE ai_decision_memory ADD COLUMN post_reflection TEXT")
+            await db.execute("ALTER TABLE ai_decision_memory ADD COLUMN lesson_extracted TEXT")
+            await db.execute("ALTER TABLE ai_decision_memory ADD COLUMN lesson_embedding BLOB")
+            await db.commit()
+            print("✅ 数据库热升级完成：已自动挂载 RAG 反思向量字段！")
+        except Exception:
+            # 忽略已经存在的报错
+            pass
 
-    conn.close()
-    print_billing_report()
+        # 🌟 核心修正：将 id 改为 event_id
+        query = """
+            SELECT event_id, symbol, action, features_json, original_reasoning, pnl_percentage 
+            FROM ai_decision_memory 
+            WHERE (post_reflection IS NULL OR lesson_extracted = 'No lesson')
+        """
+        params = ()
+        
+        if target_market != "ALL":
+            query += " AND symbol LIKE ?"
+            params = (f"{target_market}.%",)
+            
+        async with db.execute(query, params) as cursor:
+            rows = list(await cursor.fetchall())
+            
+        print(f"🔍 找到 {len(rows)} 条未复盘的 [{target_market}] 记录。")
+        
+        if not rows:
+            print("✅ 该战区当前无待反思数据。")
+            return
 
-def print_billing_report():
-    if not Path(STATS_FILE).exists(): 
-        return
-    df = pd.read_csv(STATS_FILE)
-    
-    print("\n" + "="*30)
-    print("💰 账单汇总报告")
-    print("="*30)
-    
-    monthly = df.groupby('month')['cost_usd'].sum()
-    print("\n📅 月度支出 (USD):")
-    print(monthly.to_string())
-    
-    daily = df.groupby('date')['cost_usd'].sum().tail(7)
-    print("\n📆 近期每日支出 (USD):")
-    print(daily.to_string())
-    print("="*30 + "\n")
-    print("🎉 所有历史记录复盘完成！数据库已更新。")
+        async with aiohttp.ClientSession() as session:
+            for idx, row in enumerate(rows):
+                # 提取时也使用 event_id
+                event_id, symbol, action, features_json, reasoning, db_pnl_pct = row
+                print(f"[{idx+1}/{len(rows)}] 正在让大模型反思 {symbol} 的 {action} 决策...")
+                
+                # 如果库中没有结算盈亏（如仍未执行），默认记为 0.0 中性评价
+                pnl_pct = float(db_pnl_pct) if db_pnl_pct is not None else 0.0 
+                
+                try:
+                    # 1. 文本反思
+                    critique, lesson = await _generate_reflection(session, db, action, symbol, reasoning, features_json, pnl_pct)
+                    
+                    if not lesson or lesson == "No lesson":
+                        print(f"   ⚠️ 提取出的教训无效，放弃落盘，留作后续处理。")
+                        continue
+                    
+                    # 2. 向量化
+                    vector_blob = await _generate_embedding(session, db, lesson)
+                    if not vector_blob:
+                        print("   ⚠️ 向量生成失败，放弃落盘。")
+                        continue
+                    
+                    # 3. 只有两者都成功，才执行数据库写入
+                    # 🌟 更新处同步使用 event_id 匹配
+                    await db.execute("""
+                        UPDATE ai_decision_memory 
+                        SET post_reflection = ?, lesson_extracted = ?, lesson_embedding = ?
+                        WHERE event_id = ?
+                    """, (critique, lesson, vector_blob, event_id))
+                    await db.commit()
+                    
+                    print(f"   ✅ 完成！提取教训: {lesson}")
+                    
+                except Exception as e:
+                    print(f"   ❌ 第 {event_id} 条处理失败: {e}")
+                finally:
+                    # 🛡️ 【核心滴流控制】保护额度
+                    await asyncio.sleep(BASE_DELAY)
+                    
+    print("\n🎉 所有历史记录复盘完成！数据库与物理账单已同步更新，请前往 Dashboard 查阅。")
 
 if __name__ == "__main__":
-    # 🌟 核心改造：引入 argparse 处理命令行入参
     parser = argparse.ArgumentParser(description="Cyber-WallStreet 跨时区反思引擎")
     parser.add_argument(
         "--market", 
@@ -245,5 +232,4 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    # 启动协程并传入市场参数
     asyncio.run(backfill(args.market))

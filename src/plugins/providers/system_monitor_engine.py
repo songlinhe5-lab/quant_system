@@ -56,10 +56,28 @@ class SystemMonitorEngine(BaseComponent):
 
     async def _on_tick_for_latency(self, event: TickEvent):
         """计算底层 API 传输到总线的物理延迟 (Tick 级)"""
+        
+        # 🌟 核心拦截 1：只评估真正的流媒体实时源，彻底剔除 YFinance 等基于 K 线/轮询的源！
+        # 轮询源的 timestamp 通常是 K 线起始时间，计算延迟毫无意义且会严重污染数据。
+        if getattr(event.entity, 'engine', '') not in ["Finnhub", "FutuOpenD"]:
+            return
+            
         if event.entity.timestamp > 0:
-            delay = self.context.now_ts - event.entity.timestamp
-            # 简单指数平滑 (EMA)，防止极个别延迟尖刺造成系统恐慌
-            self.latest_api_latency = (self.latest_api_latency * 0.8) + (max(0.0, delay) * 0.2)
+            # 🌟 优化：event.timestamp 是本机网关刚接收到并实例化事件的时间 (比 now_ts 更早、更精确)
+            # event.entity.timestamp 是交易所撮合发生时的物理时间
+            delay = event.timestamp if event.timestamp is not None else 0 - event.entity.timestamp
+            
+            # 🌟 核心拦截 2：消除跨国机房的时钟漂移 (Clock Drift)
+            # 如果本地服务器时钟比交易所慢，会出现负数延迟，直接视为极速 (0.0)，防止事件被错误丢弃！
+            if delay < 0:
+                delay = 0.0
+                
+            # 🌟 核心拦截 3：消除盘后滞后推送或断线重连后的数据洪峰
+            # 正常的网络滑点通常在 0.001s ~ 1.5s 之间。如果大于 10 秒，
+            # 说明这是断线重连后补发的大量历史 Tick，绝对不能用它来污染当前网络延迟的均线！
+            if delay <= 10.0:
+                # 简单指数平滑 (EMA)，防止极个别延迟尖刺造成系统恐慌
+                self.latest_api_latency = (self.latest_api_latency * 0.8) + (delay * 0.2)
 
     async def _telemetry_loop(self):
         """核心监控循环：高频采集，定时广播"""

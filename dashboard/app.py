@@ -189,14 +189,14 @@ if not df_ai.empty:
         reason_en = str(row.get('original_reasoning', '')).strip()
         reason_zh = str(row.get('translated_reasoning', '')).strip()
         
-        # 兼容策略：有翻译则双语对照，没有(旧数据)则回退显示单英文
+        # 🌟 修复：使用 var(--text-color) 搭配不透明度，使其中英文文本在 Light 和 Dark 模式下均能完美自适应
         if pd.notna(reason_zh) and reason_zh and reason_zh != "None":
             reason_html = (
-                f"<div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: #E5E7EB; line-height: 1.4;'>🇺🇸 {reason_en}</div>\n"
-                f"<div style='font-size: 0.95em; color: #9CA3AF; border-top: 1px dashed #4B5563; padding-top: 6px; line-height: 1.5;'>🇨🇳 {reason_zh}</div>"
+                f"<div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: var(--text-color); opacity: 0.75; line-height: 1.4;'>🇺🇸 {reason_en}</div>\n"
+                f"<div style='font-size: 0.95em; color: var(--text-color); opacity: 0.95; border-top: 1px dashed rgba(128,128,128,0.4); padding-top: 6px; line-height: 1.5;'>🇨🇳 {reason_zh}</div>"
             )
         else:
-            reason_html = f"<div style='font-family: monospace; font-size: 0.9em; color: #E5E7EB; line-height: 1.4;'>{reason_en}</div>"
+            reason_html = f"<div style='font-family: monospace; font-size: 0.9em; color: var(--text-color); opacity: 0.75; line-height: 1.4;'>{reason_en}</div>"
 
         bg_color = "#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"
 
