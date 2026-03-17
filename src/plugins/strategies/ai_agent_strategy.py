@@ -896,7 +896,7 @@ class AIAgentStrategy(BaseComponent):
         if prompt_tokens > 0 or completion_tokens > 0:
             self.event_bus.publish(AITokenUsageEvent(
                 timestamp=self.context.now_ts,
-                source_plugin=f"{"AIAgentStrategy"}_{sub_source}",
+                source_plugin=f"AIAgentStrategy_{sub_source}",
                 model_name=model_name,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,

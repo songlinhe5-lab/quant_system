@@ -147,10 +147,10 @@ if not df_hist.empty:
         # 🌟 修复点：利用 enumerate 拿到严格的整数索引 i，完美匹配 cols 的索引要求
         for i, (idx, row) in enumerate(df_acc_info.iterrows()):
             with cols[i]:
-                # 🌟 核心改进：动态显示本地币种符号
-                market = str(row.get('market', 'US')).upper()
-                currency = "HKD" if market == "HK" else "USD"
-                curr_sym = "HK$" if market == "HK" else "$"
+                acc_id_val = row.get('acc_id')
+                # 🌟 直接读取真实的 currency 字段，并赋予正确的符号
+                currency = str(row.get('currency', 'USD')).upper()
+                curr_sym = "HK$" if currency == "HKD" else "$"
                 # 🌟 修复：左对齐消除 Markdown 缩进带来的代码块转义陷阱
                 st.markdown(f"""
 <div style='background: var(--secondary-background-color); padding: 15px; border-radius: 8px; border-top: 4px solid #8B5CF6; box-shadow: 0 2px 5px rgba(0,0,0,0.05); margin-bottom: 15px;'>
