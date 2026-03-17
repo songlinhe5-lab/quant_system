@@ -15,6 +15,8 @@ from contextlib import closing
 # ==========================================
 st.set_page_config(page_title="Quant Empire | 深度视觉指挥室", page_icon="🌌", layout="wide")
 
+HKD_TO_USD_RATE = 7.8  # 港币兑美元固定汇率换算
+
 _current_dir = Path(__file__).resolve().parent
 if (_current_dir / "data" / "quant_system.db").exists():
     PROJECT_ROOT = _current_dir
@@ -46,6 +48,11 @@ def load_all_data():
             data['funds'] = pd.read_sql_query("SELECT * FROM account_funds", conn)
             data['telemetry'] = pd.read_sql_query("SELECT * FROM system_telemetry ORDER BY timestamp ASC", conn)
             data['news'] = pd.read_sql_query("SELECT * FROM market_news ORDER BY published_ts DESC LIMIT 50", conn)
+            # 🌟 新增：拉取当前实时持仓快照
+            try:
+                data['positions'] = pd.read_sql_query("SELECT * FROM account_positions", conn)
+            except Exception:
+                data['positions'] = pd.DataFrame()
             # 🌟 核心修复：补充拉取真实的 Token 物理审计账单表！
             try:
                 data['token_ledger'] = pd.read_sql_query("SELECT * FROM ai_token_ledger ORDER BY timestamp ASC", conn)
@@ -69,7 +76,15 @@ df_sys = db_data.get('telemetry', pd.DataFrame())
 df_news = db_data.get('news', pd.DataFrame())
 df_accounts = db_data.get('accounts', pd.DataFrame())
 df_funds = db_data.get('funds', pd.DataFrame())
+df_pos = db_data.get('positions', pd.DataFrame())
 df_tokens = db_data.get('token_ledger', pd.DataFrame())
+
+# 🌟 核心修复：数据库已修正，直接从资金表读取真实货币属性，移除所有逆向推断逻辑
+hk_acc_ids = set()
+if not df_funds.empty and 'currency' in df_funds.columns:
+    hk_df = df_funds[df_funds['currency'].astype(str).str.upper() == 'HKD']
+    hk_acc_ids.update(hk_df['acc_id'].astype(str).tolist())
+    hk_acc_ids.update(hk_df['acc_id'].tolist())
 
 # ------------------------------------------
 # 📊 模块 1：绝对净值与水下回撤图 (Underwater Chart)
@@ -81,6 +96,11 @@ if not df_hist.empty:
     # 将 account_id 拆为多列，时间错位时自动使用该账户的上一帧余额，随后按行求和
     df_pivot = df_hist.pivot_table(index='timestamp', columns='account_id', values='total_assets')
     df_pivot = df_pivot.ffill().fillna(0) # 填充异步时间差
+    
+    # 🌟 在画全局总资产线时，将真实判定出的港股账户除以 7.8 折算为真美元
+    for col in df_pivot.columns:
+        if col in hk_acc_ids or str(col) in hk_acc_ids:
+            df_pivot[col] = df_pivot[col] / HKD_TO_USD_RATE
     
     df_agg = pd.DataFrame({'total_assets': df_pivot.sum(axis=1)}).reset_index()
     df_agg['datetime'] = pd.to_datetime(df_agg['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
@@ -94,7 +114,7 @@ if not df_hist.empty:
     
     # 顶层核心 KPI
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("GLOBAL AUM (USD)", f"$ {current_assets:,.2f}")
+    c1.metric("GLOBAL AUM (USD)", f"$ {current_assets:,.2f}", "已统一切换为美元计价")
     c2.metric("MAX DRAWDOWN", f"{max_dd:.2f}%", delta="风险熔断极值" if max_dd < -5.0 else "安全", delta_color="inverse")
     
     # 胜率与交易统计
@@ -127,6 +147,10 @@ if not df_hist.empty:
         # 🌟 修复点：利用 enumerate 拿到严格的整数索引 i，完美匹配 cols 的索引要求
         for i, (idx, row) in enumerate(df_acc_info.iterrows()):
             with cols[i]:
+                # 🌟 核心改进：动态显示本地币种符号
+                market = str(row.get('market', 'US')).upper()
+                currency = "HKD" if market == "HK" else "USD"
+                curr_sym = "HK$" if market == "HK" else "$"
                 # 🌟 修复：左对齐消除 Markdown 缩进带来的代码块转义陷阱
                 st.markdown(f"""
 <div style='background: var(--secondary-background-color); padding: 15px; border-radius: 8px; border-top: 4px solid #8B5CF6; box-shadow: 0 2px 5px rgba(0,0,0,0.05); margin-bottom: 15px;'>
@@ -134,7 +158,7 @@ if not df_hist.empty:
         <strong style='font-size: 1.1em;'>{row.get('security_firm', 'Broker')}</strong> | <span style='color: gray;'>{row['acc_id']}</span>
     </div>
     <div style='font-size: 0.85em; color: gray; margin-bottom: 10px;'>
-        环境: {row.get('trd_env', 'N/A')} | 币种: {row.get('currency', 'USD')}
+        环境: {row.get('trd_env', 'N/A')} | 币种: {currency}
     </div>
     <div style='font-size: 0.95em; line-height: 1.6;'>
         总资产: <b>{row.get('total_assets', 0.0):,.2f}</b><br>
@@ -180,6 +204,171 @@ if not df_hist.empty:
         )
     )
     st.plotly_chart(fig_dd, use_container_width=True)
+    
+# ------------------------------------------
+# 💼 模块 1.8：持仓矩阵与交割流水 (Portfolio & Ledger)
+# ------------------------------------------
+st.markdown("---")
+st.subheader("💼 投资组合与物理交割管线 (Portfolio & Trade Ledger)")
+
+tab_pos, tab_trades = st.tabs(["📊 实时持仓矩阵 (Active Positions)", "📜 物理交割流水 (Trade History)"])
+
+# 🌟 核心升级：持仓网格 UI (Card-Based Grid)
+with tab_pos:
+    if not df_pos.empty:
+        df_pos = df_pos.fillna(0)
+        # 固定高度的滚动容器，防止标的太多拉长页面
+        pos_container = st.container(height=380)
+        pos_cols = pos_container.columns(4) # 4列高密度响应式布局
+        
+        for i, (_, row) in enumerate(df_pos.iterrows()):
+            with pos_cols[i % 4]:
+                # 安全提取数值
+                symbol = row.get('symbol', 'UNKNOWN')
+                qty = float(row.get('qty', 0.0))
+                market_val = float(row.get('market_val', 0.0))
+                avg_cost = float(row.get('avg_cost', row.get('cost_price', 0.0)))
+                unrealized_pnl = float(row.get('unrealized_pl', row.get('unrealized_pnl', 0.0)))
+                
+                # 🌟 核心改进：根据股票代码自动匹配原生货币符号
+                curr_sym = "HK$" if symbol.startswith("HK.") else "$"
+                
+                # 兼容现价和盈亏率
+                current_price = float(row.get('current_price', 0.0))
+                if current_price == 0.0 and qty != 0:
+                    current_price = market_val / qty
+                elif current_price == 0.0:
+                    current_price = avg_cost
+                    
+                pnl_pct = float(row.get('pl_ratio', row.get('unrealized_pnl_pct', 0.0)))
+                if pnl_pct == 0.0 and avg_cost > 0:
+                    pnl_pct = (current_price - avg_cost) / avg_cost * 100
+                
+                # 做多/做空标签解析
+                side = str(row.get('position_side', 'LONG')).upper()
+                if qty < 0: side = "SHORT"
+                qty = abs(qty)
+                
+                # 动态颜色配置
+                pnl_color = "#10B981" if unrealized_pnl > 0 else "#EF4444" if unrealized_pnl < 0 else "#8b949e"
+                pnl_sign = "+" if unrealized_pnl > 0 else ""
+                
+                side_bg = "rgba(16, 185, 129, 0.15)" if side == "LONG" else "rgba(239, 68, 68, 0.15)"
+                side_color = "#10B981" if side == "LONG" else "#EF4444"
+                
+                # 极客风卡片渲染
+                st.markdown(f"""
+                <div style='background: var(--secondary-background-color); border: 1px solid rgba(128,128,128,0.2); padding: 16px; border-radius: 12px; margin-bottom: 16px;'>
+                    <div style='display: flex; justify-content: space-between; align-items: center; border-bottom: 1px dashed rgba(128,128,128,0.3); padding-bottom: 10px; margin-bottom: 12px;'>
+                        <strong style='font-size: 1.25em; color: var(--text-color);'>{symbol}</strong>
+                        <span style='background: {side_bg}; color: {side_color}; padding: 4px 8px; border-radius: 6px; font-size: 0.75em; font-weight: bold; letter-spacing: 0.5px;'>{side}</span>
+                    </div>
+                    <div style='display: flex; justify-content: space-between; margin-bottom: 8px;'>
+                        <span style='color: gray; font-size: 0.85em;'>持仓数量 (Qty)</span>
+                        <strong style='font-size: 1em; color: var(--text-color); font-family: monospace;'>{qty:,.0f}</strong>
+                    </div>
+                    <div style='display: flex; justify-content: space-between; margin-bottom: 8px;'>
+                        <span style='color: gray; font-size: 0.85em;'>开仓均价 (Avg)</span>
+                        <strong style='font-size: 1em; color: var(--text-color); font-family: monospace;'>{curr_sym} {avg_cost:,.3f}</strong>
+                    </div>
+                    <div style='display: flex; justify-content: space-between; margin-bottom: 16px;'>
+                        <span style='color: gray; font-size: 0.85em;'>当前市价 (Mark)</span>
+                        <strong style='font-size: 1em; color: var(--text-color); font-family: monospace;'>{curr_sym} {current_price:,.3f}</strong>
+                    </div>
+                    <div style='background: rgba(0,0,0,0.1); padding: 12px; border-radius: 8px; text-align: center; border: 1px solid rgba(128,128,128,0.1);'>
+                        <div style='color: gray; font-size: 0.8em; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 1px;'>未实现盈亏</div>
+                        <div style='color: {pnl_color}; font-weight: 800; font-size: 1.2em; font-family: monospace;'>
+                            {pnl_sign}{curr_sym}{unrealized_pnl:,.2f} <span style='font-size: 0.85em;'>({pnl_sign}{pnl_pct:,.2f}%)</span>
+                        </div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+    else:
+        st.info("📭 暂无持仓数据。当前投资组合为空，或数据库尚未同步持仓快照。")
+
+# 🌟 核心升级：交易流水 DataFrame 动态列映射防崩溃
+with tab_trades:
+    if not df_trades.empty:
+        df_t = df_trades.copy()
+        df_t['datetime'] = pd.to_datetime(df_t['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+        df_t = df_t.sort_values('timestamp', ascending=False)
+        
+        # 🌟 核心修复：安全映射数据库列名，解决 KeyError 崩溃
+        if 'qty' in df_t.columns and 'quantity' not in df_t.columns:
+            df_t['quantity'] = df_t['qty']
+        if 'commission' in df_t.columns and 'fee' not in df_t.columns:
+            df_t['fee'] = df_t['commission']
+            
+        # 动态组装能够渲染的列，彻底杜绝某个字段在数据库中缺失导致的全盘崩溃
+        safe_display_cols = []
+        for col in ['datetime', 'symbol', 'action', 'price', 'quantity', 'fee', 'realized_pnl']:
+            if col in df_t.columns:
+                safe_display_cols.append(col)
+                
+        # 🌟 核心修正：利用 apply 将数值直接转换为带有 HK$ 或 $ 的格式化字符串！
+        if 'price' in safe_display_cols:
+            df_t['price_fmt'] = df_t.apply(lambda x: f"HK$ {x['price']:.3f}" if str(x.get('symbol')).startswith('HK.') else f"$ {x['price']:.3f}", axis=1)
+            safe_display_cols[safe_display_cols.index('price')] = 'price_fmt'
+            
+        if 'fee' in safe_display_cols:
+            df_t['fee_fmt'] = df_t.apply(lambda x: f"HK$ {x['fee']:.2f}" if str(x.get('symbol')).startswith('HK.') else f"$ {x['fee']:.2f}", axis=1)
+            safe_display_cols[safe_display_cols.index('fee')] = 'fee_fmt'
+            
+        if 'realized_pnl' in safe_display_cols:
+            df_t['pnl_fmt'] = df_t.apply(
+                lambda x: (f"+HK$ {x['realized_pnl']:.2f}" if x['realized_pnl']>0 else f"-HK$ {abs(x['realized_pnl']):.2f}") if str(x.get('symbol')).startswith('HK.') else (f"+$ {x['realized_pnl']:.2f}" if x['realized_pnl']>0 else f"-$ {abs(x['realized_pnl']):.2f}"), axis=1
+            )
+            safe_display_cols[safe_display_cols.index('realized_pnl')] = 'pnl_fmt'
+            
+        # 样式注入器：让 BUY/SELL 和正负盈亏披上直观的战甲色
+        def color_action(val):
+            if val == 'BUY': return 'color: #10B981; font-weight: bold'
+            if val == 'SELL': return 'color: #EF4444; font-weight: bold'
+            return ''
+            
+        def color_pnl(val):
+            if pd.isna(val) or val == 0: return 'color: gray'
+            if val > 0: return 'color: #10B981; font-weight: bold'
+            return 'color: #EF4444; font-weight: bold'
+
+        # Pandas Styler 格式化规则 (只保留当前安全存在的列)
+        format_dict = {
+            'datetime': lambda x: x.strftime("%Y-%m-%d %H:%M:%S"),
+            'price': "$ {:.3f}",
+            'quantity': "{:,.0f}",
+            'fee': "$ {:.2f}",
+            'realized_pnl': "$ {:+.2f}"
+        }
+        format_dict = {k: v for k, v in format_dict.items() if k in safe_display_cols}
+        
+        # 组装 Styler
+        styled_df = df_t[safe_display_cols].style
+        
+        if 'action' in safe_display_cols:
+            styled_df = styled_df.map(color_action, subset=['action'])
+            
+        styled_df = styled_df.format(format_dict)
+            
+        if 'realized_pnl' in safe_display_cols:
+            styled_df = styled_df.map(color_pnl, subset=['realized_pnl'])
+            
+        st.dataframe(
+            styled_df,
+            use_container_width=True,
+            height=350,
+            hide_index=True,
+            column_config={
+                "datetime": "交割时间",
+                "symbol": "交易标的",
+                "action": "指令 (Action)",
+                "price": "成交均价",
+                "quantity": "成交数量",
+                "fee": "交易损耗 (Fee)",
+                "realized_pnl": "平仓盈亏 (PnL)"
+            }
+        )
+    else:
+        st.info("📭 暂无交割流水。系统尚未产生任何实际订单。")
 
 # ------------------------------------------
 # 🧠 模块 2：AI 意识流与复盘散点图 (AI Decision & Memory Matrix)

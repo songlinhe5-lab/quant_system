@@ -505,9 +505,14 @@ class FutuBroker(BaseComponent):
                         row = data.iloc[0]
                         final_acc_id = str(row.get('acc_id', current_acc_id))
                         
-                        raw_currency = str(row.get('currency', 'USD'))
-                        currency = "USD" if "N/A" in raw_currency else raw_currency
-                        
+                        raw_currency = str(row.get('currency', 'N/A'))
+                        if "N/A" not in raw_currency:
+                            currency = raw_currency
+                        elif market == "HK":
+                            currency = "HKD"
+                        else:
+                            currency = "USD"
+
                         account_snapshot = {
                             "account_id": final_acc_id,
                             "broker_name": "Futu",
