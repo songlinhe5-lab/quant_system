@@ -3,9 +3,9 @@ import logging
 import time
 import aiohttp
 from abc import ABC, abstractmethod
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Callable, Dict, Any, List, Optional, Tuple
 
-from plugins.domain_events import AITokenUsageEvent
+from src.plugins.domain_events import AITokenUsageEvent
 from src.core.agentic_tools import ToolRegistry
 
 logger = logging.getLogger("Agents")
@@ -37,7 +37,7 @@ class BaseAgent(ABC):
         """
         pass
 
-    async def analyze(self, symbol: str, features: Dict[str, Any], api_url: str, api_key: str, model_name: str, session: aiohttp.ClientSession, tool_registry: Optional[ToolRegistry] = None, event_bus: Optional[Any] = None, source_plugin: str = "BaseAgent") -> tuple:
+    async def analyze(self, symbol: str, features: Dict[str, Any], api_url: str, api_key: str, model_name: str, session: aiohttp.ClientSession, tool_registry: Optional[ToolRegistry] = None, token_tracker: Optional[Callable[[int, int, str], None]] = None) -> tuple:
         """
         执行推理，返回 (Agent名字, 分析报告, 意图)
         """
@@ -86,20 +86,13 @@ class BaseAgent(ABC):
                         return self.name, f"Error: HTTP {resp.status} - {err_msg}"
                         
                     data = await resp.json()
-                    # 🌟 核心新增：精准捕获并广播底层探员的 Token 消耗
-                    if event_bus:
+                    # 🌟 核心改造：使用 Callback 回调机制，彻底解耦 EventBus 和 领域事件
+                    if token_tracker:
                         usage = data.get("usage", {})
                         p_tokens = usage.get("prompt_tokens", 0)
                         c_tokens = usage.get("completion_tokens", 0)
                         if p_tokens > 0 or c_tokens > 0:
-                            event_bus.publish(AITokenUsageEvent(
-                                timestamp=time.time(),
-                                source_plugin=f"{source_plugin}_{self.name}", # 🌟 将探员名字打在账单上！
-                                model_name=model_name,
-                                prompt_tokens=p_tokens,
-                                completion_tokens=c_tokens,
-                                total_tokens=p_tokens + c_tokens
-                            ))
+                            token_tracker(p_tokens, c_tokens, model_name)
                     response_msg = data["choices"][0]["message"]
                     
                     # 侦测到 AI 想要使用工具 (Act)

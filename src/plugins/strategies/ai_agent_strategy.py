@@ -472,9 +472,12 @@ class AIAgentStrategy(BaseComponent):
     async def _think_and_act_standalone(self, agent, symbol: str, features: Dict[str, Any]):
         """独立运行被唤醒的探员任务"""
         self.is_thinking[symbol] = True
+        # 构造委托给 Agent 的计费闭包回调
+        def track_tokens(p_tokens: int, c_tokens: int, model: str):
+            self._record_token_usage(agent.name, model, p_tokens, c_tokens)
         try:
-            result = await agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, self.event_bus, "AIAgentStrategy")
-                        # 🌟 解析探员返回的意图 (Intent Return)
+            result = await agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, tool_registry=self.tool_registry, token_tracker=track_tokens)
+            # 🌟 解析探员返回的意图 (Intent Return)
             if len(result) == 3:
                 name, report, intent = result
                 if intent and intent.get("action") == "SCHEDULE_WAKEUP":
@@ -680,13 +683,14 @@ class AIAgentStrategy(BaseComponent):
                 usage = data.get("usage", {})
                 p_tokens = usage.get("prompt_tokens", 0)
                 c_tokens = usage.get("completion_tokens", 0)
-                if p_tokens > 0 or c_tokens > 0:
-                    from src.plugins.domain_events import AITokenUsageEvent
-                    self.event_bus.publish(AITokenUsageEvent(
-                        timestamp=self.context.now_ts, source_plugin="AIAgentStrategy",
-                        model_name=self.model_name, prompt_tokens=p_tokens,
-                        completion_tokens=c_tokens, total_tokens=p_tokens+c_tokens
-                    ))
+                # if p_tokens > 0 or c_tokens > 0:
+                #     from src.plugins.domain_events import AITokenUsageEvent
+                #     self.event_bus.publish(AITokenUsageEvent(
+                #         timestamp=self.context.now_ts, source_plugin="AIAgentStrategy",
+                #         model_name=self.model_name, prompt_tokens=p_tokens,
+                #         completion_tokens=c_tokens, total_tokens=p_tokens+c_tokens
+                #     ))
+                self._record_token_usage("CIO_Judge", self.model_name, p_tokens, c_tokens)
                 return data["choices"][0]["message"]["content"].strip()
         except Exception as e:
             err_type = type(e).__name__
@@ -789,15 +793,17 @@ class AIAgentStrategy(BaseComponent):
                         total_tokens = len(text) // 4
                         
                     if total_tokens > 0:
-                        from src.plugins.domain_events import AITokenUsageEvent
-                        self.event_bus.publish(AITokenUsageEvent(
-                            timestamp=self.context.now_ts,
-                            source_plugin="AIAgentStrategy",
-                            model_name="gemini-embedding-001", # 此处可填您配置的 embedding 模型名称
-                            prompt_tokens=total_tokens,
-                            completion_tokens=0,
-                            total_tokens=total_tokens
-                        ))
+                        # from src.plugins.domain_events import AITokenUsageEvent
+                        # self.event_bus.publish(AITokenUsageEvent(
+                        #     timestamp=self.context.now_ts,
+                        #     source_plugin="AIAgentStrategy",
+                        #     model_name="gemini-embedding-001", # 此处可填您配置的 embedding 模型名称
+                        #     prompt_tokens=total_tokens,
+                        #     completion_tokens=0,
+                        #     total_tokens=total_tokens
+                        # ))
+                        # RAG 的 Embedding 只算作 Prompt Token，没有 Completion
+                        self._record_token_usage("RAG_Embedding", "gemini-embedding-001", total_tokens, 0)
                         
                     if 'embedding' in data and 'values' in data['embedding']:
                         return np.array(data['embedding']['values'], dtype=np.float32)
@@ -883,3 +889,16 @@ class AIAgentStrategy(BaseComponent):
         except Exception as e:
             logger.error(f"⚠️ RAG 记忆计算异常: {e}")
         return ""
+    
+    def _record_token_usage(self, sub_source: str, model_name: str, prompt_tokens: int, completion_tokens: int):
+        """🌟 统一收口所有的 Token 计费逻辑，保持业务纯净"""
+        from src.plugins.domain_events import AITokenUsageEvent
+        if prompt_tokens > 0 or completion_tokens > 0:
+            self.event_bus.publish(AITokenUsageEvent(
+                timestamp=self.context.now_ts,
+                source_plugin=f"{"AIAgentStrategy"}_{sub_source}",
+                model_name=model_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens
+            ))
