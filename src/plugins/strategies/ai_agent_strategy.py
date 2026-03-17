@@ -645,6 +645,13 @@ class AIAgentStrategy(BaseComponent):
         
         user_prompt = f"Asset: {symbol}\n{debate_context}\n[System Memory Feedback]: {memory if memory else 'None'}"
         
+        # 🌟 核心修改：在 Prompt 要求中加入 reason_zh 字段
+        system_prompt += (
+            "You MUST output strictly in JSON format:\n"
+            "{\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"<English reasoning>\", \"reason_zh\": \"<Translate the reason to professional Chinese>\", \"confidence\": 0-100, "
+            "\"order_type\": \"MARKET\"|\"LIMIT\", \"limit_price\": float, \"algo_name\": \"NONE\"|\"TWAP\"}"
+        )
+        
         response_text = await self._pure_llm_call(system_prompt, user_prompt, require_json=True)
         try:
             return json.loads(response_text)
@@ -729,6 +736,13 @@ class AIAgentStrategy(BaseComponent):
             symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
             aligned_quantity = max(1, round(self.max_position_limit / symbol_lot_size)) * symbol_lot_size
             
+            # 🌟 核心修改：把英文 reason 和中文 reason_zh 一起塞入 rationale 传给总线
+            rationale_payload = json.dumps({
+                "reason": decision.get("reason"), 
+                "reason_zh": decision.get("reason_zh", ""), 
+                "features": features
+            }, ensure_ascii=False)
+            
             sig = SignalEvent(
                 timestamp=self.context.now_ts,
                 source_plugin="AIAgentStrategy",
@@ -736,7 +750,7 @@ class AIAgentStrategy(BaseComponent):
                 action=ActionType.BUY if action_str == "BUY" else ActionType.SELL,
                 suggested_quantity=aligned_quantity,
                 confidence_score=confidence,
-                rationale=json.dumps({"reason": reason, "features": features}, ensure_ascii=False),
+                rationale=rationale_payload,
                 price=curr_price,
                 order_type=order_type,
                 limit_price=limit_price if order_type == "LIMIT" and limit_price > 0 else curr_price,

@@ -169,6 +169,7 @@ class DataRecorder(BaseComponent):
                 "action": event.action.name,
                 "confidence": event.confidence_score,
                 "reasoning": rationale_data.get("reason", ""),
+                "translated_reasoning": rationale_data.get("reason_zh", ""),
                 "features": rationale_data.get("features", {})
             }
             

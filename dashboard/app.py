@@ -43,7 +43,14 @@ def load_all_data():
             data['trades'] = pd.read_sql_query("SELECT * FROM trade_ledger ORDER BY timestamp ASC", conn)
             data['memory'] = pd.read_sql_query("SELECT * FROM ai_decision_memory ORDER BY created_at DESC", conn)
             data['accounts'] = pd.read_sql_query("SELECT * FROM broker_accounts", conn)
+            data['funds'] = pd.read_sql_query("SELECT * FROM account_funds", conn)
             data['telemetry'] = pd.read_sql_query("SELECT * FROM system_telemetry ORDER BY timestamp ASC", conn)
+            data['news'] = pd.read_sql_query("SELECT * FROM market_news ORDER BY published_ts DESC LIMIT 50", conn)
+            
+            # 🌟 新增：全量统计 AI 调用次数用于 Token 费用估算
+            ai_calls = pd.read_sql_query("SELECT COUNT(*) as cnt FROM ai_decision_memory", conn).iloc[0]['cnt']
+            news_calls = pd.read_sql_query("SELECT COUNT(*) as cnt FROM market_news", conn).iloc[0]['cnt']
+            data['ai_usage'] = {'deepseek': int(ai_calls), 'gemini': int(news_calls)}
     except Exception as e:
         st.error(f"数据库读取崩溃: {e}")
     return data
@@ -59,6 +66,9 @@ df_hist = db_data.get('history', pd.DataFrame())
 df_trades = db_data.get('trades', pd.DataFrame())
 df_ai = db_data.get('memory', pd.DataFrame())
 df_sys = db_data.get('telemetry', pd.DataFrame())
+df_news = db_data.get('news', pd.DataFrame())
+df_accounts = db_data.get('accounts', pd.DataFrame())
+df_funds = db_data.get('funds', pd.DataFrame())
 
 # ------------------------------------------
 # 📊 模块 1：绝对净值与水下回撤图 (Underwater Chart)
@@ -66,8 +76,12 @@ df_sys = db_data.get('telemetry', pd.DataFrame())
 st.subheader("📈 资产配置与风险度量 (Risk & Drawdown)")
 
 if not df_hist.empty:
-    # 聚合总资产
-    df_agg = df_hist.groupby('timestamp')['total_assets'].sum().reset_index()
+    # 🌟 核心修复：透视表 + 向前填充 (解决多账户时间戳异步导致的断层式虚假暴跌)
+    # 将 account_id 拆为多列，时间错位时自动使用该账户的上一帧余额，随后按行求和
+    df_pivot = df_hist.pivot_table(index='timestamp', columns='account_id', values='total_assets')
+    df_pivot = df_pivot.ffill().fillna(0) # 填充异步时间差
+    
+    df_agg = pd.DataFrame({'total_assets': df_pivot.sum(axis=1)}).reset_index()
     df_agg['datetime'] = pd.to_datetime(df_agg['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
     
     # 计算历史最高点 (High Water Mark) 和 水下回撤 (Drawdown)
@@ -91,6 +105,36 @@ if not df_hist.empty:
         c3.metric("TOTAL TRADES", f"{len(df_trades)} 笔", f"买: {len(buy_trades)} | 卖: {len(sell_trades)}")
         
     c4.metric("SYSTEM UPTIME", "🟢 ONLINE", "稳定运行中")
+    
+    # ------------------------------------------
+    # 🏦 模块 1.5：子账户资金矩阵 (Account Matrix)
+    # ------------------------------------------
+    if not df_accounts.empty and not df_funds.empty:
+        st.markdown("##### 🏦 子账户资金矩阵 (Account Matrix)")
+        # 关联 broker_accounts 与 account_funds
+        df_acc_info = pd.merge(df_accounts, df_funds, on='acc_id', how='inner')
+        
+        # 动态创建等宽列
+        cols = st.columns(len(df_acc_info))
+        # 🌟 修复点：利用 enumerate 拿到严格的整数索引 i，完美匹配 cols 的索引要求
+        for i, (idx, row) in enumerate(df_acc_info.iterrows()):
+            with cols[i]:
+                st.markdown(f"""
+                <div style='background: var(--secondary-background-color); padding: 15px; border-radius: 8px; border-top: 4px solid #8B5CF6; box-shadow: 0 2px 5px rgba(0,0,0,0.05); margin-bottom: 15px;'>
+                    <div style='margin-bottom: 5px;'>
+                        <strong style='font-size: 1.1em;'>{row.get('security_firm', 'Broker')}</strong> | <span style='color: gray;'>{row['acc_id']}</span>
+                    </div>
+                    <div style='font-size: 0.85em; color: gray; margin-bottom: 10px;'>
+                        环境: {row.get('trd_env', 'N/A')} | 币种: {row.get('currency', 'USD')}
+                    </div>
+                    <div style='font-size: 0.95em; line-height: 1.6;'>
+                        总资产: <b>{row.get('total_assets', 0.0):,.2f}</b><br>
+                        可用现金: <b style='color: #10B981;'>{row.get('cash', 0.0):,.2f}</b><br>
+                        持仓市值: <b>{row.get('market_val', 0.0):,.2f}</b><br>
+                        冻结资金: <b style='color: #EF4444;'>{row.get('frozen_cash', 0.0):,.2f}</b>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
 
     # 双轴图表：上方净值，下方回撤面积图
     fig_nav = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.7, 0.3])
@@ -148,10 +192,26 @@ if not df_ai.empty:
     st.markdown("**🗯️ 最近 5 次硅谷专家决策日志：**")
     for _, row in df_ai.head(5).iterrows():
         color = "🟢" if row['action'] == 'BUY' else "🔴" if row['action'] == 'SELL' else "⚪"
+        
+        # 🌟 核心双语展现逻辑
+        reason_en = row.get('original_reasoning', '')
+        reason_zh = row.get('translated_reasoning', '')
+        
+        if pd.notna(reason_zh) and str(reason_zh).strip():
+            reason_html = f"""
+            <div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: #E5E7EB; line-height: 1.4;'>🇺🇸 {reason_en}</div>
+            <div style='font-size: 0.95em; color: #9CA3AF; border-top: 1px dashed #4B5563; padding-top: 6px; line-height: 1.5;'>🇨🇳 {reason_zh}</div>
+            """
+        else:
+            reason_html = f"<div style='font-family: monospace; font-size: 0.9em; color: #E5E7EB; line-height: 1.4;'>{reason_en}</div>"
+
         st.markdown(f"""
-        <div style='background: var(--secondary-background-color); padding: 10px; border-radius: 5px; margin-bottom: 8px; border-left: 3px solid {"#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"};'>
-            <strong>{color} [{row['symbol']}] {row['action']} (置信度: {row['confidence']}%)</strong> <span style='color:gray; font-size:0.8em;'>| {row['datetime'].strftime('%Y-%m-%d %H:%M:%S')}</span><br>
-            <span style='font-family: monospace; font-size: 0.9em;'>{row['original_reasoning']}</span>
+        <div style='background: var(--secondary-background-color); padding: 12px; border-radius: 6px; margin-bottom: 10px; border-left: 3px solid {"#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"}; box-shadow: 0 2px 5px rgba(0,0,0,0.05);'>
+            <div style='margin-bottom: 6px;'>
+                <strong style='font-size: 1.05em;'>{color} [{row['symbol']}] {row['action']} (置信度: {row['confidence']}%)</strong> 
+                <span style='color:gray; font-size:0.85em; float:right;'>{row['datetime'].strftime('%Y-%m-%d %H:%M:%S')}</span>
+            </div>
+            {reason_html}
         </div>
         """, unsafe_allow_html=True)
 
@@ -182,3 +242,103 @@ if not df_sys.empty:
     fig_sys.update_yaxes(rangemode="tozero", row=1, col=3)
     
     st.plotly_chart(fig_sys, use_container_width=True)
+    
+# ------------------------------------------
+# 📰 模块 4：全域双语情报流 (Global News Feed)
+# ------------------------------------------
+st.markdown("---")
+st.subheader("📰 全域双语情报流 (Global News Feed)")
+
+if not df_news.empty:
+    df_news['datetime'] = pd.to_datetime(df_news['published_ts'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+    
+    # 🌟 创建一个固定高度的可滚动容器，防止新闻太多无限拉长页面
+    news_container = st.container(height=400)
+    
+    for _, row in df_news.iterrows():
+        pub_time = row['datetime'].strftime('%Y-%m-%d %H:%M')
+        symbol = row['symbol']
+        source = row['source']
+        
+        # 优先展示翻译后的标题与内容，若无则回退到原文
+        title = row.get('translated_title') if pd.notna(row.get('translated_title')) and row.get('translated_title') else row.get('title', '')
+        content = row.get('translated_content') if pd.notna(row.get('translated_content')) and row.get('translated_content') else row.get('content', '')
+        
+        # 使用自适应亮暗色系的极客风卡片渲染情报
+        news_container.markdown(f"""
+        <div style='background: var(--secondary-background-color); padding: 12px; border-radius: 6px; margin-bottom: 10px; border-left: 3px solid #8B5CF6; box-shadow: 0 2px 5px rgba(0,0,0,0.05);'>
+            <div style='margin-bottom: 4px;'>
+                <strong style='font-size: 1.05em;'>[{symbol}] {title}</strong> 
+            </div>
+            <div style='font-size: 0.85em; color: gray; margin-bottom: 6px;'>
+                <span>🕒 {pub_time}</span> | <span>📡 来源: {source}</span>
+            </div>
+            <div style='font-size: 0.9em; opacity: 0.9; line-height: 1.4;'>
+                {content}
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+else:
+    st.info("📡 暂无最新市场情报。")
+    
+# ------------------------------------------
+# 🤖 模块 5：AI 算力与 Token 消耗估算 (AI Cost Estimation)
+# ------------------------------------------
+st.markdown("---")
+st.subheader("🤖 AI 算力与 Token 消耗估算 (Token & Cost Est.)")
+
+ai_usage = db_data.get('ai_usage', {'deepseek': 0, 'gemini': 0})
+ds_calls = ai_usage.get('deepseek', 0)
+gemini_calls = ai_usage.get('gemini', 0)
+
+# 💡 估算基准与定价 (基于 1M Tokens)
+# 1. DeepSeek-Chat (多智能体内阁会议 + Tool Calling)
+DS_IN_PER_CALL = 3500   # 大量的历史特征与系统 Prompt
+DS_OUT_PER_CALL = 300   # JSON 格式结论
+DS_IN_PRICE = 0.14      # 每百万 Tokens 输入价格 (USD)
+DS_OUT_PRICE = 0.28     # 每百万 Tokens 输出价格 (USD)
+
+# 2. Gemini-1.5-Flash (新闻极速汉化与情绪打分)
+GEM_IN_PER_CALL = 600   # 单条新闻原文
+GEM_OUT_PER_CALL = 400  # 中文译文 + JSON 极性分
+GEM_IN_PRICE = 0.075    # 每百万 Tokens 输入价格 (USD)
+GEM_OUT_PRICE = 0.30    # 每百万 Tokens 输出价格 (USD)
+
+# 算力换算
+ds_in_tokens = ds_calls * DS_IN_PER_CALL
+ds_out_tokens = ds_calls * DS_OUT_PER_CALL
+ds_cost = (ds_in_tokens / 1e6 * DS_IN_PRICE) + (ds_out_tokens / 1e6 * DS_OUT_PRICE)
+
+gem_in_tokens = gemini_calls * GEM_IN_PER_CALL
+gem_out_tokens = gemini_calls * GEM_OUT_PER_CALL
+gem_cost = (gem_in_tokens / 1e6 * GEM_IN_PRICE) + (gem_out_tokens / 1e6 * GEM_OUT_PRICE)
+
+total_cost = ds_cost + gem_cost
+total_tokens = ds_in_tokens + ds_out_tokens + gem_in_tokens + gem_out_tokens
+
+# 顶层核算卡片
+t1, t2, t3, t4 = st.columns(4)
+t1.metric("TOTAL AI CALLS", f"{ds_calls + gemini_calls} 次", "DeepSeek + Gemini")
+t2.metric("TOTAL TOKENS (Est.)", f"{total_tokens / 1000:.1f} k", "Input + Output")
+t3.metric("TOTAL API COST", f"$ {total_cost:.4f}", "预估总费用 (USD)", delta_color="inverse")
+t4.metric("DEEPSEEK COST", f"$ {ds_cost:.4f}", f"{ds_calls} 次内阁会议", delta_color="inverse")
+
+# 详细账单表格
+st.markdown("##### 🔌 各渠道算力与费用明细")
+cost_data = [
+    {
+        "驱动引擎 (Provider)": "🧠 DeepSeek-Chat (决策大脑)", 
+        "调用总次数": ds_calls, 
+        "输入 Tokens (Est.)": f"{ds_in_tokens:,}", 
+        "输出 Tokens (Est.)": f"{ds_out_tokens:,}", 
+        "预估账单 (USD)": f"${ds_cost:.4f}"
+    },
+    {
+        "驱动引擎 (Provider)": "⚡ Gemini-1.5-Flash (情报翻译)", 
+        "调用总次数": gemini_calls, 
+        "输入 Tokens (Est.)": f"{gem_in_tokens:,}", 
+        "输出 Tokens (Est.)": f"{gem_out_tokens:,}", 
+        "预估账单 (USD)": f"${gem_cost:.4f}"
+    }
+]
+st.dataframe(pd.DataFrame(cost_data), use_container_width=True, hide_index=True)
