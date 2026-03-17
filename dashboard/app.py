@@ -46,11 +46,11 @@ def load_all_data():
             data['funds'] = pd.read_sql_query("SELECT * FROM account_funds", conn)
             data['telemetry'] = pd.read_sql_query("SELECT * FROM system_telemetry ORDER BY timestamp ASC", conn)
             data['news'] = pd.read_sql_query("SELECT * FROM market_news ORDER BY published_ts DESC LIMIT 50", conn)
-            
-            # 🌟 新增：全量统计 AI 调用次数用于 Token 费用估算
-            ai_calls = pd.read_sql_query("SELECT COUNT(*) as cnt FROM ai_decision_memory", conn).iloc[0]['cnt']
-            news_calls = pd.read_sql_query("SELECT COUNT(*) as cnt FROM market_news", conn).iloc[0]['cnt']
-            data['ai_usage'] = {'deepseek': int(ai_calls), 'gemini': int(news_calls)}
+            # 🌟 核心修复：补充拉取真实的 Token 物理审计账单表！
+            try:
+                data['token_ledger'] = pd.read_sql_query("SELECT * FROM ai_token_ledger ORDER BY timestamp ASC", conn)
+            except Exception:
+                data['token_ledger'] = pd.DataFrame()
     except Exception as e:
         st.error(f"数据库读取崩溃: {e}")
     return data
@@ -69,6 +69,7 @@ df_sys = db_data.get('telemetry', pd.DataFrame())
 df_news = db_data.get('news', pd.DataFrame())
 df_accounts = db_data.get('accounts', pd.DataFrame())
 df_funds = db_data.get('funds', pd.DataFrame())
+df_tokens = db_data.get('token_ledger', pd.DataFrame())
 
 # ------------------------------------------
 # 📊 模块 1：绝对净值与水下回撤图 (Underwater Chart)
@@ -223,14 +224,15 @@ if not df_ai.empty:
         reason_en = str(row.get('original_reasoning', '')).strip()
         reason_zh = str(row.get('translated_reasoning', '')).strip()
         
-        # 1. 渲染双语决策逻辑
-        if pd.notna(reason_zh) and reason_zh and reason_zh != "None":
+        # 1. 渲染决策逻辑 (兼容双语与原生中文)
+        if pd.notna(reason_zh) and reason_zh and reason_zh != "None" and reason_zh != "":
             reason_html = (
                 f"<div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: var(--text-color); opacity: 0.75; line-height: 1.4;'>🇺🇸 {reason_en}</div>\n"
                 f"<div style='font-size: 0.95em; color: var(--text-color); opacity: 0.95; border-top: 1px dashed rgba(128,128,128,0.4); padding-top: 6px; line-height: 1.5;'>🇨🇳 {reason_zh}</div>"
             )
         else:
-            reason_html = f"<div style='font-family: monospace; font-size: 0.9em; color: var(--text-color); opacity: 0.75; line-height: 1.4;'>{reason_en}</div>"
+            # 🌟 修复：原生中文决策直接大字号优雅展示，移除 monospace 乱码感
+            reason_html = f"<div style='font-size: 0.95em; color: var(--text-color); opacity: 0.95; line-height: 1.5;'>🇨🇳 {reason_en}</div>"
 
         # 2. 🌟 渲染 RAG 反思结果 (如果存在的话)
         reflection_html = ""
@@ -356,8 +358,6 @@ else:
 # ------------------------------------------
 st.markdown("---")
 st.subheader("🤖 AI 算力与 Token 物理审计账单 (Real Token Ledger)")
-
-df_tokens = db_data.get('token_ledger', pd.DataFrame())
 
 PRICING = {
     "deepseek-chat": {"in": 0.14, "out": 0.28},

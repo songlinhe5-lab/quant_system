@@ -473,7 +473,7 @@ class AIAgentStrategy(BaseComponent):
         """独立运行被唤醒的探员任务"""
         self.is_thinking[symbol] = True
         try:
-            result = await agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session)
+            result = await agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, self.event_bus, "AIAgentStrategy")
                         # 🌟 解析探员返回的意图 (Intent Return)
             if len(result) == 3:
                 name, report, intent = result
@@ -541,7 +541,7 @@ class AIAgentStrategy(BaseComponent):
             return {"action": "HOLD", "reason": "No agents activated", "confidence": 0}
 
         tasks = [
-            agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, self.tool_registry) 
+            agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, self.tool_registry, self.event_bus, "AIAgentStrategy") 
             for agent in active_agents
         ]
         tasks.append(self._retrieve_past_lessons(symbol, json.dumps(features)))
@@ -676,6 +676,17 @@ class AIAgentStrategy(BaseComponent):
                     err = await resp.text()
                     return f'{{"action": "HOLD", "reason": "API Error: {resp.status} - {err}"}}'
                 data = await resp.json()
+                # 🌟 新增：精准捕获 CIO 大脑的算力消耗
+                usage = data.get("usage", {})
+                p_tokens = usage.get("prompt_tokens", 0)
+                c_tokens = usage.get("completion_tokens", 0)
+                if p_tokens > 0 or c_tokens > 0:
+                    from src.plugins.domain_events import AITokenUsageEvent
+                    self.event_bus.publish(AITokenUsageEvent(
+                        timestamp=self.context.now_ts, source_plugin="AIAgentStrategy",
+                        model_name=self.model_name, prompt_tokens=p_tokens,
+                        completion_tokens=c_tokens, total_tokens=p_tokens+c_tokens
+                    ))
                 return data["choices"][0]["message"]["content"].strip()
         except Exception as e:
             err_type = type(e).__name__
@@ -687,7 +698,6 @@ class AIAgentStrategy(BaseComponent):
     async def _process_decision(self, symbol: str, decision: Dict[str, Any], features: Dict[str, Any]):
         action_str = str(decision.get("action", "HOLD")).upper()
         reason = str(decision.get("reason", "No reason provided"))
-        # reason_zh = str(decision.get("reason_zh", ""))
         order_type = str(decision.get("order_type", "MARKET")).upper()
         algo_name = str(decision.get("algo_name", "NONE")).upper()
         
@@ -710,10 +720,8 @@ class AIAgentStrategy(BaseComponent):
             f"🧠 [ 意识流转译 | 标的: {symbol} ]\n"
             f"   ├─ 潜意识置信度: {confidence}%\n"
             f"   ├─ 逻辑推理回放: 「{reason}」\n"
+            f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"
         )
-        # if reason_zh:
-        #     log_msg += f"   ├─ 中文推演同传: 「{reason_zh}」\n"
-        log_msg += f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"
         
         logger.info(log_msg)
         
@@ -741,10 +749,8 @@ class AIAgentStrategy(BaseComponent):
             symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
             aligned_quantity = max(1, round(self.max_position_limit / symbol_lot_size)) * symbol_lot_size
             
-            # 🌟 核心修改：把英文 reason 和中文 reason_zh 一起塞入 rationale 传给总线
             rationale_payload = json.dumps({
                 "reason": decision.get("reason"), 
-                "reason_zh": decision.get("reason_zh", ""), 
                 "features": features
             }, ensure_ascii=False)
             
@@ -773,6 +779,26 @@ class AIAgentStrategy(BaseComponent):
             try:
                 async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     data = await resp.json()
+                    # 🌟 核心新增：捕获 Embedding 向量模型的 Token 消耗
+                    # Gemini 的 Embed API 通常返回 usageMetadata，DeepSeek 则返回 usage
+                    usage = data.get("usageMetadata", data.get("usage", {}))
+                    total_tokens = usage.get("totalTokenCount", usage.get("total_tokens", 0))
+                    
+                    # 兜底算法：如果极个别 API 没返回精确值，按 1 Token ≈ 4 字符粗略估算
+                    if total_tokens == 0:
+                        total_tokens = len(text) // 4
+                        
+                    if total_tokens > 0:
+                        from src.plugins.domain_events import AITokenUsageEvent
+                        self.event_bus.publish(AITokenUsageEvent(
+                            timestamp=self.context.now_ts,
+                            source_plugin="AIAgentStrategy",
+                            model_name="gemini-embedding-001", # 此处可填您配置的 embedding 模型名称
+                            prompt_tokens=total_tokens,
+                            completion_tokens=0,
+                            total_tokens=total_tokens
+                        ))
+                        
                     if 'embedding' in data and 'values' in data['embedding']:
                         return np.array(data['embedding']['values'], dtype=np.float32)
                     elif 'error' in data:

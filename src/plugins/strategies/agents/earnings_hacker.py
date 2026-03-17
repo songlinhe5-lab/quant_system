@@ -50,9 +50,9 @@ class EarningsHackerAgent(BaseAgent):
         )
 
     # 拦截 BaseAgent 的 analyze 返回，注入挂起逻辑
-    async def analyze(self, symbol: str, features: dict, api_url: str, api_key: str, model_name: str, session: Any, tool_registry: Optional[Any] = None) -> tuple:
+    async def analyze(self, symbol: str, features: dict, api_url: str, api_key: str, model_name: str, session: Any, tool_registry: Optional[Any] = None, event_bus: Optional[Any] = None, source_plugin: str = "BaseAgent") -> tuple:
         # 先执行普通的大模型分析
-        name, report = await super().analyze(symbol, features, api_url, api_key, model_name, session, tool_registry)
+        name, report = await super().analyze(symbol, features, api_url, api_key, model_name, session, tool_registry, event_bus, source_plugin)
         
         # 🌟 核心长效追踪逻辑：只要被唤醒或者是初次财报，就给自己定一个 24 小时后的闹钟！
         context_data = features.get("WakeUp_Memory_Context", {})
