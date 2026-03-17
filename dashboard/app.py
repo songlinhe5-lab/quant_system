@@ -549,8 +549,8 @@ st.markdown("---")
 st.subheader("🤖 AI 算力与 Token 物理审计账单 (Real Token Ledger)")
 
 PRICING = {
-    "deepseek-chat": {"in": 0.14, "out": 0.28},
-    "deepseek-reasoner": {"in": 0.55, "out": 2.19},
+    "deepseek-chat": {"in": 0.3, "out": 0.4},
+    "deepseek-reasoner": {"in": 0.3, "out": 0.4},
     "gemini-3.1-flash-lite-preview": {"in": 0.075, "out": 0.30},
     "gemini-1.5-flash": {"in": 0.075, "out": 0.30},
     "gemini-embedding-001": {"in": 0.01, "out": 0.0},

@@ -767,51 +767,58 @@ class AIAgentStrategy(BaseComponent):
         
         logger.info(log_msg)
         
-        if action_str in ["BUY", "SELL"] and confidence >= 70.0:
-            if curr_price <= 0: return
-            curr_price = round(float(curr_price), 3)
-            
-            # 🌟 前置物理拦截：使用动态寻址防范空指针
-            portfolio = self._get_portfolio()
-            if portfolio is None:
-                logger.error(f"🛑 [系统保护] 资管网关服务 (IPortfolioService) 离线，拒绝签发任何 {action_str} 信号！")
-                return
-            
-            # 🌟 运行防线2：信号意向拦截 (依靠规则引擎接管所有的条件计算)
-            now = self.context.now_ts
-            ctx = PreFlightContext(symbol, now, action=action_str, positions=self.positions)
-            for rule in self.pre_signal_rules:
-                rule.evaluate(ctx)
-                if ctx.is_rejected:
-                    logger.info(f"🛑 [策略内务拦截] {symbol} | {ctx.reject_reason}，阻断信号上报总线。")
+        # 🌟 核心升级：拆分判断，增加拦截日志与动态阈值预留
+        base_threshold = 70.0
+        
+        if action_str in ["BUY", "SELL"]:
+            if confidence >= base_threshold:
+                if curr_price <= 0: return
+                curr_price = round(float(curr_price), 3)
+                
+                # 🌟 前置物理拦截：使用动态寻址防范空指针
+                portfolio = self._get_portfolio()
+                if portfolio is None:
+                    logger.error(f"🛑 [系统保护] 资管网关服务 (IPortfolioService) 离线，拒绝签发任何 {action_str} 信号！")
                     return
+                
+                # 🌟 运行防线2：信号意向拦截 (依靠规则引擎接管所有的条件计算)
+                now = self.context.now_ts
+                ctx = PreFlightContext(symbol, now, action=action_str, positions=self.positions)
+                for rule in self.pre_signal_rules:
+                    rule.evaluate(ctx)
+                    if ctx.is_rejected:
+                        logger.info(f"🛑 [策略内务拦截] {symbol} | {ctx.reject_reason}，阻断信号上报总线。")
+                        return
 
-            self.last_signal_time[symbol] = now
-            
-            symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
-            aligned_quantity = max(1, round(self.max_position_limit / symbol_lot_size)) * symbol_lot_size
-            
-            rationale_payload = json.dumps({
-                "reason": decision.get("reason"), 
-                "features": features
-            }, ensure_ascii=False)
-            
-            sig = SignalEvent(
-                timestamp=self.context.now_ts,
-                source_plugin="AIAgentStrategy",
-                symbol=symbol,
-                action=ActionType.BUY if action_str == "BUY" else ActionType.SELL,
-                suggested_quantity=aligned_quantity,
-                confidence_score=confidence,
-                rationale=rationale_payload,
-                price=curr_price,
-                order_type=order_type,
-                limit_price=limit_price if order_type == "LIMIT" and limit_price > 0 else curr_price,
-                algo_name=algo_name,
-                algo_duration=algo_duration
-            )
-            self.event_bus.publish(sig)
-            logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} {order_type} 信号出膛！")
+                self.last_signal_time[symbol] = now
+                
+                symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
+                aligned_quantity = max(1, round(self.max_position_limit / symbol_lot_size)) * symbol_lot_size
+                
+                rationale_payload = json.dumps({
+                    "reason": decision.get("reason"), 
+                    "features": features
+                }, ensure_ascii=False)
+                
+                sig = SignalEvent(
+                    timestamp=self.context.now_ts,
+                    source_plugin="AIAgentStrategy",
+                    symbol=symbol,
+                    action=ActionType.BUY if action_str == "BUY" else ActionType.SELL,
+                    suggested_quantity=aligned_quantity,
+                    confidence_score=confidence,
+                    rationale=rationale_payload,
+                    price=curr_price,
+                    order_type=order_type,
+                    limit_price=limit_price if order_type == "LIMIT" and limit_price > 0 else curr_price,
+                    algo_name=algo_name,
+                    algo_duration=algo_duration
+                )
+                self.event_bus.publish(sig)
+                logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} {order_type} 信号出膛！")
+            else:
+                # 🛡️ 新增：潜意识拦截日志
+                logger.info(f"🛡️ [大脑静默拦截] {symbol} {action_str} 意图被否决: 当前置信度 {confidence}% 未达到发射阈值 {base_threshold}%。")
     
     async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
         if not self.gemini_api_key: return None
