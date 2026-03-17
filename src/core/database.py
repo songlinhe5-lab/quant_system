@@ -212,6 +212,22 @@ class DatabaseManager:
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
+                
+                # ==================================================
+                # 🤖 5. AI 算力与 Token 精确审计表 (新增)
+                # ==================================================
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS ai_token_ledger (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp REAL NOT NULL,
+                        source_plugin TEXT NOT NULL,
+                        model_name TEXT NOT NULL,
+                        prompt_tokens INTEGER DEFAULT 0,
+                        completion_tokens INTEGER DEFAULT 0,
+                        total_tokens INTEGER DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
 
                 await db.commit()
                 logger.debug("✅ 数据库 V6.5 核心表结构核对/初始化完成！")
@@ -569,6 +585,32 @@ class DatabaseManager:
                 await db.commit()
             return True
         except Exception:
+            return False
+        
+    async def insert_ai_token_usage(self, data: Dict[str, Any]) -> bool:
+        """🌟 新增：物理落盘真实 Token 消耗"""
+        sql = """
+            INSERT INTO ai_token_ledger 
+            (timestamp, source_plugin, model_name, prompt_tokens, completion_tokens, total_tokens)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (
+                    float(data.get('timestamp', 0.0)), str(data.get('source_plugin', '')),
+                    str(data.get('model_name', '')), int(data.get('prompt_tokens', 0)),
+                    int(data.get('completion_tokens', 0)), int(data.get('total_tokens', 0))
+                ))
+                await db.commit()
+            return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                await self.init_tables()
+            else:
+                logger.error(f"❌ 数据库操作拒绝 [insert_ai_token_usage]: {e}")
+            return False
+        except Exception as e:
+            logger.error(f"❌ 写入 AI Token 账本失败: {e}")
             return False
 
     # ==========================================

@@ -11,7 +11,7 @@ import pytz
 from src.plugins.providers.market.clients.finnhub_news_client import FinnhubNewsClient
 from src.plugins.providers.market.parsers.finnhub_news_parser import FinnhubNewsParser
 from src.core.component import BaseComponent
-from src.plugins.domain_events import NewsEvent
+from src.plugins.domain_events import AITokenUsageEvent, NewsEvent
 from src.core.models import ProviderStatusEvent, ConnectionStatus
 
 logger = logging.getLogger("FinnhubNewsProvider")
@@ -129,7 +129,9 @@ class FinnhubNewsProvider(BaseComponent):
         timeout = aiohttp.ClientTimeout(total=10)
 
         if self.gemini_api_key:
-            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
+            # 🌟 核心改进：支持指定模型名称，比如 gemini-3.1-flash-lite
+            gemini_model = self.context.config.get("plugin_configs", {}).get("FinnhubNewsProvider", {}).get("gemini_model", "gemini-3.1-flash-lite")
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={self.gemini_api_key}"
             gemini_payload = {
                 "contents": [{"parts": [{"text": f"System Instruction: {system_prompt}\n\nNews to process:\n{user_text}"}]}],
                 "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
@@ -138,6 +140,17 @@ class FinnhubNewsProvider(BaseComponent):
                 async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         data = await resp.json()
+                                                # 🌟 核心捕获：记录 Gemini Token 消耗
+                        usage = data.get("usageMetadata", {})
+                        prompt_tokens = usage.get("promptTokenCount", 0)
+                        completion_tokens = usage.get("candidatesTokenCount", 0)
+                        if prompt_tokens > 0 or completion_tokens > 0:
+                            self.event_bus.publish(AITokenUsageEvent(
+                                timestamp=self.context.now_ts, source_plugin=self.plugin_id,
+                                model_name=gemini_model, prompt_tokens=prompt_tokens,
+                                completion_tokens=completion_tokens, total_tokens=usage.get("totalTokenCount", prompt_tokens+completion_tokens)
+                            ))
+                            
                         candidates = data.get("candidates", [])
                         if candidates:
                             res_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
@@ -159,6 +172,18 @@ class FinnhubNewsProvider(BaseComponent):
                 async with session.post(self.llm_api_url, headers=headers, json=ds_payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         data = await resp.json()
+                        
+                        # 🌟 核心捕获：记录兜底模型 DeepSeek 的 Token 消耗
+                        usage = data.get("usage", {})
+                        prompt_tokens = usage.get("prompt_tokens", 0)
+                        completion_tokens = usage.get("completion_tokens", 0)
+                        if prompt_tokens > 0 or completion_tokens > 0:
+                            self.event_bus.publish(AITokenUsageEvent(
+                                timestamp=self.context.now_ts, source_plugin=self.plugin_id,
+                                model_name="deepseek-chat", prompt_tokens=prompt_tokens,
+                                completion_tokens=completion_tokens, total_tokens=prompt_tokens+completion_tokens
+                            ))
+                            
                         res_text = data["choices"][0]["message"]["content"].strip()
                         res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
                         return res_json.get("title", title), res_json.get("content", content), float(res_json.get("sentiment_score", 0.0))

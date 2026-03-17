@@ -292,46 +292,55 @@ ds_calls = ai_usage.get('deepseek', 0)
 gemini_calls = ai_usage.get('gemini', 0)
 
 # 💡 估算基准与定价 (基于 1M Tokens)
-# 1. DeepSeek-Chat (多智能体内阁会议 + Tool Calling)
-DS_IN_PER_CALL = 3500   # 大量的历史特征与系统 Prompt
-DS_OUT_PER_CALL = 300   # JSON 格式结论
-DS_IN_PRICE = 0.14      # 每百万 Tokens 输入价格 (USD)
-DS_OUT_PRICE = 0.28     # 每百万 Tokens 输出价格 (USD)
+DS_IN_PER_CALL = 3500   
+DS_OUT_PER_CALL_BASE = 300   # 原生 JSON 推理输出
+DS_OUT_PER_CALL_TRANS = 200  # 🌟 顺手翻译 (translated_reasoning) 带来的额外输出 Token
+DS_IN_PRICE = 0.14      
+DS_OUT_PRICE = 0.28     
 
-# 2. Gemini-1.5-Flash (新闻极速汉化与情绪打分)
-GEM_IN_PER_CALL = 600   # 单条新闻原文
-GEM_OUT_PER_CALL = 400  # 中文译文 + JSON 极性分
-GEM_IN_PRICE = 0.075    # 每百万 Tokens 输入价格 (USD)
-GEM_OUT_PRICE = 0.30    # 每百万 Tokens 输出价格 (USD)
+GEM_IN_PER_CALL = 600   
+GEM_OUT_PER_CALL = 400  
+GEM_IN_PRICE = 0.075    
+GEM_OUT_PRICE = 0.30    
 
-# 算力换算
+# DeepSeek 费用拆解：推理 vs 翻译
 ds_in_tokens = ds_calls * DS_IN_PER_CALL
-ds_out_tokens = ds_calls * DS_OUT_PER_CALL
-ds_cost = (ds_in_tokens / 1e6 * DS_IN_PRICE) + (ds_out_tokens / 1e6 * DS_OUT_PRICE)
+ds_out_tokens_base = ds_calls * DS_OUT_PER_CALL_BASE
+ds_out_tokens_trans = ds_calls * DS_OUT_PER_CALL_TRANS
 
+ds_cost_base = (ds_in_tokens / 1e6 * DS_IN_PRICE) + (ds_out_tokens_base / 1e6 * DS_OUT_PRICE)
+ds_cost_trans = (ds_out_tokens_trans / 1e6 * DS_OUT_PRICE) # 翻译无额外输入成本，仅增加输出成本
+ds_total_cost = ds_cost_base + ds_cost_trans
+
+# Gemini 费用
 gem_in_tokens = gemini_calls * GEM_IN_PER_CALL
 gem_out_tokens = gemini_calls * GEM_OUT_PER_CALL
 gem_cost = (gem_in_tokens / 1e6 * GEM_IN_PRICE) + (gem_out_tokens / 1e6 * GEM_OUT_PRICE)
 
-total_cost = ds_cost + gem_cost
-total_tokens = ds_in_tokens + ds_out_tokens + gem_in_tokens + gem_out_tokens
+total_cost = ds_total_cost + gem_cost
+total_tokens = ds_in_tokens + ds_out_tokens_base + ds_out_tokens_trans + gem_in_tokens + gem_out_tokens
 
-# 顶层核算卡片
 t1, t2, t3, t4 = st.columns(4)
 t1.metric("TOTAL AI CALLS", f"{ds_calls + gemini_calls} 次", "DeepSeek + Gemini")
 t2.metric("TOTAL TOKENS (Est.)", f"{total_tokens / 1000:.1f} k", "Input + Output")
 t3.metric("TOTAL API COST", f"$ {total_cost:.4f}", "预估总费用 (USD)", delta_color="inverse")
-t4.metric("DEEPSEEK COST", f"$ {ds_cost:.4f}", f"{ds_calls} 次内阁会议", delta_color="inverse")
+t4.metric("DEEPSEEK COST", f"$ {ds_total_cost:.4f}", f"{ds_calls} 次内阁会议", delta_color="inverse")
 
-# 详细账单表格
 st.markdown("##### 🔌 各渠道算力与费用明细")
 cost_data = [
     {
-        "驱动引擎 (Provider)": "🧠 DeepSeek-Chat (决策大脑)", 
+        "驱动引擎 (Provider)": "🧠 DeepSeek-Chat (决策大脑-核心推理)", 
         "调用总次数": ds_calls, 
         "输入 Tokens (Est.)": f"{ds_in_tokens:,}", 
-        "输出 Tokens (Est.)": f"{ds_out_tokens:,}", 
-        "预估账单 (USD)": f"${ds_cost:.4f}"
+        "输出 Tokens (Est.)": f"{ds_out_tokens_base:,}", 
+        "预估账单 (USD)": f"${ds_cost_base:.4f}"
+    },
+    {
+        "驱动引擎 (Provider)": "🧠 DeepSeek-Chat (决策大脑-双语翻译)", 
+        "调用总次数": ds_calls, 
+        "输入 Tokens (Est.)": "0 (随同推理输入)", 
+        "输出 Tokens (Est.)": f"{ds_out_tokens_trans:,}", 
+        "预估账单 (USD)": f"${ds_cost_trans:.4f}"
     },
     {
         "驱动引擎 (Provider)": "⚡ Gemini-1.5-Flash (情报翻译)", 

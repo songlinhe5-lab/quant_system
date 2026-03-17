@@ -252,3 +252,13 @@ class MarginRatioSyncRequestEvent(BaseEvent):
 @dataclass(kw_only=True)
 class MarginRatioSyncEvent(BaseEvent):
     rates: List[Dict[str, Any]]
+    
+# ==========================================
+# 🤖 AI 算力与 Token 物理审计事件 (新增)
+# ==========================================
+@dataclass(kw_only=True)
+class AITokenUsageEvent(BaseEvent):
+    model_name: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int

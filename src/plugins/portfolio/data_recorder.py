@@ -7,12 +7,12 @@ from src.core.component import BaseComponent
 
 # 🌟 核心引擎事件：底层的绝对真理与物理状态
 from src.core.models import (
-    SignalEvent, FillEvent, AccountSyncEvent, PositionSyncEvent
+    OrderEvent, SignalEvent, FillEvent, AccountSyncEvent, PositionSyncEvent
 )
 
 # 🌟 业务领域事件：微服务 RPC 通信
 from src.plugins.domain_events import (
-    CashFlowSyncEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent  
+    AITokenUsageEvent, CashFlowSyncEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent  
 )
 
 from src.core.database import DatabaseManager
@@ -39,6 +39,7 @@ class DataRecorder(BaseComponent):
         
         # 1. 订阅时序流事件 (Stream - 写入)
         self.event_bus.subscribe(SignalEvent, self.on_signal)
+        self.event_bus.subscribe(OrderEvent, self.on_order)               # 🌟 新增：监听订单生成以捕获血缘
         self.event_bus.subscribe(FillEvent, self.on_fill)
         self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_snapshot)
         
@@ -51,6 +52,7 @@ class DataRecorder(BaseComponent):
         self.event_bus.subscribe(NewsEvent, self.on_news) # 🌟 订阅情报流落盘
         
         self.event_bus.subscribe(SystemTelemetryEvent, self.on_telemetry) # 🖥️ 订阅硬件监控流
+        self.event_bus.subscribe(AITokenUsageEvent, self.on_token_usage)  # 🌟 新增监听
         
         # 🌟 3. 挂载 V6.5 专属财务与风控监听器
         self.event_bus.subscribe(CashFlowSyncEvent, self.on_cashflow_sync)
@@ -179,6 +181,11 @@ class DataRecorder(BaseComponent):
                 
         except Exception as e:
             logger.debug(f"记录 AI 信号异常: {e}")
+            
+    async def on_order(self, event: OrderEvent):
+        """🌟 新增：拦截订单生成事件，建立 order_id -> signal_id 的血缘映射"""
+        if event.event_id and event.signal_id:
+            self._order_to_signal[event.event_id] = event.signal_id
 
     # ==========================================
     # 🧾 记录真实成交凭证 (Stream)
@@ -232,6 +239,21 @@ class DataRecorder(BaseComponent):
                 
         except Exception as e:
             logger.error(f"❌ [数据刻录] 记录 Snapshot 失败: {e}", exc_info=True)
+    
+    async def on_token_usage(self, event: AITokenUsageEvent):
+        """🌟 新增：记录真实 Token 审计开销"""
+        try:
+            data = {
+                "timestamp": event.timestamp,
+                "source_plugin": event.source_plugin,
+                "model_name": event.model_name,
+                "prompt_tokens": event.prompt_tokens,
+                "completion_tokens": event.completion_tokens,
+                "total_tokens": event.total_tokens
+            }
+            await self.db_manager.insert_ai_token_usage(data)
+        except Exception as e:
+            logger.debug(f"落盘 Token 开销异常: {e}")
             
     # ==========================================
     # 🏦 V6.5 新增风控与财务路由处理器
