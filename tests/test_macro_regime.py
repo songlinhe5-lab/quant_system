@@ -8,9 +8,10 @@ async def test_math_regime_evaluator_bear_crash():
     """
     evaluator = MathRegimeEvaluator()
     
-    # 模拟特征：VIX 高达 35，大盘破位向下
+    # 🌟 核心修复：为数学规则匹配所需的完整计算条件
+    # SPY MA5 必须真实跌穿 MA20，否则引擎无法认同崩盘
     features = {
-        "US.SPY": {"Trend_Status": "DOWN_TREND"},
+        "US.SPY": {"Trend_Status": "DOWN_TREND", "MA5": 90.0, "MA20": 100.0},
         "US.^VIX": {"current_price": 35.0}
     }
     

@@ -38,9 +38,14 @@ async def test_api_latency_ema_calculation(monitor_engine):
     # 模拟系统的绝对现在时间
     test_clock = MockClock(1000.5)
     monitor_engine.context.clock = test_clock
-    
-    # 模拟一个迟到了 0.5 秒的 Tick
-    tick1 = TickEvent(entity=StockEntity(symbol="US.AAPL", price=150, volume=10, timestamp=1000.0))
+    # 🌟 核心修复：必须模拟从流媒体源 (Finnhub) 发来的 Tick，否则计算将会被拦截剔除
+    tick1 = TickEvent(
+        timestamp=1000.5,
+        source_plugin="FinnhubMarketProvider",
+        entity=StockEntity(
+        symbol="US.AAPL", price=150, volume=10, timestamp=1000.0, engine="Finnhub"
+        )
+    ) 
     await monitor_engine._on_tick_for_latency(tick1)
     
     # 首次计算: 0.0 * 0.8 + 0.5 * 0.2 = 0.1
@@ -48,7 +53,11 @@ async def test_api_latency_ema_calculation(monitor_engine):
     
     # 模拟第二个迟到了 1.0 秒的 Tick (此时 now_ts = 1001.0, tick = 1000.0)
     test_clock.ts = 1001.0
-    tick2 = TickEvent(entity=StockEntity(symbol="US.AAPL", price=151, volume=10, timestamp=1000.0))
+    tick2 = TickEvent(
+        timestamp=1001.0,
+        source_plugin="FinnhubMarketProvider",
+        entity=StockEntity(symbol="US.AAPL", price=151, volume=10, timestamp=1000.0, engine="Finnhub")
+    )
     await monitor_engine._on_tick_for_latency(tick2)
     
     # 第二次计算: 0.1 * 0.8 + 1.0 * 0.2 = 0.08 + 0.20 = 0.28

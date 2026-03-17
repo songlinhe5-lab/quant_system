@@ -209,6 +209,9 @@ class DatabaseManager:
                         ram_usage REAL NOT NULL,
                         api_latency REAL NOT NULL,
                         event_queue_size INTEGER NOT NULL,
+                        disk_usage REAL,       
+                        active_tasks INTEGER,  
+                        uptime_sec REAL,       
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
@@ -495,8 +498,8 @@ class DatabaseManager:
     async def insert_ai_memory(self, memory_data: Dict[str, Any]) -> bool:
         sql = """
             INSERT OR IGNORE INTO ai_decision_memory 
-            (event_id, symbol, action, confidence, original_reasoning, translated_reasoning, features_json, lesson_extracted, lesson_embedding, pnl_percentage)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (event_id, symbol, action, confidence, original_reasoning, features_json, lesson_extracted, lesson_embedding, pnl_percentage)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         try:
             features = memory_data.get('features', {})
@@ -507,7 +510,6 @@ class DatabaseManager:
                     str(memory_data.get('event_id')), str(memory_data.get('symbol')), str(memory_data.get('action')),
                     float(memory_data.get('confidence', 0.0)), 
                     str(memory_data.get('reasoning', '')), 
-                    str(memory_data.get('translated_reasoning', '')), # 🌟 新增写入翻译字段
                     features_json, 
                     str(memory_data.get('lesson_extracted', '')), str(memory_data.get('lesson_embedding', '')), 
                     float(memory_data.get('pnl_percentage', 0.0))

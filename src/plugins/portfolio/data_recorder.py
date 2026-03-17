@@ -7,7 +7,7 @@ from src.core.component import BaseComponent
 
 # 🌟 核心引擎事件：底层的绝对真理与物理状态
 from src.core.models import (
-    OrderEvent, SignalEvent, FillEvent, AccountSyncEvent, PositionSyncEvent
+    AIDecisionEvent, OrderEvent, SignalEvent, FillEvent, AccountSyncEvent, PositionSyncEvent
 )
 
 # 🌟 业务领域事件：微服务 RPC 通信
@@ -40,6 +40,7 @@ class DataRecorder(BaseComponent):
         
         # 1. 订阅时序流事件 (Stream - 写入)
         self.event_bus.subscribe(SignalEvent, self.on_signal)
+        self.event_bus.subscribe(AIDecisionEvent, self.on_ai_decision)
         self.event_bus.subscribe(OrderEvent, self.on_order)               # 🌟 新增：监听订单生成以捕获血缘
         self.event_bus.subscribe(FillEvent, self.on_fill)
         self.event_bus.subscribe(PortfolioSnapshotEvent, self.on_snapshot)
@@ -175,8 +176,7 @@ class DataRecorder(BaseComponent):
                 "symbol": event.symbol,
                 "action": event.action.name,
                 "confidence": event.confidence_score,
-                "reasoning": rationale_data.get("reason", ""),
-                "translated_reasoning": rationale_data.get("reason_zh", ""),
+                "original_reasoning": rationale_data.get("reason", ""),
                 "features": rationale_data.get("features", {})
             }
             
@@ -186,6 +186,22 @@ class DataRecorder(BaseComponent):
                 
         except Exception as e:
             logger.debug(f"记录 AI 信号异常: {e}")
+            
+    async def on_ai_decision(self, event: AIDecisionEvent):
+        """拦截大脑决策，刻录至 SQLite 形成海马体记忆"""
+        # 将面向对象的 Event 解构为底层数据库需要的字典 (Dictionary) 格式
+        memory_data = {
+            "event_id": event.event_id,
+            "source_plugin": event.source_plugin,
+            "symbol": event.symbol,
+            "action": event.action,
+            "confidence": event.confidence,
+            "original_reasoning": event.original_reasoning,
+            "features_json": event.features_json,
+            "timestamp": event.timestamp
+        }
+        # 呼叫底层的数据库管家进行物理写入
+        await self.db_manager.insert_ai_memory(memory_data)
             
     async def on_order(self, event: OrderEvent):
         """🌟 新增：拦截订单生成事件，建立 order_id -> signal_id 的血缘映射"""
@@ -244,7 +260,7 @@ class DataRecorder(BaseComponent):
                 
         except Exception as e:
             logger.error(f"❌ [数据刻录] 记录 Snapshot 失败: {e}", exc_info=True)
-    
+            
     async def on_token_usage(self, event: AITokenUsageEvent):
         """🌟 新增：记录真实 Token 审计开销"""
         try:

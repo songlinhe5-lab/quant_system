@@ -1,3 +1,4 @@
+import json
 import logging
 import inspect
 from abc import ABC, abstractmethod
@@ -91,7 +92,8 @@ class ToolRegistry:
             logger.info(f"⚙️ [Tool Execution] 探员正在使用武器: {tool_name} | 参数: {arguments}")
             # 框架占位：执行具体逻辑
             result = await tool.execute(**arguments)
-            return str(result)
+            # 🌟 融合版核心优化：强制转化为标准 JSON 字符串，防止 Python 的单引号引发大模型幻觉
+            return json.dumps(result, ensure_ascii=False)
             
         except Exception as e:
             error_msg = f"❌ [Tool Error] {tool_name} 执行崩溃: {e}"

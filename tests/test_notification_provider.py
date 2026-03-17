@@ -3,7 +3,8 @@ import asyncio
 import aiohttp
 from unittest.mock import AsyncMock, mock_open, patch
 
-from src.core.models import FillEvent, NotificationEvent, ActionType
+from src.plugins.domain_events import NotificationEvent
+from src.core.models import FillEvent, ActionType
 from src.plugins.providers.notification_provider import NotificationProvider
 
 # ==========================================

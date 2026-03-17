@@ -370,6 +370,8 @@ class FutuBroker(BaseComponent):
                     stock_sim_df = valid_df[valid_df['sim_acc_type'] == 1]
                     if not stock_sim_df.empty:
                         valid_df = stock_sim_df
+                    logger.debug(f"🔍 模拟盘账户筛选: 从 {len(env_df)} 个账户中筛选出 {valid_df['sim_acc_type']} 个股票账户")
+                    logger.debug(f"🔍 模拟盘账户筛选: 从 {len(env_df)} 个账户中筛选出 {len(stock_sim_df)} 个股票账户")
                 
                 # 如果仍有多个匹配 (比如实盘或环境未过滤干净)，尝试按市场权限再缩小范围
                 if len(valid_df) > 1:

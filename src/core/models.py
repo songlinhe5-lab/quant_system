@@ -183,3 +183,12 @@ class ProviderStatusEvent(BaseEvent):
     provider_name: str
     status: ConnectionStatus
     message: str = ""
+    
+@dataclass(kw_only=True)
+class AIDecisionEvent(BaseEvent):
+    """AI 决策记忆事件（海马体专属）"""
+    symbol: str               # 交易标的 (如 "US.AAPL")
+    action: str               # 决策方向 (如 "BUY", "SELL", "HOLD")
+    confidence: float         # 决策置信度 (如 85.0)
+    original_reasoning: str   # AI 原生输出的推理逻辑 (原生中文/英文)
+    features_json: str        # 决策瞬间的量价特征与上下文环境 (JSON字符串)

@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 # 💡 探员与特征引擎
+from src.plugins.strategies.strategy_executor import StrategyExecutor
 from src.plugins.tools.deep_research import EarningsConsensusTool, LocalResearchTool
 from src.plugins.tools.narrative import SectorHeatmapTool
 from src.plugins.tools.smart_money import InsiderTradingTool
@@ -44,12 +45,14 @@ logger = logging.getLogger("AIAgentStrategy")
 
 class AIAgentStrategy(BaseComponent):
     """
-    赛博华尔街战略指挥部 (v3.0 - 依赖倒置 & 黑板直读版)
+    赛博华尔街战略指挥部 (v5.5 - 终端双语回放版)
     架构：Tick闪电驱动 + 异步多智能体集群 + 幕僚长动态路由
     特性：
-    彻底剥离自身记账逻辑，决策瞬间穿透抽象接口 (IPortfolioService) 获取全域聚合状态。
-    利用统一风控引擎协议，前置阻挡无效推理，彻底告别硬编码的 if-else 防线。
-    🌟 具备历史数据瞬间冷启动能力。
+    1. 🌟 [冷启动对齐屏障] 严格等待宏观气象站的第一帧天气预报，避免 AI 瞎眼撞车。
+    2. 🛡️ [拦截矩阵] 三道防线前置过滤，极致节省 Token 并规避 AI 持仓幻觉。
+    3. 🛠️ [原子工具] 赋予探员 Function Calling 能力，主动侦察研报与聪明钱。
+    4. 🌍 [宏观自适应] 决策逻辑随 VIX/SPY 气象实时漂移。
+    5. 🀄 [同传翻译日志] 在控制台提供极致的沉浸式双语监控体验。
     """
     
     def on_init(self) -> None:
@@ -472,30 +475,31 @@ class AIAgentStrategy(BaseComponent):
     async def _think_and_act_standalone(self, agent, symbol: str, features: Dict[str, Any]):
         """独立运行被唤醒的探员任务"""
         self.is_thinking[symbol] = True
-        # 构造委托给 Agent 的计费闭包回调
-        def track_tokens(p_tokens: int, c_tokens: int, model: str):
-            self._record_token_usage(agent.name, model, p_tokens, c_tokens)
+        if self.session is None:
+            logger.error("🚨 HTTP 会话未初始化，无法执行探员任务！")
+            self.is_thinking[symbol] = False
+            return
         try:
-            result = await agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, tool_registry=self.tool_registry, token_tracker=track_tokens)
+            # 🌟 同步替换
+            res = await StrategyExecutor.run_agent(
+                agent=agent,
+                symbol=symbol,
+                features=features,
+                api_url=self.api_url,
+                api_key=self.api_key,
+                model_name=self.model_name,
+                session=self.session,
+                tool_registry=self.tool_registry,
+                token_tracker=lambda p, c, m: getattr(self, "_record_token_usage", lambda *args: None)(agent.name, m, p, c)
+            )
+            logger.info(f"📝 [{agent.name}] 跨周期报告: {res[1]}")
             # 🌟 解析探员返回的意图 (Intent Return)
-            if len(result) == 3:
-                name, report, intent = result
-                if intent and intent.get("action") == "SCHEDULE_WAKEUP":
-                    req_event = TaskScheduleRequestEvent(
-                        timestamp=self.context.now_ts,
-                        source_plugin="AIAgentStrategy",
-                        agent_name=name,
-                        symbol=symbol,
-                        delay_seconds=intent.get("delay_seconds", 86400),
-                        context_data=intent.get("context_data", {})
-                    )
-                    self.event_bus.publish(req_event)
-            else:
-                name, report = result
-
-            logger.info(f"📝 [{name}] 跨周期追踪报告生成完毕:\n{report}")
-            
-            # TODO: 后续在这里可以让 CIO 直接基于这份长线追踪报告拍板交易信号
+            if len(res) == 3 and res[2] and res[2].get("action") == "SCHEDULE_WAKEUP":
+                self.event_bus.publish(TaskScheduleRequestEvent(
+                    timestamp=self.context.now_ts, source_plugin="AIAgentStrategy",
+                    agent_name=agent.name, symbol=symbol,
+                    delay_seconds=res[2]["delay_seconds"], context_data=res[2]["context_data"]
+                ))
         except Exception as e:
             logger.error(f"❌ 独立唤醒任务崩溃 ({symbol}): {e}", exc_info=True)
         finally:
@@ -535,16 +539,28 @@ class AIAgentStrategy(BaseComponent):
             self.is_thinking[symbol] = False 
 
     async def _conduct_swarm_meeting(self, symbol: str, features: dict) -> dict:
+        if self.session is None:
+            logger.error("🚨 HTTP 会话未初始化，无法执行探员任务！")
+            return {"action": "HOLD", "reason": "HTTP session not initialized"}
         active_agents = [a for a in self.agents if a.should_wake_up(symbol, features)]
-        agent_names = [a.name for a in active_agents]
-        logger.info(f"👔 [幕僚长调度] {symbol} 触发唤醒序列，参会专家: {agent_names}")
-        
         if not active_agents:
             logger.warning(f"⚠️ [{symbol}] 没有专家接单，会议强制流会。")
-            return {"action": "HOLD", "reason": "No agents activated", "confidence": 0}
+            return {"action": "HOLD", "reason": "No agent awakened"}
 
-        tasks = [
-            agent.analyze(symbol, features, self.api_url, self.api_key, self.model_name, self.session, self.tool_registry, self.event_bus, "AIAgentStrategy") 
+        # 🌟 核心替换：使用 StrategyExecutor 执行器统一调度，解耦基类
+        tasks: List[Any] = [
+            StrategyExecutor.run_agent(
+                agent=agent,
+                symbol=symbol,
+                features=features,
+                api_url=self.api_url,
+                api_key=self.api_key,
+                model_name=self.model_name,
+                session=self.session,
+                tool_registry=self.tool_registry,
+                # getattr 保护防崩溃，完美适配您的审计账单功能
+                token_tracker=lambda p, c, m, a=agent: getattr(self, "_record_token_usage", lambda *args: None)(a.name, m, p, c)
+            )
             for agent in active_agents
         ]
         tasks.append(self._retrieve_past_lessons(symbol, json.dumps(features)))

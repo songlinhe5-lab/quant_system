@@ -20,24 +20,30 @@ async def futu_broker(event_bus, system_context):
     broker = FutuBroker(event_bus=event_bus, context=system_context)
     broker.on_init()
     
+    # 🌟 关键：不要在 on_init 里获取 loop，要在 fixture 里显式绑定当前测试的 running_loop
+    broker.loop = asyncio.get_running_loop()
+    
     with patch.object(broker, '_init_futu_contexts'):
         def create_safe_mock_ctx():
             m = MagicMock()
             # 预设所有返回 RetCode, Data 结构的接口
             empty_df = pd.DataFrame()
-            m.get_acc_list.return_value = (0, pd.DataFrame([{'acc_id': '12345'}]))
+            # 🌟 核心修复：为单测环境补齐富途 SDK 的关键必填字段，防止 Pandas 读取空列报 KeyError
+            m.get_acc_list.return_value = (0, pd.DataFrame([{
+                'acc_id': '12345', 
+                'trd_env': 'SIMULATE', 
+                'sim_acc_type': 'STOCK',
+                'trdmarket_auth': 'HK,US'
+            }]))
             m.accinfo_query.return_value = (0, empty_df)
-            m.order_list_query.return_value = (0, empty_df)
             m.position_list_query.return_value = (0, empty_df)
             m.place_order.return_value = (0, empty_df)
-            m.unlock_trade.return_value = (0, empty_df)
             return m
 
         broker.trd_ctxs = {
             "HK": create_safe_mock_ctx(),
             "US": create_safe_mock_ctx()
         }
-        broker.loop = asyncio.get_running_loop()
         await broker.startup()
         
     yield broker
