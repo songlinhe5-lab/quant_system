@@ -573,14 +573,19 @@ class DatabaseManager:
     async def insert_system_telemetry(self, data: Dict[str, Any]) -> bool:
         sql = """
             INSERT INTO system_telemetry 
-            (timestamp, cpu_usage, ram_usage, api_latency, event_queue_size)
-            VALUES (?, ?, ?, ?, ?)
+            (timestamp, cpu_usage, ram_usage, api_latency, event_queue_size, disk_usage, active_tasks, uptime_sec)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute(sql, (
-                    float(data.get('timestamp', 0.0)), float(data.get('cpu_usage', 0.0)), float(data.get('ram_usage', 0.0)),
-                    float(data.get('api_latency', 0.0)), int(data.get('event_queue_size', 0))
+                    float(data.get('timestamp', 0.0)), float(data.get('cpu_usage', 0.0)), 
+                    float(data.get('ram_usage', 0.0)),
+                    float(data.get('api_latency', 0.0)), 
+                    int(data.get('event_queue_size', 0)),
+                    float(data.get('disk_usage', 0.0)),     # 🌟 写入磁盘率
+                    int(data.get('active_tasks', 0)),       # 🌟 写入协程数
+                    float(data.get('uptime_sec', 0.0))      # 🌟 写入运行时长
                 ))
                 await db.commit()
             return True

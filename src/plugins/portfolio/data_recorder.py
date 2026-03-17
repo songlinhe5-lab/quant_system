@@ -88,7 +88,10 @@ class DataRecorder(BaseComponent):
                 "cpu_usage": event.cpu_usage,
                 "ram_usage": event.ram_usage,
                 "api_latency": event.api_latency,
-                "event_queue_size": event.event_queue_size
+                "event_queue_size": event.event_queue_size,
+                "disk_usage": getattr(event, 'disk_usage', 0.0),    # 🌟 提取新指标
+                "active_tasks": getattr(event, 'active_tasks', 0),  # 🌟 提取新指标
+                "uptime_sec": getattr(event, 'uptime_sec', 0.0)     # 🌟 提取新指标
             }
             await self.db_manager.insert_system_telemetry(data)
         except Exception:

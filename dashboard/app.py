@@ -104,7 +104,14 @@ if not df_hist.empty:
         sell_trades = df_trades[df_trades['action'] == 'SELL']
         c3.metric("TOTAL TRADES", f"{len(df_trades)} 笔", f"买: {len(buy_trades)} | 卖: {len(sell_trades)}")
         
-    c4.metric("SYSTEM UPTIME", "🟢 ONLINE", "稳定运行中")
+    uptime_str = "🟢 ONLINE"
+    if not df_sys.empty and 'uptime_sec' in df_sys.columns:
+        uptime_sec = df_sys['uptime_sec'].iloc[-1]
+        if uptime_sec > 0:
+            days, remainder = divmod(uptime_sec, 86400)
+            hours, _ = divmod(remainder, 3600)
+            uptime_str = f"🟢 运行 {int(days)}天 {int(hours)}时"
+    c4.metric("SYSTEM UPTIME", uptime_str, "稳定运行中")
     
     # ------------------------------------------
     # 🏦 模块 1.5：子账户资金矩阵 (Account Matrix)
@@ -220,19 +227,34 @@ st.subheader("🖥️ 底层物理网关遥测 (System Observability)")
 if not df_sys.empty:
     df_sys['datetime'] = pd.to_datetime(df_sys['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
     
-    fig_sys = make_subplots(rows=1, cols=3, subplot_titles=("<b>CPU/RAM 负载 (%)</b>", "<b>API 网络滑点 (ms)</b>", "<b>EventBus 总线积压</b>"))
+    # 🌟 核心修复：消除因为新增字段带来的历史空值断层
+    for col in ['disk_usage', 'active_tasks', 'uptime_sec']:
+        if col in df_sys.columns:
+            # 使用向后填充 bfill 铺平旧数据的空缺，确保折线连续
+            df_sys[col] = df_sys[col].bfill().fillna(0)
     
-    # CPU & RAM
+    fig_sys = make_subplots(rows=1, cols=3, subplot_titles=("<b>资源负载 (%)</b>", "<b>API 网络滑点 (ms)</b>", "<b>E事件队列与线程</b>"))
+    
+    # CPU & RAM & Disk
     fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['cpu_usage'], name='CPU', line=dict(color='#3B82F6')), row=1, col=1)
     fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['ram_usage'], name='RAM', line=dict(color='#8B5CF6')), row=1, col=1)
+    if 'disk_usage' in df_sys.columns:
+        fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['disk_usage'], name='Disk', line=dict(color='#EF4444', dash='dot')), row=1, col=1)
     
     # Latency
     fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['api_latency'] * 1000, name='Latency', fill='tozeroy', line=dict(color='#10B981')), row=1, col=2)
     
-    # Queue
+    # Queue & Tasks
     fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['event_queue_size'], name='Queue Size', fill='tozeroy', line=dict(color='#F59E0B')), row=1, col=3)
+    if 'active_tasks' in df_sys.columns:
+        fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['active_tasks'], name='Active Tasks', line=dict(color='#EC4899')), row=1, col=3)
     
-    fig_sys.update_layout(height=350, margin=dict(l=0, r=0, t=30, b=0), showlegend=False)
+    # 🌟 优化视觉：开启 Legend 并置于顶部，不再瞎猜哪条线是谁
+    fig_sys.update_layout(
+        height=380, margin=dict(l=0, r=0, t=60, b=0), 
+        showlegend=True, 
+        legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="center", x=0.5)
+    )
     fig_sys.update_yaxes(range=[0, 100], row=1, col=1)
     fig_sys.update_yaxes(rangemode="tozero", row=1, col=2)
     fig_sys.update_yaxes(rangemode="tozero", row=1, col=3)

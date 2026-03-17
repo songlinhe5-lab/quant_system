@@ -212,6 +212,9 @@ class SystemTelemetryEvent(BaseEvent):
     ram_usage: float
     api_latency: float
     event_queue_size: int
+    disk_usage: float = 0.0      # 🌟 新增：磁盘空间使用率
+    active_tasks: int = 0        # 🌟 新增：活跃协程数
+    uptime_sec: float = 0.0      # 🌟 新增：进程存活秒数
     
 # ==========================================
 # 🏦 财务审计与融券风控事件 (V6.5 新增)

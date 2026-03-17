@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import time
 from src.core.component import BaseComponent
 from src.core.models import TickEvent
 from src.plugins.domain_events import SystemTelemetryEvent
@@ -88,11 +89,16 @@ class SystemMonitorEngine(BaseComponent):
                 if HAS_PSUTIL:
                     self.cpu_usage = psutil.cpu_percent(interval=None)
                     self.ram_usage = psutil.virtual_memory().percent
+                    # 🌟 深度探测 1：抓取磁盘饱和度与进程存活时间
+                    self.disk_usage = psutil.disk_usage('/').percent
+                    self.uptime_sec = time.time() - psutil.Process().create_time()
                     
                 # 获取事件总线积压量，评估系统是否“便秘”
                 qsize = 0
                 if hasattr(self.event_bus, '_active_tasks'):
                     qsize = len(self.event_bus._active_tasks)
+                    
+                active_tasks = len(asyncio.all_tasks())
                     
                 # 广播物理真理事件
                 event = SystemTelemetryEvent(
@@ -101,7 +107,10 @@ class SystemMonitorEngine(BaseComponent):
                     cpu_usage=self.cpu_usage,
                     ram_usage=self.ram_usage,
                     api_latency=self.latest_api_latency,
-                    event_queue_size=qsize
+                    event_queue_size=qsize,
+                    disk_usage=self.disk_usage,
+                    active_tasks=active_tasks,
+                    uptime_sec=self.uptime_sec
                 )
                 self.event_bus.publish(event)
                 
