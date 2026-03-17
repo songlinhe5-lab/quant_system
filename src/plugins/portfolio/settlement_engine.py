@@ -1,29 +1,56 @@
 import logging
 import asyncio
 from datetime import datetime, timezone, timedelta
+from typing import Any, Dict, List
 
+from src.core.models import FillEvent
 from src.core.component import BaseComponent
-from src.plugins.domain_events import CashFlowSyncRequestEvent, EODSyncRequestEvent
+from src.plugins.domain_events import CashFlowSyncRequestEvent, DecisionPnLUpdateEvent, EODSyncRequestEvent
 
 logger = logging.getLogger("SettlementEngine")
 
 class SettlementEngine(BaseComponent):
     """
+    ===================================================================================
+    🌌 Quant Empire - 统一清算与对账中心 (Settlement & Reconciliation Engine v6.6)
+    ===================================================================================
     统一清算与对账中心 (Settlement & Reconciliation Engine)
     定位: 系统的中后台 (Middle/Back Office)。
     职责: 
     1. 负责每日的盘末绝对对账 (EOD Sync)。
     2. 🌟 负责每日盘后拉取绝对现金流水 (CashFlow Sync) 以便计算真实 TWRR 收益率。
+    
+    【核心策略与设计哲学】：
+    1. 盘末对账守护 (EOD Reconciliation)
+    每日定时拉取券商绝对真理，对齐本地影子状态机，彻底清扫内存漂移，并拉取真实资金流水。
+
+    2. ⚖️ 实时 FIFO 盈亏撮合引擎 (FIFO Trade Matcher)
+    - 实时监听总线上的 `FillEvent` 物理交割发票，在本地维护严密的 `settlement_fifo_queue` (先进先出敞口队列)。
+    - 【多空双向支持】：
+        * 当收到 SELL 交割单时：优先核销队列中的 BUY 敞口 (做多平仓)，计算真实的物理盈亏比例。若仍有剩余，则作为 SHORT 敞口压入队列 (裸卖空开仓)。
+        * 当收到 BUY 交割单时：优先核销队列中的 SELL 敞口 (空头平仓)，计算真实物理盈亏比例。若仍有剩余，则作为 LONG 敞口压入队列 (做多开仓)。
+
+    3. 🧠 时空溯源与神经觉醒 (RAG Awakening Feedback Loop)
+    - 一旦平仓动作算出真实盈亏 (PnL%)，引擎会像“时空猎犬”一样，通过 `executed_order_id` 逆向找到当初下达该开仓指令的 AI 决策记忆 (`event_id`)。
+    - 将真实的盈亏数据物理回写至 `ai_decision_memory` 库的 `pnl_percentage` 字段。
+    - 这标志着该次决策彻底闭环！大模型将在盘后的复盘脚本中，品尝自己种下的真实利润或亏损，并提取真正的交易教训！
+    ===================================================================================
     """
     plugin_id = "SettlementEngine"
 
     def on_init(self) -> None:
         self.is_running = False
         self._eod_cron_task = None
+        # 🌟 彻底抛弃物理数据库直连，采用纯内存字典维护局部状态
+        self.fifo_queue: Dict[str, List[Dict[str, Any]]] = {}
 
     async def startup(self) -> None:
         self.is_running = True
         logger.info("🧾 财务大管家 (Settlement Engine) 已就绪，接管全局资金对账与清算任务。")
+        
+        # 🌟 核心订阅：实时监听所有物理交割单，触发纯内存撮合引擎
+        self.event_bus.subscribe(FillEvent, self.on_fill)
+        logger.info("🧾 财务大管家 (Settlement Engine) 已就绪，接管全局对账与纯内存 FIFO 撮合机制！")
         
         if not self._eod_cron_task or self._eod_cron_task.done():
             self._eod_cron_task = asyncio.create_task(self._eod_sync_cron_loop())
@@ -33,6 +60,94 @@ class SettlementEngine(BaseComponent):
         if self._eod_cron_task and not self._eod_cron_task.done():
             self._eod_cron_task.cancel()
         logger.info("🧾 财务大管家安全下线。")
+        
+    # ==========================================
+    # ⚖️ 纯内存 FIFO 实时盈亏撮合引擎 (Memory Matcher)
+    # ==========================================
+    async def on_fill(self, event: FillEvent):
+        """🌟 核心钩子：监听交割发票，触发内存核销与事件广播"""
+        symbol = event.symbol
+        action = event.action.name
+        qty = float(event.filled_quantity)
+        price = event.filled_price
+        order_id = event.order_id
+        timestamp = event.timestamp if event.timestamp is not None else self.context.now_ts
+        
+        try:
+            if action == "SELL":
+                # 尝试核销多头买单 (SELL -> 消耗 BUY 敞口)
+                await self._match_and_consume(symbol, "BUY", order_id, qty, price, timestamp, action)
+            elif action == "BUY":
+                # 尝试核销空头卖单 (BUY -> 消耗 SELL 敞口)
+                await self._match_and_consume(symbol, "SELL", order_id, qty, price, timestamp, action)
+        except Exception as e:
+            logger.error(f"💥 内存 FIFO 撮合引擎处理交割单 [{order_id}] 时崩溃: {e}", exc_info=True)
+            
+    async def _match_and_consume(self, symbol: str, target_action: str, 
+                                 current_order_id: str, current_qty: float, current_price: float, 
+                                 timestamp: float, current_action: str):
+        """执行纯内存的 FIFO 核销算法，计算盈亏，并向总线抛出物理更新指令"""
+        
+        if symbol not in self.fifo_queue:
+            self.fifo_queue[symbol] = []
+            
+        queue = self.fifo_queue[symbol]
+        
+        # 1. 提取对手方所有敞口，并按时间严格排序保证先进先出
+        target_queue = [q for q in queue if q["action"] == target_action]
+        target_queue.sort(key=lambda x: x["timestamp"])
+        
+        remaining_qty = current_qty
+        
+        for q in target_queue:
+            if remaining_qty <= 0:
+                break
+                
+            target_order_id = q["order_id"]
+            unmatched_qty = q["unmatched_qty"]
+            target_price = q["filled_price"]
+            
+            consume_qty = min(unmatched_qty, remaining_qty)
+            
+            # 2. 计算真实物理盈亏比例 (PnL%)
+            if target_action == "BUY":
+                pnl_pct = (current_price - target_price) / target_price * 100.0
+            else:
+                pnl_pct = (target_price - current_price) / target_price * 100.0
+                
+            # 3. 🧠 痛觉剥离发射：彻底摒弃 DB 直连，向总线盲抛盈亏更新事件！
+            pnl_event = DecisionPnLUpdateEvent(
+                timestamp=self.context.now_ts,
+                source_plugin=self.plugin_id,
+                executed_order_id=target_order_id,
+                pnl_pct=pnl_pct,
+                model_name="SettlementEngine",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0
+            )
+            self.event_bus.publish(pnl_event)
+            
+            logger.warning(f"⚖️ [内存 FIFO 撮合] {symbol} | 平仓单 {current_order_id} 成功核销 开仓单 {target_order_id} | "
+                           f"数量: {consume_qty} | 真实收益率: {pnl_pct:+.2f}%")
+            
+            # 4. 更新内存 FIFO 队列的敞口余量
+            q["unmatched_qty"] -= consume_qty
+            remaining_qty -= consume_qty
+            
+        # 5. 清理已被完全核销的内存敞口
+        self.fifo_queue[symbol] = [q for q in queue if q["unmatched_qty"] > 0.0001]
+            
+        # 6. 如果核销完毕后，这笔单子还有剩余 (如反向开仓，或首次开仓)，作为新敞口压栈
+        if remaining_qty > 0.0001:
+            self.fifo_queue[symbol].append({
+                "order_id": current_order_id,
+                "action": current_action,
+                "unmatched_qty": remaining_qty,
+                "filled_price": current_price,
+                "timestamp": timestamp
+            })
+            logger.info(f"📥 [内存 FIFO 压栈] {symbol} 产生 {current_action} 新敞口: {remaining_qty} 股")
 
     # ==========================================
     # 🧹 盘末绝对对账守护 (EOD Reconciliation)

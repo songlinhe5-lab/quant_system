@@ -545,6 +545,23 @@ class DatabaseManager:
             logger.error(f"❌ 更新 AI 执行回环失败: {e}")
             return False
         
+    
+    # 🌟 新增：支持直接通过 order_id 回写盈亏比
+    async def update_decision_pnl(self, executed_order_id: str, pnl_pct: float) -> bool:
+        sql = """
+            UPDATE ai_decision_memory 
+            SET pnl_percentage = ? 
+            WHERE executed_order_id = ?
+        """
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(sql, (pnl_pct, executed_order_id))
+                await db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"❌ 物理回写真实盈亏失败: {e}")
+            return False
+        
     async def insert_market_news(self, news_data: Dict[str, Any]) -> bool:
         sql = """
             INSERT OR IGNORE INTO market_news 

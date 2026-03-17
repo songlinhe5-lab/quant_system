@@ -60,10 +60,13 @@ async def _generate_reflection(session: aiohttp.ClientSession, db: aiosqlite.Con
     
     Task:
     1. Critically analyze the logic. EVEN IF PnL is 0.0% (Neutral), you MUST evaluate if the reasoning was theoretically sound based on the context.
-    2. Extract a concise, universal trading rule/lesson (max 20 words). NEVER output "No lesson".
+    2. Extract a concise, universal trading rule/lesson (max 30 words). NEVER output "No lesson".
+    
+    CRITICAL REQUIREMENT:
+    Your entire analysis and the extracted lesson MUST be written in fluent, professional Chinese (简体中文).
     
     Output STRICTLY valid JSON with EXACTLY these two keys:
-    {{"critique": "<analysis>", "lesson": "<rule>"}}
+    {{"critique": "<用中文深度的专业批判分析>", "lesson": "<用中文总结的简练交易教训>"}}
     """
     
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:generateContent?key={API_KEY}"
@@ -158,11 +161,18 @@ async def backfill(target_market: str):
             # 忽略已经存在的报错
             pass
 
-        # 🌟 核心修正：将 id 改为 event_id
+        # 🌟 核心拦截升级：
+        # 1. post_reflection IS NULL: 尚未复盘
+        # 2. pnl_percentage IS NOT NULL: 必须有盈亏数据
+        # 3. ABS(pnl_percentage) > 0.00001: 排除默认的 0.0 或未波动的死单
+        # 4. executed_order_id IS NOT NULL: 确保该决策真的产生了物理成交，而不是被风控拦截的幻觉
         query = """
             SELECT event_id, symbol, action, features_json, original_reasoning, pnl_percentage 
             FROM ai_decision_memory 
             WHERE (post_reflection IS NULL OR lesson_extracted = 'No lesson')
+            AND pnl_percentage IS NOT NULL
+            AND ABS(pnl_percentage) > 0.00001
+            AND executed_order_id IS NOT NULL
         """
         params = ()
         

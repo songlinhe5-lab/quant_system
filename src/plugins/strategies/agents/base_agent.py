@@ -40,6 +40,17 @@ class BaseAgent(ABC):
         执行推理，返回 (Agent名字, 分析报告, 意图)
         """
         system_prompt = self.get_system_prompt()
+        
+        # 🌟 核心改进：强制中文输出指令注入
+        # 通过在 System Prompt 末尾追加强力约束，确保大模型在 ReAct 思考过程和最终报告中均使用母语级中文。
+        chinese_force_instr = (
+            "\n\n【绝对指令】"
+            "\n1. 请务必使用专业、严密且地道的中文（简体）进行逻辑推理和撰写最终报告。"
+            "\n2. 即使外部工具（Tools）返回的结果是英文，你也必须将其核心要点翻译成中文并纳入分析。"
+            "\n3. 禁止输出任何英文报告内容。"
+        )
+        system_prompt += chinese_force_instr
+        
         user_prompt = f"Target Asset: {symbol}\nMarket Features: {json.dumps(features, indent=2)}"
         
         messages = [

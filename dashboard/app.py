@@ -157,10 +157,10 @@ if not df_hist.empty:
     st.plotly_chart(fig_nav, use_container_width=True)
 
 # ------------------------------------------
-# 🧠 模块 2：AI 意识流散点图 (AI Confidence Matrix)
+# 🧠 模块 2：AI 意识流与复盘散点图 (AI Decision & Memory Matrix)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("🧠 硅谷内阁决策基阵 (AI Swarm Decision Matrix)")
+st.subheader("🧠 硅谷内阁决策与反思基阵 (AI Swarm Decision & Memory)")
 
 if not df_ai.empty:
     df_ai['datetime'] = pd.to_datetime(df_ai['created_at']).dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
@@ -189,14 +189,17 @@ if not df_ai.empty:
             fig_pie.update_layout(height=400)
             st.plotly_chart(fig_pie, use_container_width=True)
             
-    st.markdown("**🗯️ 最近 5 次硅谷专家决策日志：**")
-    for _, row in df_ai.head(5).iterrows():
+    st.markdown("**🗯️ 最新 10 次硅谷专家决策与战后复盘日志：**")
+    
+    # 🌟 核心升级：增加固定高度滚动区，并动态渲染大模型的反思内容！
+    memory_container = st.container(height=500)
+    for _, row in df_ai.head(10).iterrows():
         color = "🟢" if row['action'] == 'BUY' else "🔴" if row['action'] == 'SELL' else "⚪"
         
         reason_en = str(row.get('original_reasoning', '')).strip()
         reason_zh = str(row.get('translated_reasoning', '')).strip()
         
-        # 🌟 修复：使用 var(--text-color) 搭配不透明度，使其中英文文本在 Light 和 Dark 模式下均能完美自适应
+        # 1. 渲染双语决策逻辑
         if pd.notna(reason_zh) and reason_zh and reason_zh != "None":
             reason_html = (
                 f"<div style='font-family: monospace; font-size: 0.9em; margin-bottom: 6px; color: var(--text-color); opacity: 0.75; line-height: 1.4;'>🇺🇸 {reason_en}</div>\n"
@@ -205,18 +208,43 @@ if not df_ai.empty:
         else:
             reason_html = f"<div style='font-family: monospace; font-size: 0.9em; color: var(--text-color); opacity: 0.75; line-height: 1.4;'>{reason_en}</div>"
 
+        # 2. 🌟 渲染 RAG 反思结果 (如果存在的话)
+        reflection_html = ""
+        lesson = str(row.get('lesson_extracted', '')).strip()
+        if pd.notna(lesson) and lesson and lesson not in ["None", "No lesson", "nan"]:
+            critique = str(row.get('post_reflection', '')).strip()
+            pnl_pct = float(row.get('pnl_percentage', 0.0)) if pd.notna(row.get('pnl_percentage')) else 0.0
+            
+            pnl_color = "#10B981" if pnl_pct > 0 else "#EF4444" if pnl_pct < 0 else "#9CA3AF"
+            pnl_sign = "+" if pnl_pct > 0 else ""
+            
+            # 🌟 核心改进：优化排版间距、引入虚线分割、强化 Lesson/Critique 的视觉焦点，并统一使用更舒适的 1.5 行高
+            reflection_html = f"""
+<div style='margin-top: 12px; padding: 12px; background: rgba(139, 92, 246, 0.08); border-left: 3px solid #8B5CF6; border-radius: 6px;'>
+    <div style='font-size: 0.85em; color: #A78BFA; font-weight: bold; margin-bottom: 8px;'>
+        🧠 战后反思分析 (RAG Memory) <span style='color: gray; font-weight: normal;'>| 真实盈亏:</span> <span style='color: {pnl_color};'>{pnl_sign}{pnl_pct:.2f}%</span>
+    </div>
+    <div style='font-size: 0.92em; color: var(--text-color); opacity: 0.95; margin-bottom: 8px; line-height: 1.5;'>
+        <strong style='color: #F59E0B;'>💡 提取教训 (Lesson):</strong> {lesson}
+    </div>
+    <div style='font-size: 0.85em; color: var(--text-color); opacity: 0.75; line-height: 1.5; border-top: 1px dashed rgba(139, 92, 246, 0.3); padding-top: 8px;'>
+        <strong style='color: #8B5CF6;'>🔍 深度批判 (Critique):</strong> {critique}
+    </div>
+</div>
+"""
+
         bg_color = "#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"
 
-        # 🌟 修复：左对齐消除 Markdown 缩进陷阱，确保 HTML 标签被浏览器解析而不是被当成代码块打印
-        st.markdown(f"""
-        <div style='background: var(--secondary-background-color); padding: 12px; border-radius: 6px; margin-bottom: 10px; border-left: 3px solid {"#10B981" if row['action']=="BUY" else "#EF4444" if row['action']=="SELL" else "#9CA3AF"}; box-shadow: 0 2px 5px rgba(0,0,0,0.05);'>
-            <div style='margin-bottom: 6px;'>
-                <strong style='font-size: 1.05em;'>{color} [{row['symbol']}] {row['action']} (置信度: {row['confidence']}%)</strong> 
-                <span style='color:gray; font-size:0.85em; float:right;'>{row['datetime'].strftime('%Y-%m-%d %H:%M:%S')}</span>
-            </div>
-            {reason_html}
-        </div>
-        """, unsafe_allow_html=True)
+        memory_container.markdown(f"""
+<div style='background: var(--secondary-background-color); padding: 12px; border-radius: 6px; margin-bottom: 10px; border-left: 3px solid {bg_color}; box-shadow: 0 2px 5px rgba(0,0,0,0.05);'>
+    <div style='margin-bottom: 6px;'>
+        <strong style='font-size: 1.05em;'>{color} [{row['symbol']}] {row['action']} (置信度: {row['confidence']}%)</strong> 
+        <span style='color:gray; font-size:0.85em; float:right;'>{row['datetime'].strftime('%Y-%m-%d %H:%M:%S')}</span>
+    </div>
+    {reason_html}
+    {reflection_html}
+</div>
+""", unsafe_allow_html=True)
 
 # ------------------------------------------
 # 🖥️ 模块 3：系统物理引擎遥测 (Telemetry)
@@ -300,72 +328,96 @@ else:
     st.info("📡 暂无最新市场情报。")
     
 # ------------------------------------------
-# 🤖 模块 5：AI 算力与 Token 消耗估算 (AI Cost Estimation)
+# 🤖 模块 5：AI 算力与 Token 物理审计账单 (Token Ledger & Cost Est.)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("🤖 AI 算力与 Token 消耗估算 (Token & Cost Est.)")
+st.subheader("🤖 AI 算力与 Token 物理审计账单 (Real Token Ledger)")
 
-ai_usage = db_data.get('ai_usage', {'deepseek': 0, 'gemini': 0})
-ds_calls = ai_usage.get('deepseek', 0)
-gemini_calls = ai_usage.get('gemini', 0)
+df_tokens = db_data.get('token_ledger', pd.DataFrame())
 
-# 💡 估算基准与定价 (基于 1M Tokens)
-DS_IN_PER_CALL = 3500   
-DS_OUT_PER_CALL_BASE = 300   # 原生 JSON 推理输出
-DS_OUT_PER_CALL_TRANS = 200  # 🌟 顺手翻译 (translated_reasoning) 带来的额外输出 Token
-DS_IN_PRICE = 0.14      
-DS_OUT_PRICE = 0.28     
+PRICING = {
+    "deepseek-chat": {"in": 0.14, "out": 0.28},
+    "deepseek-reasoner": {"in": 0.55, "out": 2.19},
+    "gemini-3.1-flash-lite-preview": {"in": 0.075, "out": 0.30},
+    "gemini-1.5-flash": {"in": 0.075, "out": 0.30},
+    "gemini-embedding-001": {"in": 0.01, "out": 0.0},
+    "default": {"in": 0.10, "out": 0.20} 
+}
 
-GEM_IN_PER_CALL = 600   
-GEM_OUT_PER_CALL = 400  
-GEM_IN_PRICE = 0.075    
-GEM_OUT_PRICE = 0.30    
+if not df_tokens.empty:
+    # 🌟 核心升级：计算每一条记录的精确开销，用于绘制每日支出柱状图！
+    def calc_cost(row):
+        m_name = row['model_name']
+        rates = PRICING.get(m_name, PRICING["default"])
+        p_tok = row.get('prompt_tokens', 0)
+        c_tok = row.get('completion_tokens', 0)
+        return (p_tok / 1e6 * rates["in"]) + (c_tok / 1e6 * rates["out"])
+        
+    df_tokens['cost_usd'] = df_tokens.apply(calc_cost, axis=1)
+    
+    # 构建每日汇总图表所需数据
+    df_tokens['date'] = pd.to_datetime(df_tokens['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai').dt.strftime('%Y-%m-%d')
+    daily_cost_df = df_tokens.groupby('date')['cost_usd'].sum().reset_index()
 
-# DeepSeek 费用拆解：推理 vs 翻译
-ds_in_tokens = ds_calls * DS_IN_PER_CALL
-ds_out_tokens_base = ds_calls * DS_OUT_PER_CALL_BASE
-ds_out_tokens_trans = ds_calls * DS_OUT_PER_CALL_TRANS
-
-ds_cost_base = (ds_in_tokens / 1e6 * DS_IN_PRICE) + (ds_out_tokens_base / 1e6 * DS_OUT_PRICE)
-ds_cost_trans = (ds_out_tokens_trans / 1e6 * DS_OUT_PRICE) # 翻译无额外输入成本，仅增加输出成本
-ds_total_cost = ds_cost_base + ds_cost_trans
-
-# Gemini 费用
-gem_in_tokens = gemini_calls * GEM_IN_PER_CALL
-gem_out_tokens = gemini_calls * GEM_OUT_PER_CALL
-gem_cost = (gem_in_tokens / 1e6 * GEM_IN_PRICE) + (gem_out_tokens / 1e6 * GEM_OUT_PRICE)
-
-total_cost = ds_total_cost + gem_cost
-total_tokens = ds_in_tokens + ds_out_tokens_base + ds_out_tokens_trans + gem_in_tokens + gem_out_tokens
-
-t1, t2, t3, t4 = st.columns(4)
-t1.metric("TOTAL AI CALLS", f"{ds_calls + gemini_calls} 次", "DeepSeek + Gemini")
-t2.metric("TOTAL TOKENS (Est.)", f"{total_tokens / 1000:.1f} k", "Input + Output")
-t3.metric("TOTAL API COST", f"$ {total_cost:.4f}", "预估总费用 (USD)", delta_color="inverse")
-t4.metric("DEEPSEEK COST", f"$ {ds_total_cost:.4f}", f"{ds_calls} 次内阁会议", delta_color="inverse")
-
-st.markdown("##### 🔌 各渠道算力与费用明细")
-cost_data = [
-    {
-        "驱动引擎 (Provider)": "🧠 DeepSeek-Chat (决策大脑-核心推理)", 
-        "调用总次数": ds_calls, 
-        "输入 Tokens (Est.)": f"{ds_in_tokens:,}", 
-        "输出 Tokens (Est.)": f"{ds_out_tokens_base:,}", 
-        "预估账单 (USD)": f"${ds_cost_base:.4f}"
-    },
-    {
-        "驱动引擎 (Provider)": "🧠 DeepSeek-Chat (决策大脑-双语翻译)", 
-        "调用总次数": ds_calls, 
-        "输入 Tokens (Est.)": "0 (随同推理输入)", 
-        "输出 Tokens (Est.)": f"{ds_out_tokens_trans:,}", 
-        "预估账单 (USD)": f"${ds_cost_trans:.4f}"
-    },
-    {
-        "驱动引擎 (Provider)": "⚡ Gemini-1.5-Flash (情报翻译)", 
-        "调用总次数": gemini_calls, 
-        "输入 Tokens (Est.)": f"{gem_in_tokens:,}", 
-        "输出 Tokens (Est.)": f"{gem_out_tokens:,}", 
-        "预估账单 (USD)": f"${gem_cost:.4f}"
-    }
-]
-st.dataframe(pd.DataFrame(cost_data), use_container_width=True, hide_index=True)
+    # 原有的聚合明细逻辑
+    agg_df = df_tokens.groupby(['model_name', 'source_plugin']).agg(
+        calls=('id', 'count'),
+        prompt_tokens=('prompt_tokens', 'sum'),
+        completion_tokens=('completion_tokens', 'sum'),
+        total_tokens=('total_tokens', 'sum'),
+        cost_usd=('cost_usd', 'sum') # 直接使用计算好的精确费用求和
+    ).reset_index()
+    
+    total_calls = agg_df['calls'].sum()
+    total_tokens_all = agg_df['total_tokens'].sum()
+    total_cost_all = agg_df['cost_usd'].sum()
+    
+    cost_data = []
+    for _, row in agg_df.iterrows():
+        cost_data.append({
+            "驱动引擎 (Model)": f"🤖 {row['model_name']}",
+            "调用模块 (Plugin)": row['source_plugin'],
+            "请求次数": row['calls'],
+            "输入 Tokens": f"{row['prompt_tokens']:,}",
+            "输出 Tokens": f"{row['completion_tokens']:,}",
+            "精确账单 (USD)": f"${row['cost_usd']:.5f}"
+        })
+        
+    t1, t2, t3, t4 = st.columns(4)
+    t1.metric("TOTAL AI CALLS", f"{total_calls} 次", "精确统计")
+    t2.metric("TOTAL TOKENS", f"{total_tokens_all / 1000:.1f} k", "Input + Output")
+    t3.metric("TOTAL API COST", f"$ {total_cost_all:.4f}", "精确账单总额", delta_color="inverse")
+    
+    if cost_data:
+        top_model = max(cost_data, key=lambda x: float(x["精确账单 (USD)"].replace('$', '')))
+        t4.metric("TOP EXPENSE", top_model["精确账单 (USD)"], f"{top_model['驱动引擎 (Model)']}", delta_color="inverse")
+    
+    # 🌟 核心升级：将终端的“账单报告”以图表+表格的形态完美呈现
+    col_table, col_chart = st.columns([1.2, 1])
+    
+    with col_table:
+        st.markdown("##### 🔌 各渠道算力与真实费用明细")
+        st.dataframe(pd.DataFrame(cost_data), use_container_width=True, hide_index=True)
+        
+    with col_chart:
+        st.markdown("##### 📅 每日账单趋势 (Daily USD Cost)")
+        # 使用柱状图清晰呈现每天的花费
+        # 🌟 修复 Pylance 报错：将 text_auto 设为 True，再利用 update_traces 精确控制格式
+        fig_cost = px.bar(
+            daily_cost_df, x='date', y='cost_usd', text_auto=True, 
+            color_discrete_sequence=['#8B5CF6']
+        )
+        # 🌟 通过 texttemplate 明确要求带有美元符号的四位小数输出
+        fig_cost.update_traces(texttemplate='$%{y:.4f}', textposition='outside')
+        fig_cost.update_layout(
+            height=280, margin=dict(l=0, r=0, t=10, b=0), 
+            xaxis_title="", yaxis_title="USD",
+            plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)'
+        )
+        # 隐藏图表网格线，凸显极客风
+        fig_cost.update_xaxes(showgrid=False)
+        fig_cost.update_yaxes(showgrid=True, gridcolor='rgba(128,128,128,0.2)')
+        
+        st.plotly_chart(fig_cost, use_container_width=True)
+else:
+    st.info("⏳ 暂无精确 Token 消耗记录。系统在产生新的大模型调用（如新闻汉化或内阁会议）后，将自动开始精确核算。")

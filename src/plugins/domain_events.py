@@ -265,3 +265,13 @@ class AITokenUsageEvent(BaseEvent):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    
+# 🌟 新增：由 SettlementEngine 算出的物理盈亏，请求总线异步落盘
+@dataclass(kw_only=True)
+class DecisionPnLUpdateEvent(BaseEvent):
+    executed_order_id: str
+    pnl_pct: float
+    model_name: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int

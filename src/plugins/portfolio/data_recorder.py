@@ -12,7 +12,7 @@ from src.core.models import (
 
 # 🌟 业务领域事件：微服务 RPC 通信
 from src.plugins.domain_events import (
-    AITokenUsageEvent, CashFlowSyncEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent  
+    AITokenUsageEvent, CashFlowSyncEvent, DecisionPnLUpdateEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent  
 )
 
 from src.core.database import DatabaseManager
@@ -23,6 +23,7 @@ class DataRecorder(BaseComponent):
     """
     机构级全自动数据刻录机 (v3.0 纯净事件驱动架构)
     作为事件总线最忠实的“旁观者”，静默地将关键流数据（成交、状态、信号、情报、硬件指标）录入 SQLite 供大屏使用。
+    新增了现金流水、做空风控池与极限购买力的持久化能力。
     """
     plugin_id = "DataRecorder"
     
@@ -53,6 +54,7 @@ class DataRecorder(BaseComponent):
         
         self.event_bus.subscribe(SystemTelemetryEvent, self.on_telemetry) # 🖥️ 订阅硬件监控流
         self.event_bus.subscribe(AITokenUsageEvent, self.on_token_usage)  # 🌟 新增监听
+        self.event_bus.subscribe(DecisionPnLUpdateEvent, self.on_decision_pnl) # 🌟 挂载监听
         
         # 🌟 3. 挂载 V6.5 专属财务与风控监听器
         self.event_bus.subscribe(CashFlowSyncEvent, self.on_cashflow_sync)
@@ -257,6 +259,13 @@ class DataRecorder(BaseComponent):
             await self.db_manager.insert_ai_token_usage(data)
         except Exception as e:
             logger.debug(f"落盘 Token 开销异常: {e}")
+            
+    async def on_decision_pnl(self, event: DecisionPnLUpdateEvent):
+        """🌟 接收 SettlementEngine 的心血结晶，异步存入物理数据库"""
+        try:
+            await self.db_manager.update_decision_pnl(event.executed_order_id, event.pnl_pct)
+        except Exception as e:
+            logger.error(f"❌ 写入 PnL 发生异常: {e}")
             
     # ==========================================
     # 🏦 V6.5 新增风控与财务路由处理器

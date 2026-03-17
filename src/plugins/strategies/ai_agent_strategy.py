@@ -95,7 +95,6 @@ class AIAgentStrategy(BaseComponent):
         self.is_running = False
         
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
-        self.translate_gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
         embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
         self.clean_embed_model = embed_model.replace("models/", "")
         
@@ -688,7 +687,7 @@ class AIAgentStrategy(BaseComponent):
     async def _process_decision(self, symbol: str, decision: Dict[str, Any], features: Dict[str, Any]):
         action_str = str(decision.get("action", "HOLD")).upper()
         reason = str(decision.get("reason", "No reason provided"))
-        reason_zh = str(decision.get("reason_zh", ""))
+        # reason_zh = str(decision.get("reason_zh", ""))
         order_type = str(decision.get("order_type", "MARKET")).upper()
         algo_name = str(decision.get("algo_name", "NONE")).upper()
         
@@ -712,8 +711,8 @@ class AIAgentStrategy(BaseComponent):
             f"   ├─ 潜意识置信度: {confidence}%\n"
             f"   ├─ 逻辑推理回放: 「{reason}」\n"
         )
-        if reason_zh:
-            log_msg += f"   ├─ 中文推演同传: 「{reason_zh}」\n"
+        # if reason_zh:
+        #     log_msg += f"   ├─ 中文推演同传: 「{reason_zh}」\n"
         log_msg += f"   └─ 最终神经指令: {decision_color} 执行 {action_str} 协议"
         
         logger.info(log_msg)
