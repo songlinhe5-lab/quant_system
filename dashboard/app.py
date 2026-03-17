@@ -228,7 +228,7 @@ with tab_pos:
                 qty = float(row.get('qty', 0.0))
                 market_val = float(row.get('market_val', 0.0))
                 avg_cost = float(row.get('avg_cost', row.get('cost_price', 0.0)))
-                unrealized_pnl = float(row.get('unrealized_pl', row.get('unrealized_pnl', 0.0)))
+                unrealized_pl = float(row.get('unrealized_pl', 0.0))
                 
                 # 🌟 核心改进：根据股票代码自动匹配原生货币符号
                 curr_sym = "HK$" if symbol.startswith("HK.") else "$"
@@ -250,8 +250,8 @@ with tab_pos:
                 qty = abs(qty)
                 
                 # 动态颜色配置
-                pnl_color = "#10B981" if unrealized_pnl > 0 else "#EF4444" if unrealized_pnl < 0 else "#8b949e"
-                pnl_sign = "+" if unrealized_pnl > 0 else ""
+                pnl_color = "#10B981" if unrealized_pl > 0 else "#EF4444" if unrealized_pl < 0 else "#8b949e"
+                pnl_sign = "+" if unrealized_pl > 0 else ""
                 
                 side_bg = "rgba(16, 185, 129, 0.15)" if side == "LONG" else "rgba(239, 68, 68, 0.15)"
                 side_color = "#10B981" if side == "LONG" else "#EF4444"
@@ -278,7 +278,7 @@ with tab_pos:
                     <div style='background: rgba(0,0,0,0.1); padding: 12px; border-radius: 8px; text-align: center; border: 1px solid rgba(128,128,128,0.1);'>
                         <div style='color: gray; font-size: 0.8em; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 1px;'>未实现盈亏</div>
                         <div style='color: {pnl_color}; font-weight: 800; font-size: 1.2em; font-family: monospace;'>
-                            {pnl_sign}{curr_sym}{unrealized_pnl:,.2f} <span style='font-size: 0.85em;'>({pnl_sign}{pnl_pct:,.2f}%)</span>
+                            {pnl_sign}{curr_sym}{unrealized_pl:,.2f} <span style='font-size: 0.85em;'>({pnl_sign}{pnl_pct:,.2f}%)</span>
                         </div>
                     </div>
                 </div>

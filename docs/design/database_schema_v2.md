@@ -43,7 +43,7 @@
 | buying_power | REAL | 最大购买力 (含两融杠杆额度) | 2000000.00 |
 | frozen_cash | REAL | 被挂单锁定的资金 | 5000.00 |
 | positions_val | REAL | 持仓标的总市值 | 27661.57 |
-| unrealized_pnl | REAL | 账户总维度未实现盈亏 | +150.00 |
+| unrealized_pl | REAL | 账户总维度未实现盈亏 | +150.00 |
 | updated_at | DATETIME | 最后一次同步时间戳 | 2026-03-11 10:00:00 |
 
 📦 2. 资金账户持仓快照表 (account_positions)
@@ -58,7 +58,7 @@
 | can_sell_qty | INTEGER | 实际可卖数量 (防 T+1 锁仓) | 100 |
 | avg_cost | REAL | 摊薄建仓成本价 | 500.50 |
 | market_val | REAL | 当前总市值 | 102000.00 |
-| unrealized_pnl | REAL | 单标的未实现盈亏 | +1000.00 |
+| unrealized_pl | REAL | 单标的未实现盈亏 | +1000.00 |
 | updated_at | DATETIME | 刷新时间 | 2026-03-11 10:05:00 |
 
 📈 3. 账户时序快照表 (account_history)
@@ -116,14 +116,14 @@
 每次监听到 AccountSyncEvent，写入 account_positions 表时必须使用以下 SQL 逻辑（以 SQLite 为例）：
 
 ```SQL
-INSERT INTO account_positions (account_id, symbol, qty, can_sell_qty, avg_cost, market_val, unrealized_pnl)
+INSERT INTO account_positions (account_id, symbol, qty, can_sell_qty, avg_cost, market_val, unrealized_pl)
 VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(account_id, symbol) DO UPDATE SET
     qty=excluded.qty,
     can_sell_qty=excluded.can_sell_qty,
     avg_cost=excluded.avg_cost,
     market_val=excluded.market_val,
-    unrealized_pnl=excluded.unrealized_pnl,
+    unrealized_pl=excluded.unrealized_pl,
     updated_at=CURRENT_TIMESTAMP;
 ```
 

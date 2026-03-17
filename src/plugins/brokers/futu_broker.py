@@ -525,7 +525,7 @@ class FutuBroker(BaseComponent):
                             "buying_power": safe_float(row.get('power')),
                             "frozen_cash": safe_float(row.get('frozen_cash')),
                             "positions_val": safe_float(row.get('market_val')),
-                            "unrealized_pnl": safe_float(row.get('unrealized_pl')),
+                            "unrealized_pl": safe_float(row.get('unrealized_pl')),
                             "currency": currency
                         }
                         
@@ -555,7 +555,7 @@ class FutuBroker(BaseComponent):
                                     "can_sell_qty": int(safe_float(prow.get('can_sell_qty'))),
                                     "avg_cost": safe_float(prow.get('cost_price')),
                                     "market_val": safe_float(prow.get('market_val')),
-                                    "unrealized_pnl": safe_float(prow.get('pl_val'))
+                                    "unrealized_pl": safe_float(prow.get('pl_val'))
                                 }
                                 aggregated_positions.append(pos_item)
                                 

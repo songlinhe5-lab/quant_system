@@ -124,7 +124,6 @@ async def test_recorder_account_sync_persistence(data_recorder):
         "frozen_cash": 5000.0,
         "positions_val": 50000.0,
         "market_val": 50000.0,
-        "unrealized_pnl": 2000.0,
         "unrealized_pl": 2000.0
     }
     
@@ -161,8 +160,8 @@ async def test_recorder_position_sync_persistence(data_recorder):
     })
     
     positions_data = [
-        {"symbol": "HK.00700", "qty": 500, "can_sell_qty": 500, "cost_price": 300.0, "avg_cost": 300.0, "market_val": 150000.0, "unrealized_pnl": 5000.0, "unrealized_pl": 5000.0},
-        {"symbol": "HK.03690", "qty": 200, "can_sell_qty": 100, "cost_price": 120.0, "avg_cost": 120.0, "market_val": 24000.0, "unrealized_pnl": -1000.0, "unrealized_pl": -1000.0}
+        {"symbol": "HK.00700", "qty": 500, "can_sell_qty": 500, "cost_price": 300.0, "avg_cost": 300.0, "market_val": 150000.0, "unrealized_pl": 5000.0},
+        {"symbol": "HK.03690", "qty": 200, "can_sell_qty": 100, "cost_price": 120.0, "avg_cost": 120.0, "market_val": 24000.0, "unrealized_pl": -1000.0}
     ]
     
     success = await data_recorder.db_manager.upsert_account_positions("ACC_TEST_03", positions_data)
@@ -294,7 +293,7 @@ async def test_data_recorder_position_sync_routing(data_recorder):
     })
     
     positions = [
-        {"symbol": "US.NVDA", "qty": 200, "can_sell_qty": 200, "avg_cost": 100.0, "market_val": 25000.0, "unrealized_pnl": 5000.0}
+        {"symbol": "US.NVDA", "qty": 200, "can_sell_qty": 200, "avg_cost": 100.0, "market_val": 25000.0, "unrealized_pl": 5000.0}
     ]
     
     event = PositionSyncEvent(

@@ -48,7 +48,7 @@ async def test_broker_accounts_crud(db_manager):
         "buying_power": 45000.0,
         "frozen_cash": 5000.25,
         "positions_val": 50000.0,
-        "unrealized_pnl": 1500.75
+        "unrealized_pl": 1500.75
     }
     
     # 1. 测试 Insert
@@ -91,11 +91,13 @@ async def test_account_positions_crud(db_manager):
     positions = [
         {
             "symbol": "US.AAPL", "qty": 100, "can_sell_qty": 80,
-            "cost_price": 150.5, "market_val": 16000.0, "unrealized_pnl": 950.0
+            "cost_price": 150.5, "avg_cost": 150.5, 
+            "market_val": 16000.0, "unrealized_pl": 950.0
         },
         {
             "symbol": "HK.00700", "qty": 500, "can_sell_qty": 500,
-            "cost_price": 300.0, "market_val": 155000.0, "unrealized_pnl": 5000.0
+            "cost_price": 300.0, "avg_cost": 300.0, 
+            "market_val": 155000.0, "unrealized_pl": 5000.0
         }
     ]
     res = await db_manager.upsert_account_positions(acc_id, positions)
@@ -111,7 +113,7 @@ async def test_account_positions_crud(db_manager):
     assert hk["can_sell_qty"] == 500
     assert hk["cost_price"] == 300.0
     assert hk["market_val"] == 155000.0
-    assert hk["unrealized_pnl"] == 5000.0
+    assert hk["unrealized_pl"] == 5000.0
 
     # 核验美股持仓所有字段
     us = rows[1]
@@ -120,7 +122,7 @@ async def test_account_positions_crud(db_manager):
     assert us["can_sell_qty"] == 80
     assert us["cost_price"] == 150.5
     assert us["market_val"] == 16000.0
-    assert us["unrealized_pnl"] == 950.0
+    assert us["unrealized_pl"] == 950.0
 
 @pytest.mark.asyncio
 async def test_trade_ledger_crud(db_manager):
@@ -188,6 +190,7 @@ async def test_ai_decision_memory_crud(db_manager):
         "confidence": 85.5,
         "reasoning": "RSI Overbought",
         "original_reasoning": "RSI Overbought",
+        "features": {"RSI_14": 80.5, "Trend": "DOWN"}, # 🌟 新增：兼容底层自动 dumps 的逻辑
         "features_json": json.dumps({"RSI_14": 80.5, "Trend": "DOWN"}),
         "timestamp": 1700000000.0,
         "translated_reasoning": ""

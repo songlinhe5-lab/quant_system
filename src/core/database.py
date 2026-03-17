@@ -283,7 +283,7 @@ class DatabaseManager:
                     float(acc_data.get('net_cash_power', 0.0)),
                     float(acc_data.get('frozen_cash', 0.0)),
                     float(acc_data.get('market_val') or acc_data.get('positions_val', 0.0)),
-                    float(acc_data.get('unrealized_pl') or acc_data.get('unrealized_pnl', 0.0)),
+                    float(acc_data.get('unrealized_pl', 0.0)),
                     float(acc_data.get('realized_pl', 0.0)),
                     str(acc_data.get('risk_level', 'SAFE'))
                 ))
@@ -353,7 +353,7 @@ class DatabaseManager:
                             float(p.get('cost_price') or p.get('avg_cost', 0.0)), 
                             float(p.get('market_val', 0.0)), float(p.get('pl_val', 0.0)), float(p.get('pl_ratio', 0.0)),
                             float(p.get('today_pl_val', 0.0)),
-                            float(p.get('unrealized_pl') or p.get('unrealized_pnl', 0.0)), 
+                            float(p.get('unrealized_pl', 0.0)),
                             float(p.get('realized_pl', 0.0))
                         ))
                     await db.executemany(sql, values)
