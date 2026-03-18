@@ -271,7 +271,6 @@ class FutuMarketProvider(BaseComponent):
             # 如果这个值很高，说明 Event Loop 被卡住了
             proc_lat = max(0.0, (now_ts - recv_time))
             
-            logger.debug(f"hsl proc_lat: {proc_lat} now_ts: {now_ts}, real_ts: {real_timestamp}, recv_time: {recv_time}")
             self._max_proc_latency = max(self._max_proc_latency, proc_lat)
             
         entity = HKMarketParser.parse_futu_tick(symbol, price, volume, target_timestamp)
