@@ -3,7 +3,7 @@ import logging
 from typing import List
 from src.core.component import BaseComponent
 from src.core.models import FillEvent, OrderEvent, ActionType
-from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent
+from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent, SystemTelemetryEvent
 
 # 导入规则库及其上下文
 from src.plugins.risk.rules import DailyDrawdownKillSwitchRule, OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule, SymbolConcentrationRule, VaRBasedRiskRule
@@ -31,6 +31,11 @@ class RiskPipeline(BaseComponent):
         # 🌟 初始化状态监控
         self.start_assets_of_day = 0.0
         self.current_daily_pnl_pct = 0.0
+        
+        # 🌟 初始化遥测状态缓存 (由外部推流更新)
+        self.cpu_usage = 0.0
+        self.ram_usage = 0.0
+        self.latest_api_latency = 0.0
         
         self._running = False
         self._monitor_task = None
@@ -64,6 +69,12 @@ class RiskPipeline(BaseComponent):
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()
         logger.info("🛡️ 风控引擎已下线。")
+        
+    async def _on_system_telemetry(self, event: SystemTelemetryEvent):
+        """🌟 接收 SystemMonitorEngine 的播报，静默更新内部健康状态"""
+        self.cpu_usage = event.cpu_usage
+        self.ram_usage = event.ram_usage
+        self.latest_api_latency = event.api_latency
         
     async def _risk_monitor_loop(self):
         """【对冲雷达】定期核算全局 VaR 并向总线广播"""
@@ -157,7 +168,10 @@ class RiskPipeline(BaseComponent):
             lot_sizes=current_lot_sizes,
             current_time=self.context.now_ts,
             daily_pnl_pct=self.current_daily_pnl_pct,
-            portfolio_var=current_var
+            portfolio_var=current_var,
+            cpu_usage=self.cpu_usage,             # 🌟 注入系统遥测指标
+            ram_usage=self.ram_usage,             # 🌟 注入系统遥测指标
+            api_latency=self.latest_api_latency   # 🌟 注入系统遥测指标
         )
         
         # 5. 执行责任链法则核查
@@ -174,7 +188,8 @@ class RiskPipeline(BaseComponent):
         final_order = OrderEvent(
             timestamp=self.context.now_ts,
             source_plugin="RiskPipeline",
-            signal_id=event.event_id if event.event_id is not None else "", 
+            # 🌟 核心修复：提取 KellySizer 传递过来的原始 signal_id，兜底取 event_id，确保血缘不被斩断！
+            signal_id=getattr(event, 'source_signal_id', event.event_id or ""), 
             symbol=symbol,
             action=order_action,
             quantity=ctx.approved_shares,

@@ -130,7 +130,8 @@ class OrderContext:
     """运行于 RiskPipeline 的绝对物理上下文"""
     def __init__(self, request: OrderRequestEvent, cash: float, total_assets: float, 
                  positions: Dict[str, int], lot_sizes: Dict[str, int], current_time: float,
-                 daily_pnl_pct: float = 0.0, portfolio_var: float = 0.0):
+                 daily_pnl_pct: float = 0.0, portfolio_var: float = 0.0,
+                 cpu_usage: float = 0.0, ram_usage: float = 0.0, api_latency: float = 0.0):
         self.request = request
         self.cash = cash
         self.total_assets = total_assets
@@ -141,7 +142,10 @@ class OrderContext:
         self.is_rejected: bool = False
         self.reject_reason: str = ""
         self.daily_pnl_pct = daily_pnl_pct # 🌟 新增：今日累计盈亏比
-        self.portfolio_var = portfolio_var # 🌟 新增：当前组合 VaR 值
+        self.portfolio_var = portfolio_var # 🌟 新增：当前组合 VaR 值        # 🌟 挂载遥测指标
+        self.cpu_usage = cpu_usage
+        self.ram_usage = ram_usage
+        self.api_latency = api_latency
 
     def reject(self, reason: str):
         self.is_rejected = True

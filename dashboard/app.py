@@ -135,6 +135,95 @@ if not df_hist.empty:
     c4.metric("SYSTEM UPTIME", uptime_str, "稳定运行中")
     
     # ------------------------------------------
+    # 📑 模块 1.2：自动生成大屏量化战报 (Auto-generated Report)
+    # ------------------------------------------
+    with st.expander("📑 点击展开《Quant Empire 智能综合战报》(Executive Summary Report)", expanded=False):
+        if not df_trades.empty:
+            total_trades = len(df_trades)            
+            # 过滤出有真实盈亏的平仓单 (增加防御性检查，防止新表缺少 realized_pnl 字段导致 KeyError)
+            if 'realized_pnl' in df_trades.columns:
+                closed_trades = df_trades[df_trades['realized_pnl'].notna() & (df_trades['realized_pnl'] != 0)].copy()
+            else:
+                closed_trades = pd.DataFrame()
+            
+            if not closed_trades.empty:
+                winning_trades = closed_trades[closed_trades['realized_pnl'] > 0]
+                losing_trades = closed_trades[closed_trades['realized_pnl'] < 0]
+                win_rate = len(winning_trades) / len(closed_trades) * 100
+                
+                # 统一换算为 USD (估算)
+                def to_usd(row):
+                    val = float(row['realized_pnl'])
+                    return val / HKD_TO_USD_RATE if str(row.get('symbol', '')).startswith('HK.') else val
+                
+                closed_trades['pnl_usd'] = closed_trades.apply(to_usd, axis=1)
+                total_realized_pnl = closed_trades['pnl_usd'].sum()
+                
+                best_trade = closed_trades.loc[closed_trades['pnl_usd'].idxmax()] if not closed_trades.empty else None
+                worst_trade = closed_trades.loc[closed_trades['pnl_usd'].idxmin()] if not closed_trades.empty else None
+                
+                best_trade_str = f"**{best_trade['symbol']}** (盈利 `${best_trade['pnl_usd']:,.2f}`)" if best_trade is not None else "暂无"
+                worst_trade_str = f"**{worst_trade['symbol']}** (亏损 `${worst_trade['pnl_usd']:,.2f}`)" if worst_trade is not None else "暂无"
+            else:
+                win_rate = 0.0
+                total_realized_pnl = 0.0
+                best_trade_str = "暂无"
+                worst_trade_str = "暂无"
+
+            # 算力耗费
+            df_tokens = db_data.get('token_ledger', pd.DataFrame())
+            total_cost = 0.0
+            if not df_tokens.empty:
+                def calc_cost(row):
+                    # 🌟 强效封装：将 PRICING 字典封装在函数内部，彻底消灭 NameError
+                    PRICING_RATES = {
+                        "deepseek-chat": {"in": 0.14, "out": 0.28},
+                        "deepseek-reasoner": {"in": 0.55, "out": 2.19},
+                        "gemini-3.1-flash-lite-preview": {"in": 0.075, "out": 0.30},
+                        "gemini-1.5-flash": {"in": 0.075, "out": 0.30},
+                        "gemini-embedding-001": {"in": 0.01, "out": 0.0},
+                        "default": {"in": 0.10, "out": 0.20} 
+                    }
+                    m_name = row.get('model_name', 'default')
+                    rates = PRICING_RATES.get(m_name, PRICING_RATES["default"])
+                    p_tok = row.get('prompt_tokens', 0)
+                    c_tok = row.get('completion_tokens', 0)
+                    return (p_tok / 1e6 * rates["in"]) + (c_tok / 1e6 * rates["out"])
+                df_tokens['cost_usd'] = df_tokens.apply(calc_cost, axis=1)
+                total_cost = df_tokens['cost_usd'].sum()
+                
+            unrealized_pl = 0.0
+            if not df_funds.empty and 'unrealized_pl' in df_funds.columns:
+                def fund_to_usd(row):
+                    val = float(row.get('unrealized_pl', 0.0))
+                    return val / HKD_TO_USD_RATE if str(row.get('currency', '')).upper() == 'HKD' else val
+                unrealized_pl = df_funds.apply(fund_to_usd, axis=1).sum()
+
+            st.markdown(f"""
+            ### 🏆 Quant Empire 战区执行摘要 (Executive Summary)
+            *报告生成时间: {datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')} (UTC+8)*
+
+            #### 1. 💰 核心财务指标
+            - **全局总资产 (AUM)**: `${current_assets:,.2f}`
+            - **账面浮动盈亏 (Unrealized PnL)**: `${unrealized_pl:,.2f}`
+            - **累计已实现盈亏 (Realized PnL)**: `${total_realized_pnl:,.2f}`
+            - **历史最大回撤 (Max Drawdown)**: `{max_dd:.2f}%`
+
+            #### 2. 🎯 胜率与极值分析
+            - **策略胜率 (Win Rate)**: `{win_rate:.1f}%` (基于产生真实盈亏的闭环订单)
+            - **总执行单数**: `{total_trades}` 笔
+            - **🏆 最佳战役**: {best_trade_str}
+            - **🩸 最痛止损**: {worst_trade_str}
+
+            #### 3. 🤖 AI 大脑状态与算力开销
+            - **内阁决策总次数**: `{len(df_ai)}` 次
+            - **AI 算力总消耗**: `${total_cost:.4f}`
+            - **单次决策平均成本**: `${total_cost / len(df_ai) if len(df_ai) > 0 else 0:.4f}`
+            """)
+        else:
+            st.info("⏳ 暂无足够的交易流水生成战报。请等待系统完成真实交割。")
+    
+    # ------------------------------------------
     # 🏦 模块 1.5：子账户资金矩阵 (Account Matrix)
     # ------------------------------------------
     if not df_accounts.empty and not df_funds.empty:
