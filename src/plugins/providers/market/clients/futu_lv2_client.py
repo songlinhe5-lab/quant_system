@@ -1,5 +1,7 @@
+from datetime import datetime
 import logging
 import asyncio
+import time
 from zoneinfo import ZoneInfo
 import pandas as pd
 from futu import OpenQuoteContext, SubType, StockQuoteHandlerBase, RET_OK
@@ -16,15 +18,21 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
     def on_recv_rsp(self, rsp_pb):
         ret_code, data = super().on_recv_rsp(rsp_pb)
         if ret_code == RET_OK:
+            # 🌟 遥测基准点：捕获底层 C++ 刚接到网络包的物理时间
+            recv_time = time.time() 
+            
             if isinstance(data, pd.DataFrame):
-                for _, row in data.iterrows():
-                    self._extract_and_dispatch(row)
+                # 🚨 性能修复：严禁在超高频环境使用 iterrows()
+                # 改用 to_dict 批量转原生字典，性能提升百倍，彻底消灭队列积压！
+                records = data.to_dict('records')
+                for row in records:
+                    self._extract_and_dispatch(row, recv_time)
             elif isinstance(data, list):
                 for row in data:
-                    self._extract_and_dispatch(row)
+                    self._extract_and_dispatch(row, recv_time)
         return RET_OK, data
 
-    def _extract_and_dispatch(self, row):
+    def _extract_and_dispatch(self, row, recv_time):
         symbol = row.get('code', '')
         price = float(row.get('last_price', 0.0))
         volume = int(row.get('volume', 0))
@@ -36,8 +44,10 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
             time_str = str(row.get('data_time', ''))
             
             if date_str and time_str and date_str != 'N/A' and time_str != 'N/A':
-                dt_str = f"{date_str} {time_str}"
-                dt_naive = pd.to_datetime(dt_str)
+                # 🚨 性能修复：放弃极慢的 pd.to_datetime，改用原生 strptime
+                # dt_str = f"{date_str} {time_str}"
+                # dt_naive = pd.to_datetime(dt_str)
+                dt_naive = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M:%S")
                 
                 # 🌍 智能时区判定：美股用美东时间，港股/A股用北京时间
                 if symbol.startswith('US.'):
@@ -54,7 +64,8 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
 
         if not self.loop.is_closed():
             # 🌟 投递 4 个参数，完美契合 Provider 的新签名
-            self.loop.call_soon_threadsafe(self.callback, symbol, price, volume, real_timestamp)
+            # 增加 recv_time 传递，用于精准测量本地管道延迟
+            self.loop.call_soon_threadsafe(self.callback, symbol, price, volume, real_timestamp, recv_time)
 
 class FutuLV2Client:
     """富途行情客户端管理"""

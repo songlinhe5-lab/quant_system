@@ -1,0 +1,18 @@
+import os import logging
+# 配置日志
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s') logger = logging.getLogger("DB_Cleanup") def cleanup_quant_db(db_path="data/quant_system.db"): """ 清理本地 SQLite 数据库中的特定业务数据 """ if 
+    not os.path.exists(db_path):
+        logger.error(f"🚨 数据库文件不存在: {db_path}") return try:
+        # 建立连接
+        conn = sqlite3.connect(db_path) cursor = conn.cursor() logger.info("🧹 开始执行数据库深度清理...")
+        # 1. 清理资产汇总 (Total Assets) 假设表名为 assets，清空所有历史统计
+        cursor.execute("DELETE FROM telemetry") logger.info(f"✅ 已清空 API 网络滑点与硬件遥测历史数据。")
+        # 3. 清理专家决策与复盘日志 (Expert Logs) - 仅保留最新 10 条 假设表名为 expert_logs，且有自增 ID 或 timestamp 字段 使用子查询删除不在“最新10条”范围内的所有记录
+        cleanup_logs_sql = """ DELETE FROM expert_logs WHERE id NOT IN ( SELECT id FROM expert_logs ORDER BY timestamp DESC LIMIT 10 ) """ cursor.execute(cleanup_logs_sql) affected_logs = cursor.rowcount logger.info(f"✅ 
+        已清理专家决策日志（保留最新10条），共删除 {affected_logs} 条旧记录。")
+        # 4. 释放数据库空间 (VACUUM) SQLite 删除数据后文件大小不会自动减小，需要执行 VACUUM
+        conn.execute("VACUUM") logger.info("📦 已执行 VACUUM，释放物理磁盘空间。")
+        # 提交事务
+        conn.commit() conn.close() logger.info("✨ 数据库维护任务圆满完成。") except sqlite3.Error as e: logger.error(f"❌ 数据库操作发生异常: {e}") except Exception as e: logger.error(f"❌ 系统错误: {e}") if __name__ == "__main__":
+    # 确保在工程根目录下运行，或手动指定正确的相对路径
+    cleanup_quant_db()

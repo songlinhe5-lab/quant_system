@@ -3,10 +3,12 @@ import logging
 import asyncio
 import os
 import time
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import pandas as pd
+import psutil
 
+from src.plugins.domain_events import SystemTelemetryEvent
 from src.core.component import BaseComponent
 from src.core.models import TickEvent, StockEntity, ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.hk_market_parser import HKMarketParser
@@ -35,6 +37,15 @@ class FutuMarketProvider(BaseComponent):
         self.futu_client = None
         self.running = False
         self._engine_task = None 
+        
+        # 🌟 遥测相关状态变量
+        self._telemetry_task = None
+        self._current_latency = 0.0  # 当前框架内部管道滑点 (毫秒)
+        self._start_time = time.time() # 记录组件启动时间，用于计算 uptime_sec
+        
+        # 初始化内存全局缓存池
+        if not hasattr(self.context, 'lot_sizes'):
+            self.context.lot_sizes = {}
 
     async def startup(self):
         self.running = True
@@ -54,14 +65,83 @@ class FutuMarketProvider(BaseComponent):
         if not self._engine_task or self._engine_task.done():
             logger.info("⚙️ [Futu] 正在点火后台守护协程...")
             self._engine_task = asyncio.create_task(self._futu_streaming_engine())
+            
+        
+        # 启动独立系统遥测引擎 (System Observability)
+        if not self._telemetry_task or self._telemetry_task.done():
+            self._telemetry_task = asyncio.create_task(self._telemetry_engine())
 
     async def shutdown(self):
         self.running = False
         if self._engine_task and not self._engine_task.done():
             self._engine_task.cancel()
+        if self._telemetry_task and not self._telemetry_task.done():
+            self._telemetry_task.cancel()
         if self.futu_client:
             self.futu_client.close()
         logger.info("🔌 Futu 引擎已断开。")
+        
+    # ==========================================
+    # 📡 系统遥测核心引擎 (System Observability)
+    # ==========================================
+    async def _telemetry_engine(self):
+        """硬件与网络系统遥测循环，驱动前端 Dashboard 大屏数据"""
+        logger.info("📊 [遥测] 系统级硬件与网络监控点火...")
+        
+        if not psutil:
+            logger.warning("⚠️ 未检测到 psutil 模块，部分资源数据 (CPU/RAM) 可能无法采集。请运行: pip install psutil")
+        else:
+            psutil.cpu_percent()  # 初始化基准采样点
+
+        while self.running:
+            try:
+                await asyncio.sleep(5)  # 默认 5 秒采集一次遥测指标
+                
+                # 1. 获取 CPU 与 内存负载
+                cpu_use = psutil.cpu_percent() if psutil else 0.0
+                ram_use = psutil.virtual_memory().percent if psutil else 0.0
+                
+                
+                # 🌟 新增：获取系统磁盘空间使用率 (安全兼容 Windows/Linux)
+                disk_use = 0.0
+                if psutil:
+                    disk_use = psutil.disk_usage(os.path.abspath(os.sep)).percent
+                
+                # 2. 获取当前系统中活跃的协程任务数量
+                active_tasks_count = len(asyncio.all_tasks())
+                
+                # 3. 🌟 获取 EventBus 内部的积压事件队列长度 (修复 Pylance 报错)
+                # 使用嵌套 getattr 配合 Any 强转，彻底规避 Pylance 对 .queue 属性未知的检查
+                q_size = 0
+                bus_any: Any = self.event_bus
+                try:
+                    # 动态探测底层队列对象 (可能名为 queue 或 _queue)
+                    target_queue = getattr(bus_any, 'queue', getattr(bus_any, '_queue', None))
+                    if target_queue and hasattr(target_queue, 'qsize'):
+                        q_size = target_queue.qsize()
+                except Exception:
+                    q_size = 0
+                    
+                # 4. 计算系统运行时间 (Uptime)
+                uptime = time.time() - self._start_time
+
+                # 4. 派发给总线，点亮大屏
+                self.event_bus.publish(SystemTelemetryEvent(
+                    timestamp=self.context.now_ts,           # 继承自 BaseEvent
+                    source_plugin=self.plugin_id,    # 继承自 BaseEvent
+                    cpu_usage=cpu_use,               # 映射新字段
+                    ram_usage=ram_use,               # 映射新字段
+                    api_latency=self._current_latency, # 映射新字段
+                    event_queue_size=q_size,         # 映射新字段
+                    disk_usage=disk_use,             # 新增：磁盘使用率
+                    active_tasks=active_tasks_count, # 新增：活跃协程
+                    uptime_sec=uptime                # 新增：存活秒数
+                ))
+                
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"⚠️ 系统遥测引擎采样异常: {e}")
     
     # ==========================================
     # 📚 合约基础信息懒加载 (Lot Size 持久化)
@@ -165,13 +245,22 @@ class FutuMarketProvider(BaseComponent):
     # ==========================================
     # ⚡ 核心推流与事件转发
     # ==========================================
-    def _on_futu_tick_received(self, symbol: str, price: float, volume: int, real_timestamp: Optional[float] = None):
+    def _on_futu_tick_received(self, symbol: str, price: float, volume: int, real_timestamp: Optional[float] = None, recv_time: Optional[float] = None):
         """
         接收底层传来的 Tick 数据。
         :param real_timestamp: 底层解析出的真实交易时间戳。若为空，则降级使用系统当前时间。
         """
         # 优先使用真实时间，没有则用系统时间兜底
         target_timestamp = real_timestamp if real_timestamp is not None else self.context.now_ts
+        now_ts = time.time()
+        
+        # 🌟 遥测点修复与重新定义：
+        # 原逻辑 (now_ts - real_timestamp) 衡量的是"盘口新鲜度"，易被无交易的冷门股污染产生假延迟。
+        # 现改为测算"真实框架管道滑点 (Pipeline Latency)"：底层收到 C++ 包 -> 事件总线开始派发的时间差。
+        # 这样大屏反映的才是纯粹的程序处理堆积和健康度。
+        if recv_time:
+            self._current_latency = max(0.0, (now_ts - recv_time) * 1000)
+            
         entity = HKMarketParser.parse_futu_tick(symbol, price, volume, target_timestamp)
         entity.engine = "FutuOpenD"
         self.event_bus.publish(TickEvent(
