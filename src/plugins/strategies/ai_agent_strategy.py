@@ -513,6 +513,7 @@ class AIAgentStrategy(BaseComponent):
             # 🌟 数据注入 (Data Injection)：将运行时环境数据塞给特征字典，避免污染 Agent
             features["current_ts"] = self.context.now_ts
             features["buying_power"] = getattr(self._get_portfolio(), "global_buying_power", 0.0)
+            features["Macro_Regime"] = self.current_macro_regime # 🌟 新增：将宏观天气作为特征直接注入给所有底层探员！
             
             # 🌟 【降维对齐】NLP 情感的物理衰减积分 (Decay Factor) 🌟
             half_life = 3600 * 2  # 新闻半衰期为 2 小时 (7200秒)
@@ -618,56 +619,31 @@ class AIAgentStrategy(BaseComponent):
         return await self._ask_cio_judge(symbol, reports_summary, memory_report)
 
     async def _ask_cio_judge(self, symbol: str, reports: list, memory: str, has_news: bool = False) -> dict:
-        debate_context = ""
-        # 🌟 核心修复：采用安全索引取值，完美兼容 2 元素与 3 元素的元组！
+        debate = ""
+        # 🌟 核心修复：采用安全索引取值，完美兼容 2 元素与 3 元素的元组解包，永不崩溃！
         for res in reports:
             if not res or len(res) < 2:
                 continue
-            agent_name = res[0]
-            report = res[1]
-            debate_context += f"[{agent_name}]: {report}\n\n"
+            name = res[0]
+            rep = res[1]
+            debate += f"[{name}]: {rep}\n\n"
 
         system_prompt = (
-            "You are the Chief Investment Officer (CIO) of an elite quant fund. "
-            "You will receive reports from your specialized analysts. "
-            "Your job is to weigh their arguments, consider the System Memory, and make the FINAL decision.\n"
+            "You are the Chief Investment Officer (CIO). Weigh analyst reports and make the FINAL call.\n"
+            f"🌍 CURRENT MACRO REGIME: [{self.current_macro_regime}]\n"
         )
-        
-        # 🌟 将宏观背景注入为第一顺位指令
-        system_prompt += f"🌍 CURRENT MACRO REGIME: [{self.current_macro_regime}]\n"
-        if self.current_macro_regime == "BULL_TREND":
-            system_prompt += "   -> We are in a strong bull market. Tolerate higher RSI overbought signals. Prefer HOLDing or BUYING breakouts over premature SELLs.\n"
-        elif self.current_macro_regime == "VOLATILE_CHOP":
-            system_prompt += "   -> The market is highly volatile and choppy. Mean reversion is your best friend. Be aggressive in taking profits on spikes and cautious on breakouts.\n"
-        elif self.current_macro_regime == "BEAR_CRASH":
-            system_prompt += "   -> EXTREME DANGER. Systemic crash detected. Strictly favor HOLD or SELL. Reject all long positions.\n"
+        regime_prompts = {
+            "BULL_TREND": "-> BULL Market. Be aggressive. Ignore minor RSI overbought. Favor BUY/HOLD.\n",
+            "VOLATILE_CHOP": "-> CHOPPY Market. Mean reversion rules. Actively BUY when RSI < 45 and SELL when RSI > 55. Do NOT just HOLD. Capture swings aggressively!\n", # 🌟 核心调优：震荡市严禁死板防守，必须高频收割
+            "BEAR_CRASH": "-> CRASH Detected. STRICT DEFENSE. No new BUYs. Lean towards SELL/HOLD.\n"
+        } 
+        system_prompt += regime_prompts.get(self.current_macro_regime, "-> Transition period. Be cautious.\n")
         
         if has_news:
-            system_prompt += (
-                "🚨 CRITICAL: This is an EMERGENCY meeting triggered by BREAKING NEWS.\n"
-                "Pay EXTREME ATTENTION to the 'Sentiment_Hound' report and 'NLP_Decayed_Sentiment' in features. "
-                "If the news is highly actionable and positive, favor a BUY.\n"
-            )
-
-        # system_prompt += (
-        #     "Rules:\n"
-        #     "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
-        #     "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
-        #     "3. If System Memory warns of a previous loss, strictly override to HOLD.\n"
-        #     "You MUST output strictly in JSON format:\n"
-        #     "{\n"
-        #     "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
-        #     "  \"reason\": \"<brief synthesis>\",\n"
-        #     "  \"confidence\": <0-100>,\n"
-        #     "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
-        #     "  \"limit_price\": <float, 0 if MARKET>,\n"
-        #     "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
-        #     "  \"algo_duration\": <seconds, e.g., 1800 for 30 minutes if TWAP>\n"
-        #     "}"
-        # )
-        # 🌟 合并并清理冗余的 Prompt，直接要求 reason 输出专业中文
+            system_prompt += "🚨 EMERGENCY: Breaking news event! Prioritize 'Sentiment_Hound' and 'NLP_Decayed_Sentiment'.\n"
+        # 🌟 核心清理：清除所有冲突的 Prompt 和废弃注释。直接要求 reason 强制输出专业中文。
         system_prompt += (
-            "Rules:\n"
+            "\nRules:\n"
             "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
             "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
             "3. If System Memory warns of a previous loss, strictly override to HOLD.\n\n"
@@ -683,20 +659,17 @@ class AIAgentStrategy(BaseComponent):
             "}"
         )
         
-        user_prompt = f"Asset: {symbol}\n{debate_context}\n[System Memory Feedback]: {memory if memory else 'None'}"
+        user_prompt = f"Asset: {symbol}\n{debate}\n[Memory]: {memory}"
+        resp = await self._pure_llm_call(system_prompt, user_prompt, require_json=True)
         
-        # 🌟 核心修改：在 Prompt 要求中加入 reason_zh 字段
-        system_prompt += (
-            "You MUST output strictly in JSON format:\n"
-            "{\"action\": \"BUY\"|\"SELL\"|\"HOLD\", \"reason\": \"<English reasoning>\", \"reason_zh\": \"<Translate the reason to professional Chinese>\", \"confidence\": 0-100, "
-            "\"order_type\": \"MARKET\"|\"LIMIT\", \"limit_price\": float, \"algo_name\": \"NONE\"|\"TWAP\"}"
-        )
-        
-        response_text = await self._pure_llm_call(system_prompt, user_prompt, require_json=True)
         try:
-            return json.loads(response_text)
-        except json.JSONDecodeError:
-            return {"action": "HOLD", "reason": "CIO JSON Error", "confidence": 0}
+            # 🌟 强效防弹解析：自动切除大模型擅自加上的 Markdown json 前后缀
+            content = resp.replace("```json", "", 1)
+            if content.endswith("```"): 
+                content = content[::-1].replace("```", "", 1)[::-1]
+            return json.loads(content.strip())
+        except Exception:
+            return {"action": "HOLD", "reason": "CIO JSON 解析崩溃", "confidence": 0}
 
     async def _pure_llm_call(self, system_prompt: str, user_prompt: str, require_json: bool = False) -> str:
         if not self.session: return '{"action": "HOLD"}'

@@ -71,6 +71,7 @@ class ToolRegistry:
         # 🌟 新增：全局工具缓存池 { "tool_name_args_hash": {"data": result, "ts": 12345678} }
         self._tool_cache: Dict[str, Dict[str, Any]] = {}
         self.cache_ttl_seconds = 300 # 默认缓存 5 分钟，防同一时刻多个探员重复调用或 API 崩溃
+        self.max_fallback_ttl_seconds = 86400 # 🌟 新增：最大兜底容忍时间 (24小时)，太老的数据宁可报错也不喂给大模型
 
     def register(self, tool: BaseTool):
         if tool.name in self._tools:
@@ -121,11 +122,14 @@ class ToolRegistry:
             if is_empty_result:
                 # 🌟 防线 2：API 返回了空数据，尝试提取过期老缓存续命，防止大模型恐慌 VETO！
                 if cache_key in self._tool_cache:
-                    logger.warning(f"⚠️ [Tool API 异常] 武器 {tool_name} 返回空数据，强行使用过期历史缓存兜底防恐慌！")
-                    return self._tool_cache[cache_key]["data"]
-                else:
-                    res_str = json.dumps({"error": "Data currently unavailable or API limits reached."}, ensure_ascii=False)
-                    return res_str
+                    if current_ts - cached_item["ts"] < self.max_fallback_ttl_seconds:
+                        logger.warning(f"⚠️ [Tool API 异常] 武器 {tool_name} 返回空数据，强行使用过期历史缓存兜底防恐慌！")
+                        return cached_item["data"]
+                    else:
+                        logger.error(f"❌ [Tool 异常] 武器 {tool_name} 返回空数据，且历史缓存已超过 {self.max_fallback_ttl_seconds} 秒，拒绝兜底！")
+                    
+                res_str = json.dumps({"error": "Data currently unavailable or API limits reached."}, ensure_ascii=False)
+                return res_str
 
             # 正常执行成功，更新缓存
             res_str = json.dumps(result, ensure_ascii=False)
@@ -135,8 +139,12 @@ class ToolRegistry:
         except Exception as e:
             # 🌟 防线 3：发生网络/代码崩溃，尝试老缓存续命
             if cache_key in self._tool_cache:
-                logger.warning(f"⚠️ [Tool 崩溃] {tool_name} 执行失败 ({e})，使用历史缓存兜底！")
-                return self._tool_cache[cache_key]["data"]
+                cached_item = self._tool_cache[cache_key]
+                if current_ts - cached_item["ts"] < self.max_fallback_ttl_seconds:
+                    logger.warning(f"⚠️ [Tool 崩溃] {tool_name} 执行失败 ({e})，使用历史缓存兜底！")
+                    return cached_item["data"]
+                else:
+                    logger.error(f"❌ [Tool 崩溃] 武器 {tool_name} 崩溃，且缓存过于久远，放弃兜底。")
                 
             error_msg = f"❌ [Tool Error] {tool_name} 执行崩溃: {e}"
             logger.error(error_msg, exc_info=True)

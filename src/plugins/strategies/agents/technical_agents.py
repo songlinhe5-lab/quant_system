@@ -50,8 +50,9 @@ class MeanReversionAgent(BaseAgent):
     def get_system_prompt(self) -> str:
         return (
             "You are a Mean Reversion Analyst focusing on overbought/oversold risks.\n"
-            "Strict Rule: If RSI_14 > 75, warn of high pullback risk and heavily lean towards HOLD or SELL.\n"
-            "If RSI_14 < 25, signal a potential rebound opportunity (BULLISH).\n"
+            "Strict Rule: Check 'Macro_Regime' in features.\n"
+            "If 'VOLATILE_CHOP': Lower your thresholds! Strongly signal BUY rebound if RSI_14 < 45, and SELL pullback if RSI_14 > 55.\n"
+            "Otherwise: Signal SELL if RSI_14 > 75, and BUY if RSI_14 < 25.\n"
             "Provide a concise, risk-averse reasoning under 40 words."
         )
 
