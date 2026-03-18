@@ -1,11 +1,17 @@
+import json
 import logging
 import asyncio
+import os
+import time
 from typing import List, Optional
+
+import pandas as pd
 
 from src.core.component import BaseComponent
 from src.core.models import TickEvent, StockEntity, ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.hk_market_parser import HKMarketParser
 from src.plugins.providers.market.clients.futu_lv2_client import FutuLV2Client
+from futu import RET_OK
 
 logger = logging.getLogger("FutuProvider")
 
@@ -56,6 +62,83 @@ class FutuMarketProvider(BaseComponent):
         if self.futu_client:
             self.futu_client.close()
         logger.info("🔌 Futu 引擎已断开。")
+    
+    # ==========================================
+    # 📚 合约基础信息懒加载 (Lot Size 持久化)
+    # ==========================================
+    async def _lazy_load_contract_info(self, symbols: List[str]):
+        """异步懒加载合约信息，带磁盘持久化缓存与过期机制 (TTL)"""
+        if not symbols:
+            return
+
+        cache_file = "data/contract_lot_sizes.json"
+        cache_ttl = 86400 * 7  # 缓存有效期：7 天
+        
+        # 1. 确保缓存目录存在
+        os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+        
+        # 2. 尝试从本地磁盘加载缓存
+        if os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    disk_cache = json.load(f)
+                    
+                last_update = disk_cache.get("_last_update", 0)
+                if time.time() - last_update < cache_ttl:
+                    for sym, lot in disk_cache.get("data", {}).items():
+                        if sym not in self.context.lot_sizes:
+                            self.context.lot_sizes[sym] = lot
+            except Exception as e:
+                logger.warning(f"⚠️ 读取本地合约缓存失败: {e}，将重新获取。")
+
+        # 3. 找出内存中依然缺失的股票
+        symbols_to_fetch = [sym for sym in symbols if sym not in self.context.lot_sizes]
+        
+        if not symbols_to_fetch:
+            logger.debug(f"📦 [合约快照] {symbols} 的规则已全在缓存中，直接复用。")
+            return
+
+        logger.info(f"🔍 [网络拉取] 正在向富途柜台查询未知的合约规则: {symbols_to_fetch}")
+        
+        if not self.futu_client:
+            logger.warning("⚠️ futu_client 未就绪，无法查询合约规则。")
+            return
+
+        try:
+            # 通过 client 提供的方法调用网络请求，不直接操作底层上下文
+            ret, data = await asyncio.to_thread(self.futu_client.get_market_snapshot, symbols_to_fetch)
+            
+            if ret == RET_OK and isinstance(data, pd.DataFrame):
+                new_data_fetched = False
+                for _, row in data.iterrows():
+                    sym = row['code']
+                    lot_size = int(row['lot_size'])
+                    self.context.lot_sizes[sym] = lot_size
+                    new_data_fetched = True
+                
+                logger.info(f"✅ [网络拉取完毕] 当前全局合约规则内存数量: {len(self.context.lot_sizes)}")
+                
+                # 5. 🌟 异步更新到本地磁盘
+                if new_data_fetched:
+                    await asyncio.to_thread(self._save_contract_cache_to_disk, cache_file)
+            else:
+                logger.warning(f"⚠️ 合约信息查询失败，可能需要使用默认值。错误: {data}")
+                
+        except Exception as e:
+            logger.error(f"❌ 查询合约信息时发生异常: {e}", exc_info=True)
+            
+    def _save_contract_cache_to_disk(self, cache_file: str):
+        """同步方法：将内存中的 lot_sizes 持久化到磁盘"""
+        try:
+            data_to_save = {
+                "_last_update": time.time(),
+                "data": getattr(self.context, 'lot_sizes', {})
+            }
+            with open(cache_file, "w", encoding="utf-8") as f:
+                json.dump(data_to_save, f, ensure_ascii=False, indent=4)
+            logger.debug("💾 合约 lot_sizes 缓存已成功更新并保存到磁盘。")
+        except Exception as e:
+            logger.error(f"❌ 写入本地合约缓存文件失败: {e}", exc_info=True)
 
     # ==========================================
     # 🌊 动态挂载与卸载
@@ -66,6 +149,8 @@ class FutuMarketProvider(BaseComponent):
         logger.info(f"📤 [Futu 挂载] 新增监控: {symbols} | 当前总数: {len(self.subscribed_symbols)}")
 
         if self.futu_client and getattr(self.futu_client, 'is_connected', False):
+            # 先加载合约规则
+            await self._lazy_load_contract_info(symbols)
             await asyncio.to_thread(self.futu_client.subscribe, list(symbols))
 
     async def unsubscribe(self, symbols: List[str]):

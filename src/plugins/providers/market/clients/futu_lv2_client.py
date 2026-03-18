@@ -132,3 +132,13 @@ class FutuLV2Client:
         if self.quote_ctx:
             self.quote_ctx.close()
             self.quote_ctx = None
+            
+    def get_market_snapshot(self, symbols: list) -> tuple:
+        """获取市场快照 (供上层查询合约规则等)"""
+        if not self.is_connected or not self.quote_ctx:
+            return -1, "Quote context not ready"
+        try:
+            return self.quote_ctx.get_market_snapshot(symbols)
+        except Exception as e:
+            logger.error(f"💥 富途获取快照异常: {e}")
+            return -1, str(e)
