@@ -574,10 +574,11 @@ if not df_sys.empty:
         fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['disk_usage'], name='Disk', line=dict(color='#EF4444', dash='dot')), row=1, col=1)
     
     # Latency
-    fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['api_latency'] * 1000, name='Latency', fill='tozeroy', line=dict(color='#10B981')), row=1, col=2)
+    fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['net_latency_ms'], name='Net Latency', fill='tozeroy', line=dict(color='#10B981')), row=1, col=2)
+    fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['proc_latency_ms'], name='Proc Latency', fill='tozeroy', line=dict(color='#3B82F6')), row=1, col=2)
     
     # Queue & Tasks
-    fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['event_queue_size'], name='Queue Size', fill='tozeroy', line=dict(color='#F59E0B')), row=1, col=3)
+    fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['queue_size'], name='Queue Size', fill='tozeroy', line=dict(color='#F59E0B')), row=1, col=3)
     if 'active_tasks' in df_sys.columns:
         fig_sys.add_trace(go.Scatter(x=df_sys['datetime'], y=df_sys['active_tasks'], name='Active Tasks', line=dict(color='#EC4899')), row=1, col=3)
     

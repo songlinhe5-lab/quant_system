@@ -208,10 +208,12 @@ class SystemTelemetryEvent(BaseEvent):
     系统遥测事件 (System Telemetry)
     由风控/监控组件广播，携带 CPU/RAM、API 延迟与总线积压情况，用于防范 OOM 与网络故障。
     """
-    cpu_usage: float
-    ram_usage: float
-    api_latency: float
-    event_queue_size: int
+    cpu_percent: float
+    ram_percent: float
+    # 🌟 升级：双维度延迟指标
+    net_latency_ms: float   # 网络/柜台延迟 (Broker -> Local C++)
+    proc_latency_ms: float  # 本地处理延迟 (Local C++ -> Asyncio Task)
+    queue_size: int
     disk_usage: float = 0.0      # 🌟 新增：磁盘空间使用率
     active_tasks: int = 0        # 🌟 新增：活跃协程数
     uptime_sec: float = 0.0      # 🌟 新增：进程存活秒数

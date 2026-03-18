@@ -88,10 +88,11 @@ class DataRecorder(BaseComponent):
         try:
             data = {
                 "timestamp": event.timestamp,
-                "cpu_usage": event.cpu_usage,
-                "ram_usage": event.ram_usage,
-                "api_latency": event.api_latency,
-                "event_queue_size": event.event_queue_size,
+                "cpu_usage": event.cpu_percent,
+                "ram_usage": event.ram_percent,
+                "net_latency_ms": event.net_latency_ms,  # 🌟 兼容旧字段，保持大屏稳
+                "proc_latency_ms": event.proc_latency_ms,  # 🌟 兼容旧字段，保持大屏稳定定
+                "queue_size": event.queue_size,
                 "disk_usage": getattr(event, 'disk_usage', 0.0),    # 🌟 提取新指标
                 "active_tasks": getattr(event, 'active_tasks', 0),  # 🌟 提取新指标
                 "uptime_sec": getattr(event, 'uptime_sec', 0.0)     # 🌟 提取新指标

@@ -38,10 +38,14 @@ class FutuMarketProvider(BaseComponent):
         self.running = False
         self._engine_task = None 
         
-        # 🌟 遥测相关状态变量
+        # 🌟 遥测状态增强：记录采样窗口内的最大延迟
         self._telemetry_task = None
-        self._current_latency = 0.0  # 当前框架内部管道滑点 (毫秒)
-        self._start_time = time.time() # 记录组件启动时间，用于计算 uptime_sec
+        self._max_net_latency = 0.0  # 窗口内最大网络延迟 (ms)
+        self._max_proc_latency = 0.0 # 窗口内最大处理延迟 (ms)
+        
+        # 🌟 滑点采样硬阈值 (10秒)
+        # 超过此阈值的 tick 被判定为过时的“静态快照”，不计入网络滑点统计
+        self.LATENCY_FILTER_THRESHOLD_S = 10.0
         
         # 初始化内存全局缓存池
         if not hasattr(self.context, 'lot_sizes'):
@@ -98,8 +102,8 @@ class FutuMarketProvider(BaseComponent):
                 await asyncio.sleep(5)  # 默认 5 秒采集一次遥测指标
                 
                 # 1. 获取 CPU 与 内存负载
-                cpu_use = psutil.cpu_percent() if psutil else 0.0
-                ram_use = psutil.virtual_memory().percent if psutil else 0.0
+                cpu_usage = psutil.cpu_percent() if psutil else 0.0
+                ram_usage = psutil.virtual_memory().percent if psutil else 0.0
                 
                 
                 # 🌟 新增：获取系统磁盘空间使用率 (安全兼容 Windows/Linux)
@@ -122,21 +126,21 @@ class FutuMarketProvider(BaseComponent):
                 except Exception:
                     q_size = 0
                     
-                # 4. 计算系统运行时间 (Uptime)
-                uptime = time.time() - self._start_time
-
-                # 4. 派发给总线，点亮大屏
+                # 🌟 发布窗口内的最大值
                 self.event_bus.publish(SystemTelemetryEvent(
-                    timestamp=self.context.now_ts,           # 继承自 BaseEvent
-                    source_plugin=self.plugin_id,    # 继承自 BaseEvent
-                    cpu_usage=cpu_use,               # 映射新字段
-                    ram_usage=ram_use,               # 映射新字段
-                    api_latency=self._current_latency, # 映射新字段
-                    event_queue_size=q_size,         # 映射新字段
-                    disk_usage=disk_use,             # 新增：磁盘使用率
-                    active_tasks=active_tasks_count, # 新增：活跃协程
-                    uptime_sec=uptime                # 新增：存活秒数
+                    timestamp=time.time(),
+                    source_plugin=self.plugin_id,
+                    cpu_percent=cpu_usage,
+                    ram_percent=ram_usage,
+                    net_latency_ms=self._max_net_latency * 1000,
+                    proc_latency_ms=self._max_proc_latency * 1000,
+                    queue_size=q_size,
+                    active_tasks=active_tasks_count,
+                    disk_usage=disk_use
                 ))
+                # 🌟 重置窗口最大值，开始下一轮采样
+                self._max_net_latency = 0.0
+                self._max_proc_latency = 0.0
                 
             except asyncio.CancelledError:
                 break
@@ -254,12 +258,21 @@ class FutuMarketProvider(BaseComponent):
         target_timestamp = real_timestamp if real_timestamp is not None else self.context.now_ts
         now_ts = time.time()
         
-        # 🌟 遥测点修复与重新定义：
-        # 原逻辑 (now_ts - real_timestamp) 衡量的是"盘口新鲜度"，易被无交易的冷门股污染产生假延迟。
-        # 现改为测算"真实框架管道滑点 (Pipeline Latency)"：底层收到 C++ 包 -> 事件总线开始派发的时间差。
-        # 这样大屏反映的才是纯粹的程序处理堆积和健康度。
+        # 🌟 遥测重构：双维度最大延迟统计
         if recv_time:
-            self._current_latency = max(0.0, (now_ts - recv_time) * 1000)
+            # 1. 网络/柜台延迟 (柜台发包 -> 本机 C++ 收到)
+            if real_timestamp:
+                net_lat = max(0.0, (recv_time - real_timestamp))
+                # 🛡️ Stale Guard: 如果滑点超过 10 秒，判定为“静态快照重发”，剔除出遥测统计
+                if net_lat < self.LATENCY_FILTER_THRESHOLD_S:
+                    self._max_net_latency = max(self._max_net_latency, net_lat)
+            
+            # 2. 本地处理延迟 (本机 C++ 收到 -> asyncio 任务开始执行)
+            # 如果这个值很高，说明 Event Loop 被卡住了
+            proc_lat = max(0.0, (now_ts - recv_time))
+            
+            logger.debug(f"hsl proc_lat: {proc_lat} now_ts: {now_ts}, real_ts: {real_timestamp}, recv_time: {recv_time}")
+            self._max_proc_latency = max(self._max_proc_latency, proc_lat)
             
         entity = HKMarketParser.parse_futu_tick(symbol, price, volume, target_timestamp)
         entity.engine = "FutuOpenD"

@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import os
 import time
 from src.core.component import BaseComponent
 from src.core.models import TickEvent
@@ -30,10 +31,16 @@ class SystemMonitorEngine(BaseComponent):
         
         self.cpu_usage = 0.0
         self.ram_usage = 0.0
-        self.latest_api_latency = 0.0
+        self.disk_usage = 0.0
+        self.uptime_sec = 0.0
+        
+        # 🌟 拆分为双维度延迟
+        self.latest_net_latency = 0.0   # 网络/柜台延迟
+        self.latest_proc_latency = 0.0  # 系统处理延迟
         
         self._running = False
         self._monitor_task = None
+        self._start_time = time.time()
 
     async def startup(self) -> None:
         self._running = True
@@ -63,22 +70,23 @@ class SystemMonitorEngine(BaseComponent):
         if getattr(event.entity, 'engine', '') not in ["Finnhub", "FutuOpenD"]:
             return
             
+        now_ts = time.time()
         if event.entity.timestamp > 0:
-            # 🌟 优化：event.timestamp 是本机网关刚接收到并实例化事件的时间 (比 now_ts 更早、更精确)
-            # event.entity.timestamp 是交易所撮合发生时的物理时间
-            delay = event.timestamp if event.timestamp is not None else 0 - event.entity.timestamp
+            # 🌟 逻辑修复：精准拆分两个维度的延迟
+            # arrival_ts: 网关接收时间; event.entity.timestamp: 交易所撮合时间
+            arrival_ts = event.timestamp if (event.timestamp and event.timestamp > 0) else now_ts
             
-            # 🌟 核心拦截 2：消除跨国机房的时钟漂移 (Clock Drift)
-            # 如果本地服务器时钟比交易所慢，会出现负数延迟，直接视为极速 (0.0)，防止事件被错误丢弃！
-            if delay < 0:
-                delay = 0.0
-                
-            # 🌟 核心拦截 3：消除盘后滞后推送或断线重连后的数据洪峰
-            # 正常的网络滑点通常在 0.001s ~ 1.5s 之间。如果大于 10 秒，
-            # 说明这是断线重连后补发的大量历史 Tick，绝对不能用它来污染当前网络延迟的均线！
-            if delay <= 10.0:
-                # 简单指数平滑 (EMA)，防止极个别延迟尖刺造成系统恐慌
-                self.latest_api_latency = (self.latest_api_latency * 0.8) + (delay * 0.2)
+            # 1. 网络延迟: 交易所 -> 本机网关
+            net_delay = max(0.0, arrival_ts - event.entity.timestamp)
+            
+            # 2. 处理延迟: 本机网关 -> 监控引擎感知 (反映 EventBus 积压)
+            proc_delay = max(0.0, now_ts - arrival_ts)
+            
+            # 🌟 核心拦截 2：消除历史数据补发的污染 (阈值 10 秒)
+            if net_delay <= 10.0:
+                # 简单指数平滑 (EMA)，分别更新两个维度
+                self.latest_net_latency = (self.latest_net_latency * 0.8) + (net_delay * 0.2)
+                self.latest_proc_latency = (self.latest_proc_latency * 0.8) + (proc_delay * 0.2)
 
     async def _telemetry_loop(self):
         """核心监控循环：高频采集，定时广播"""
@@ -90,8 +98,8 @@ class SystemMonitorEngine(BaseComponent):
                     self.cpu_usage = psutil.cpu_percent(interval=None)
                     self.ram_usage = psutil.virtual_memory().percent
                     # 🌟 深度探测 1：抓取磁盘饱和度与进程存活时间
-                    self.disk_usage = psutil.disk_usage('/').percent
-                    self.uptime_sec = time.time() - psutil.Process().create_time()
+                    self.disk_usage = psutil.disk_usage(os.path.abspath(os.sep)).percent
+                    self.uptime_sec = time.time() - self._start_time
                     
                 # 获取事件总线积压量，评估系统是否“便秘”
                 qsize = 0
@@ -104,10 +112,12 @@ class SystemMonitorEngine(BaseComponent):
                 event = SystemTelemetryEvent(
                     timestamp=self.context.now_ts,
                     source_plugin=self.plugin_id,
-                    cpu_usage=self.cpu_usage,
-                    ram_usage=self.ram_usage,
-                    api_latency=self.latest_api_latency,
-                    event_queue_size=qsize,
+                    cpu_percent=self.cpu_usage,
+                    ram_percent=self.ram_usage,
+                    # 将秒转换为毫秒，方便大屏渲染
+                    net_latency_ms=self.latest_net_latency * 1000, 
+                    proc_latency_ms=self.latest_proc_latency * 1000,
+                    queue_size=qsize,
                     disk_usage=self.disk_usage,
                     active_tasks=active_tasks,
                     uptime_sec=self.uptime_sec
