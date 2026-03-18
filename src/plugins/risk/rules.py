@@ -155,6 +155,26 @@ class OrderContext:
 # 🛡️ 高阶防护锁 (4.2 核心实现)
 # ==========================================
 
+class SystemHealthRule(BaseRule):
+    """
+    [高阶防线] 硬件与网络健康度物理熔断 (OOM & Lag Kill Switch)
+    防止在内存泄漏或极高延迟的情况下下发导致严重滑点的过时订单。
+    """
+    def __init__(self, max_ram_pct: float = 90.0, max_latency_sec: float = 2.0):
+        self.max_ram = max_ram_pct
+        self.max_latency = max_latency_sec
+
+    def evaluate(self, ctx: OrderContext) -> None:
+        if ctx.is_rejected: return
+        
+        action = ctx.request.action.name if hasattr(ctx.request.action, 'name') else str(ctx.request.action)
+        # 硬件熔断只拦截开仓，允许平仓止损撤退
+        if action == "BUY":
+            if ctx.ram_usage > self.max_ram:
+                ctx.reject(f"🚨 [OOM 熔断] 内存使用率 ({ctx.ram_usage:.1f}%) 超过危险阈值 ({self.max_ram}%)，禁止开仓")
+            elif ctx.api_latency > self.max_latency:
+                ctx.reject(f"🚨 [网络熔断] API 延迟 ({ctx.api_latency*1000:.0f}ms) 超过危险阈值 ({self.max_latency*1000}ms)，禁止开仓")
+
 class DailyDrawdownKillSwitchRule(BaseRule):
     """[高阶防线] 单日最大回撤熔断 (拔网线机制)"""
     def __init__(self, max_drawdown_limit: float = -0.05):

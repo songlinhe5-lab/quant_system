@@ -153,6 +153,9 @@ class FillEvent(BaseEvent):
     filled_quantity: int
     filled_price: float
     commission: float = 0.0
+         
+    signal_id: str = ""            # 携带最初始的大模型决策 event_id
+    pnl_percentage: float = 0.0    # 记录这笔交易的盈亏比 (开仓为0，平仓才有值)
     
 # ==========================================
 # 状态同步与资产事件 (State)

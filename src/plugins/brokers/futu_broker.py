@@ -243,6 +243,9 @@ class FutuBroker(BaseComponent):
             self.event_bus.subscribe(TradingLimitQueryRequestEvent, self.on_trading_limit_query)
             self.event_bus.subscribe(MarginRatioSyncRequestEvent, self.on_margin_ratio_query)
             
+            # 👇 🌟 新增一个内存字典，用于记录订单血缘
+            self.order_signal_map = {} 
+            
             logger.info("🟢 富途多市场券商通道就绪！")
             
             asyncio.create_task(self._initial_sync_delay())
@@ -451,6 +454,11 @@ class FutuBroker(BaseComponent):
             futu_order_id = str(data.iloc[0]['order_id'])
             self.local_to_broker[event.event_id] = futu_order_id
             self.broker_to_local[futu_order_id] = event.event_id
+            # 👇 🌟 核心补丁：在此处建立物理单号与 AI 信号的血缘映射！
+            if hasattr(event, 'signal_id') and event.signal_id:
+                self.order_signal_map[futu_order_id] = event.signal_id
+                logger.debug(f"🔗 [血缘绑定] 意向信号 {event.signal_id} -> 物理单号 {futu_order_id}")
+                
             logger.info(f"✅ {market_key} 发单成功: {event.event_id} -> {futu_order_id}")
         else:
             logger.error(f"❌ {market_key} 发单失败: {data}")
@@ -465,11 +473,14 @@ class FutuBroker(BaseComponent):
     def _publish_fill_event(self, symbol, fill_price, fill_qty, direction, futu_order_id, deal_id, acc_id):
         action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL
         local_id = self.broker_to_local.get(futu_order_id, futu_order_id)
+        # 👇 🌟 核心补丁：找回最初的 AI 决策 ID (signal_id)
+        original_signal_id = self.order_signal_map.get(str(futu_order_id), "")
         
         fill_evt = FillEvent(
             timestamp=self.context.now_ts, source_plugin=self.plugin_id,
             symbol=symbol, action=action_enum, filled_quantity=fill_qty,
-            filled_price=fill_price, order_id=local_id, account_id=acc_id
+            filled_price=fill_price, order_id=local_id, account_id=acc_id,
+            signal_id=original_signal_id  # 🌟 成功把血缘带回总线！
         )
         fill_evt.commission = fill_price * fill_qty * 0.0015
         

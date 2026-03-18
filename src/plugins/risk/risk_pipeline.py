@@ -6,7 +6,7 @@ from src.core.models import FillEvent, OrderEvent, ActionType
 from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent, SystemTelemetryEvent
 
 # 导入规则库及其上下文
-from src.plugins.risk.rules import DailyDrawdownKillSwitchRule, OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule, SymbolConcentrationRule, VaRBasedRiskRule
+from src.plugins.risk.rules import DailyDrawdownKillSwitchRule, OrderContext, BaseRule, FrequencyLimitRule, CapitalSizingRule, NakedShortRule, SymbolConcentrationRule, SystemHealthRule, VaRBasedRiskRule
 
 logger = logging.getLogger("RiskPipeline")
 
@@ -42,6 +42,7 @@ class RiskPipeline(BaseComponent):
         
         # 实例化防御法则链
         self.rules: List[BaseRule] = [
+            SystemHealthRule(max_ram_pct=90.0, max_latency_sec=2.0),
             DailyDrawdownKillSwitchRule(self.dd_limit),
             VaRBasedRiskRule(self.var_limit),
             SymbolConcentrationRule(config.get("max_symbol_weight", 0.25)),

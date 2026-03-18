@@ -564,6 +564,21 @@ class AIAgentStrategy(BaseComponent):
             )
             for agent in active_agents
         ]
+        
+        # 🌟 语义空间绝对对齐 (Semantic Space Alignment)
+        # 将冰冷的 JSON 转为自然语言叙事，以匹配数据库中的 natural language lesson_embedding
+        trend_status = features.get('Trend_Status', 'neutral')
+        rsi_val = features.get('RSI_14', 'N/A')
+        vol_val = features.get('Volatility_10_Pct', '0.0')
+        news_hint = "with breaking news catalyst." if features.get('Latest_News') else "under normal conditions."
+        
+        narrative_context = (
+            f"The asset {symbol} is currently in a {trend_status} trend. "
+            f"The overall macro regime is {self.current_macro_regime}. "
+            f"Technical indicators show RSI at {rsi_val} and volatility at {vol_val}%. "
+            f"Market context: {news_hint}"
+        )
+        
         tasks.append(self._retrieve_past_lessons(symbol, json.dumps(features)))
         
         meeting_results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -925,6 +940,42 @@ class AIAgentStrategy(BaseComponent):
                         return None
             except Exception as e:
                 return None
+            
+    # 🌟 核心防阻塞重构：抽离纯 CPU 计算的 Numpy 矩阵点积，放入后台线程！
+    @staticmethod
+    def _find_best_match(current_vector: np.ndarray, rows: list) -> Tuple[float, str, float]:
+        best_similarity, best_lesson, best_pnl = -1.0, "", 0.0
+        norm_curr = np.linalg.norm(current_vector)
+        if norm_curr == 0: 
+            return -1.0, "", 0.0
+
+        for row in rows:
+            lesson = row.get("lesson_extracted")
+            blob = row.get("lesson_embedding")
+            pnl = row.get("pnl_percentage", 0.0)
+            
+            if not blob or not lesson or lesson == "No lesson": 
+                continue
+                
+            try:
+                past_vector = np.frombuffer(blob, dtype=np.float32)
+                # 🛡️ 异常防御：数据库维度与当前 Embedding 模型维度必须一致
+                if current_vector.shape != past_vector.shape: 
+                    continue
+                
+                norm_past = np.linalg.norm(past_vector)
+                if norm_past == 0: 
+                    continue
+                    
+                similarity = np.dot(current_vector, past_vector) / (norm_curr * norm_past)
+                if similarity > best_similarity and similarity > 0.82:
+                    best_similarity = float(similarity)
+                    best_lesson = str(lesson)
+                    best_pnl = float(pnl)
+            except Exception:
+                continue
+
+        return best_similarity, best_lesson, best_pnl
 
     # ==========================================
     # 🚀 基于事件的微服务 RPC：异步索取海马体记忆
@@ -966,24 +1017,10 @@ class AIAgentStrategy(BaseComponent):
 
             if not rows: return ""
 
-            best_similarity, best_lesson, best_pnl = -1.0, "", 0.0
-
-            for row in rows:
-                lesson = row.get("lesson_extracted")
-                blob = row.get("lesson_embedding")
-                pnl = row.get("pnl_percentage", 0.0)
-                
-                if not blob or lesson == "No lesson": continue
-                past_vector = np.frombuffer(blob, dtype=np.float32)
-                if current_vector.shape != past_vector.shape: continue
-                
-                norm_curr = np.linalg.norm(current_vector)
-                norm_past = np.linalg.norm(past_vector)
-                if norm_curr == 0 or norm_past == 0: continue
-                    
-                similarity = np.dot(current_vector, past_vector) / (norm_curr * norm_past)
-                if similarity > best_similarity and similarity > 0.82:
-                    best_similarity, best_lesson, best_pnl = similarity, lesson, pnl
+            # 🌟 性能解耦：将可能包含成千上万行记录的余弦相似度计算，交由后台独立线程完成，绝不卡死主循环！
+            best_similarity, best_lesson, best_pnl = await asyncio.to_thread(
+                self._find_best_match, current_vector, rows
+            )
 
             if best_lesson:
                 outcome = "PROFITABLE" if best_pnl > 0 else "LOSS-MAKING"
