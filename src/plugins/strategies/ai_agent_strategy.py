@@ -8,7 +8,7 @@ import asyncio
 from datetime import datetime, timezone
 import aiohttp
 import yfinance as yf
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -33,7 +33,7 @@ from src.core.component import BaseComponent
 from src.plugins.strategies.feature_engine import FeatureEngine
 
 # 🌟 核心引擎事件：底层的绝对真理与物理状态 (注意：已移除了 FillEvent 和 PositionSyncEvent)
-from src.core.models import StockEntity, TickEvent, SignalEvent, ActionType
+from src.core.models import AIDecisionEvent, StockEntity, TickEvent, SignalEvent, ActionType
 
 # 🌟 业务领域事件：高级路由、新闻感知与微服务 RPC 通信
 from src.plugins.domain_events import (
@@ -734,7 +734,7 @@ class AIAgentStrategy(BaseComponent):
             err_type = type(e).__name__
             return f'{{"action": "HOLD", "reason": "Network Error [{err_type}]", "confidence": 0}}'
         
-    def _calculate_dynamic_threshold(self, action: str, symbol: str, features: Dict[str, Any]) -> float:
+    def _calculate_dynamic_threshold(self, action: str, symbol: str, features: Dict[str, Any]) -> Tuple[float, str]:
         """
         [高级动态风控] 计算大模型决策的自适应置信度阈值 (Macro-Adaptive Confidence Threshold)
         
@@ -758,23 +758,38 @@ class AIAgentStrategy(BaseComponent):
         """
         base_threshold = 70.0
         threshold = base_threshold
+        reasons = [f"基准({base_threshold}%)"]
         
         # --- 因子 1: 宏观气候基准 ---
         if self.current_macro_regime == "BULL_TREND":
-            threshold = 60.0 if action == "BUY" else 85.0
+            if action == "BUY":
+                threshold = 60.0
+                reasons.append("牛市做多(降至60%)")
+            else:
+                threshold = 85.0
+                reasons.append("牛市做空(升至85%)")
         elif self.current_macro_regime == "BEAR_CRASH":
-            threshold = 85.0 if action == "BUY" else 60.0
+            if action == "BUY":
+                threshold = 85.0
+                reasons.append("熊市做多(升至85%)")
+            else:
+                threshold = 60.0
+                reasons.append("熊市做空(降至60%)")
+        else:
+            reasons.append(f"震荡/混沌态(维持{base_threshold}%)")
             
         # --- 因子 2: 微观波动率惩罚 ---
-        # 提取特征库里的波动率指标（以近5日振幅或标准差为例，此处设定一个泛化逻辑）
-        volatility = features.get("Volatility", 0.0) 
-        if volatility > 0.05:  # 假设日均波动率超过 5% 即视为高危高噪
+        # 🌟 修复：FeatureEngine 输出的 Volatility_10_Pct 已经是百分制数字 (如 5.5 表示 5.5%)
+        volatility = features.get("Volatility_10_Pct", 0.0) 
+        if volatility > 5.0:
             threshold += 5.0
+            reasons.append(f"高波动惩罚(+5%)")
             
         # --- 因子 3: 突发催化剂奖励 ---
         has_news = bool(features.get("Latest_News"))
         if has_news:
             threshold -= 5.0
+            reasons.append("突发新闻奖励(-5%)")
             
         # --- 因子 4: 账户健康度防御 ---
         portfolio = self._get_portfolio()
@@ -782,12 +797,15 @@ class AIAgentStrategy(BaseComponent):
             total_assets = getattr(portfolio, "global_total_assets", 1.0)
             buying_power = getattr(portfolio, "global_buying_power", 1.0)
             if total_assets > 0 and (buying_power / total_assets) < 0.2:
-                # 弹药快打光了，非极其确定的神仙机会绝不开枪
                 threshold += 5.0
+                reasons.append("购买力告急防御(+5%)")
                 
         # --- 终极边界约束 (Clamp) ---
-        # 无论因子如何叠加，阈值永远不能低于 50% (瞎猜)，也不能高于 95% (永分开火)
-        return max(50.0, min(threshold, 95.0))
+        final_threshold = max(50.0, min(threshold, 95.0))
+        if final_threshold != threshold:
+            reasons.append(f"边界约束({threshold}%->{final_threshold}%)")
+            
+        return final_threshold, " | ".join(reasons)
 
     # ==========================================
     # 🎯 神经元 4：决策解析与信号发射 (黑板直读)
@@ -804,7 +822,7 @@ class AIAgentStrategy(BaseComponent):
         try: limit_price = float(decision.get("limit_price", 0.0))
         except ValueError: limit_price = 0.0
         
-        try: algo_duration = int(decision.get("algo_duration", 0))
+        try: algo_duration = int(decision.get("algo_duration", 1800))
         except ValueError: algo_duration = 0
         
         decision_color = "🟢" if action_str == "BUY" else "🔴" if action_str == "SELL" else "⚪"
@@ -826,25 +844,29 @@ class AIAgentStrategy(BaseComponent):
         # base_threshold = 70.0
         
         if action_str in ["BUY", "SELL"]:
-            # 🌟 核心升级：实时计算多维动态阈值
-            dynamic_threshold = self._calculate_dynamic_threshold(action_str, symbol, features)
+            # 🌟 核心升级：获取计算结果与完整归因链路
+            dynamic_threshold, threshold_reason = self._calculate_dynamic_threshold(action_str, symbol, features)
+                        
+            # 🌟 新增：高亮打印当前动态阈值的核算过程，永久记录入日志供复盘
+            logger.info(f"🎛️ [动态风控] {symbol} {action_str} 发射阈值判定: {dynamic_threshold}% ➔ 归因: [{threshold_reason}]")
+            
             if confidence >= dynamic_threshold:
                 if curr_price <= 0: return
-                curr_price = round(float(curr_price), 3)
-                
-                # 🌟 前置物理拦截：使用动态寻址防范空指针
-                portfolio = self._get_portfolio()
-                if portfolio is None:
-                    logger.error(f"🛑 [系统保护] 资管网关服务 (IPortfolioService) 离线，拒绝签发任何 {action_str} 信号！")
+                                
+                port = self._get_portfolio()
+                if not port: 
+                    logger.error("🛑 资管网关离线，拦截信号上报。")
                     return
+                
+                curr_price = round(float(curr_price), 3)
                 
                 # 🌟 运行防线2：信号意向拦截 (依靠规则引擎接管所有的条件计算)
                 now = self.context.now_ts
-                ctx = PreFlightContext(symbol, now, action=action_str, positions=self.positions)
+                sig_ctx = PreFlightContext(symbol, now, action=action_str, positions=port.global_positions)
                 for rule in self.pre_signal_rules:
-                    rule.evaluate(ctx)
-                    if ctx.is_rejected:
-                        logger.info(f"🛑 [策略内务拦截] {symbol} | {ctx.reject_reason}，阻断信号上报总线。")
+                    rule.evaluate(sig_ctx)
+                    if sig_ctx.is_rejected:
+                        logger.info(f"🛑 [内务拦截] {symbol} | {sig_ctx.reject_reason}")
                         return
 
                 self.last_signal_time[symbol] = now
@@ -872,11 +894,26 @@ class AIAgentStrategy(BaseComponent):
                     algo_duration=algo_duration
                 )
                 self.event_bus.publish(sig)
-                logger.warning(f"⚡ [AI 执行协议] {symbol} {action_str} {order_type} 信号出膛！")
+                                
+                # 🌟 核心修复：发射 AIDecisionEvent，将大模型的思考过程刻录进海马体！
+                # 强制令其 event_id 与 SignalEvent 保持一致，以便后续真实成交时顺藤摸瓜找到这条记忆。
+                decision_evt = AIDecisionEvent(
+                    event_id=sig.event_id,
+                    timestamp=self.context.now_ts,
+                    source_plugin="AIAgentStrategy",
+                    symbol=symbol,
+                    action=action_str,
+                    confidence=confidence,
+                    original_reasoning=reason,
+                    features_json=json.dumps(features, ensure_ascii=False)
+                )
+                self.event_bus.publish(decision_evt)
+                # 🌟 发射成功时，也把阈值打印出来，方便复盘
+                logger.warning(f"🚀 [信号出膛] {symbol} {action_str} {aligned_quantity}股已进入风控管线！(置信度 {confidence}% >= 动态阈值 {dynamic_threshold}%)")
             else:
-                # 🛡️ 新增：潜意识拦截日志
-                logger.info(f"🛡️ [大脑静默拦截] {symbol} {action_str} 意图被否决: 当前置信度 {confidence}% 未达到发射阈值 {dynamic_threshold}%。")
-    
+                # 🛡️ 新增：防盲区拦截日志，精确暴露死因
+                logger.info(f"🛡️ [大脑静默拦截] {symbol} {action_str} 意图被否决: 当前置信度 {confidence}% 未达到当前市场环境的动态发射阈值 {dynamic_threshold}%。")
+  
     async def _get_embedding_rest(self, text: str) -> Optional[np.ndarray]:
         if not self.gemini_api_key: return None
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.clean_embed_model}:embedContent?key={self.gemini_api_key}"
