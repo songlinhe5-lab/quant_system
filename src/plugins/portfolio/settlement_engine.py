@@ -49,6 +49,9 @@ class SettlementEngine(BaseComponent):
         self.state_file = "data/settlement_state.json"
         self.hk_synced_today = False
         self.us_synced_today = False
+        
+        # 🌟 优化新增：防抖任务锁，防止碎单 (Partial Fills) 密集成交导致频繁轰炸券商 API
+        self._sync_tasks: Dict[str, asyncio.Task] = {}
             
     def _load_state(self):
         """🌟 启动结算：从本地加载未平仓敞口与对账状态，防止内存漂移"""
@@ -108,6 +111,9 @@ class SettlementEngine(BaseComponent):
         self.is_running = False
         if self._eod_cron_task and not self._eod_cron_task.done():
             self._eod_cron_task.cancel()
+        for task in self._sync_tasks.values():
+            if not task.done():
+                task.cancel()
         logger.info("🧾 财务大管家安全下线。")
         self._save_state()
         
@@ -175,8 +181,27 @@ class SettlementEngine(BaseComponent):
                 await self._match_and_consume(symbol, "SELL", order_id, qty, price, timestamp, action)
             # 🌟 触发交易后的结算：每次撮合完毕后，异步存盘，防止程序突然崩溃导致账本丢失
             await asyncio.to_thread(self._save_state)
+            
+            # 🌟 优化修复：触发盘中实时对账！向底层网关下发强行拉取最新持仓快照的指令
+            market = "US" if symbol.startswith("US.") else "HK"
+            if market not in self._sync_tasks or self._sync_tasks[market].done():
+                task = asyncio.create_task(self._delayed_sync(market))
+                self._sync_tasks[market] = task
+                logger.info(f"🔄 [盘中实时对账] 侦测到 {symbol} 成交，已触发 {market} 市场底层真实持仓快照同步！")
         except Exception as e:
             logger.error(f"💥 内存 FIFO 撮合引擎处理交割单 [{order_id}] 时崩溃: {e}", exc_info=True)
+            
+    async def _delayed_sync(self, market: str):
+        """🌟 延迟 2 秒触发物理对账，等待底层券商清算落账，并合并密集碎单"""
+        try:
+            await asyncio.sleep(2.0)
+            self.event_bus.publish(EODSyncRequestEvent(
+                timestamp=self.context.now_ts, 
+                source_plugin=self.plugin_id, 
+                market=market
+            ))
+        finally:
+            self._sync_tasks.pop(market, None)
             
     async def _match_and_consume(self, symbol: str, target_action: str, 
                                  current_order_id: str, current_qty: float, current_price: float, 
