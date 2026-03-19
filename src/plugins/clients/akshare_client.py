@@ -5,7 +5,7 @@ import pandas as pd
 
 logger = logging.getLogger("AKShareNewsClient")
 
-class AKShareNewsClient:
+class AKShareClient:
     """专职新闻抓取：调用东方财富个股新闻接口"""
     @staticmethod
     async def fetch_stock_news(symbol: str) -> pd.DataFrame:

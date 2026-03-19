@@ -9,6 +9,8 @@ import sys
 import os
 from dotenv import load_dotenv
 
+from src.plugins.clients.futu.futu_client import FutuClient
+
 # 1. 环境预加载
 load_dotenv(override=True)
 # 强制将当前目录加入路径，确保相对导入正常
@@ -17,6 +19,7 @@ sys.path.append(os.getcwd())
 # 强行屏蔽第三方库的噪音
 logging.getLogger('matplotlib').setLevel(logging.WARNING)
 
+from src.plugins.clients.finnhub.finnhub_client import FinnhubClient
 from src.plugins.domain_events import NotificationEvent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
@@ -196,6 +199,20 @@ async def stratified_shutdown(registry, event_bus, context):
     # 第五阶段：销毁基础设施
     await registry.stop_all()
     await event_bus.stop()
+    
+    # 🌟 第六阶段：释放全局网络单例底层连接 (核心修复点)
+    logger.info("🔌 第六阶段：正在统一切断底层物理网络单例...")
+    try:
+        # 释放 Finnhub REST/WS 引擎 (异步)
+        finnhub = FinnhubClient() 
+        await finnhub.close()
+        
+        # 释放 Futu OpenD 引擎 (同步)
+        futu = FutuClient()
+        futu.close() 
+    except Exception as e:
+        logger.error(f"❌ 释放全局单例时发生异常: {e}")
+        
     logger.info(f"👋 所有层级已安全脱钩。Quant System Out. [Version: {VERSION}]")
 
 if __name__ == "__main__":

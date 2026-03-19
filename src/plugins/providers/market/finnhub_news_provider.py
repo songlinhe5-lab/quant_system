@@ -8,11 +8,13 @@ from typing import List, Tuple
 from pathlib import Path
 import pytz
 
-from src.plugins.providers.market.clients.finnhub_news_client import FinnhubNewsClient
-from src.plugins.providers.market.parsers.finnhub_news_parser import FinnhubNewsParser
 from src.core.component import BaseComponent
 from src.plugins.domain_events import AITokenUsageEvent, NewsEvent
 from src.core.models import ProviderStatusEvent, ConnectionStatus
+from src.plugins.providers.market.parsers.finnhub_news_parser import FinnhubNewsParser
+
+# 🌟 核心升级：引入全局门面单例 FinnhubClient
+from src.plugins.clients.finnhub.finnhub_client import FinnhubClient
 
 logger = logging.getLogger("FinnhubNewsProvider")
 
@@ -21,7 +23,11 @@ logger = logging.getLogger("FinnhubNewsProvider")
 # ==========================================
 class FinnhubNewsProvider(BaseComponent):
     """
-    Finnhub 突发新闻情报泵 (v5.0 三层架构分离版)
+    Finnhub 突发新闻情报泵 (v6.0 门面单例适配版)
+    特性：
+    1. 彻底废弃独立的 API 客户端，全面接入全局 FinnhubClient。
+    2. 免疫 429 报错，底层 REST 引擎全自动令牌桶排队防抖。
+    3. 保留大模型翻译独立会话，双通道无缝衔接。
     """
     plugin_id = "FinnhubNewsProvider"
 
@@ -35,7 +41,7 @@ class FinnhubNewsProvider(BaseComponent):
         self._polling_task = None
         self.seen_news_ids: List[str] = []
         
-        # 🌟 挂载翻译引擎大模型凭证 (Gemini 优先，DeepSeek 兜底)
+        # 挂载翻译引擎大模型凭证 (Gemini 优先，DeepSeek 兜底)
         self.gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
         self.llm_api_key = os.getenv("DEEPSEEK_API_KEY", "")
         self.llm_api_url = "https://api.deepseek.com/chat/completions"
@@ -43,11 +49,10 @@ class FinnhubNewsProvider(BaseComponent):
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
         self.cache_file = os.path.join(project_root, "data", "finnhub_news_state.json")
         
-        # 实例化下属组件
-        self.client = FinnhubNewsClient(self.api_key)
+        # 🌟 挂载全局单例与 Parser
+        self.finnhub_client = FinnhubClient(self.api_key)
         self.parser = FinnhubNewsParser()
 
-    # (持久化与生命周期逻辑保持不变)
     def _load_state(self):
         if os.path.exists(self.cache_file):
             try:
@@ -79,24 +84,41 @@ class FinnhubNewsProvider(BaseComponent):
             logger.error("🚨 [配置拦截] FinnhubNews 未检测到有效的 api_key！已切断此情报泵的动力，停止抓取。")
         else:
             self.running = True
-            logger.info("📰 Finnhub 三层架构情报泵已挂载...")
+            logger.info("📰 Finnhub 全局单例架构情报泵已挂载...")
+            
+            # 确保全局 REST 连接池开启
+            await self.finnhub_client.initialize()
+            
             self.event_bus.publish(ProviderStatusEvent(
                 provider_name=self.plugin_id, status=ConnectionStatus.CONNECTED, timestamp=self.context.now_ts
             ))
 
     async def shutdown(self):
         self.running = False
+        # 1. 优雅销毁后台轮询任务
         if self._polling_task and not self._polling_task.done():
             self._polling_task.cancel()
+            try:
+                # 必须强行 await 等待协程真正抛出 CancelledError 并执行完 finally 块中的 close()
+                # 否则底层的 aiohttp 线程池会被悬空，导致 300 秒超时警告！
+                await asyncio.wait_for(self._polling_task, timeout=3.0)
+            except asyncio.CancelledError:
+                pass
+            except asyncio.TimeoutError:
+                logger.warning("⚠️ 新闻情报后台协程关闭超时，强行剥离。")
+            except Exception as e:
+                logger.debug(f"⚠️ 新闻情报后台协程关闭异常: {e}")
+                
+        # 2. 状态落地
         self._save_state()
-        logger.info("📰 Finnhub 新闻情报泵已断开。")
+
+        logger.info("✅ Finnhub 新闻情报泵底层资源已彻底释放。")
 
     async def subscribe_news(self, symbols: List[str]):
-        # 🌟 核心修复：如果组件处于熔断离线状态，拒绝接收网关分发的任务
         if not self.running:
             return
         
-        # 🌟 核心修复：精准过滤掉没有公司新闻的 ETF 和指数 (如 SPY, QQQ, ^VIX)
+        # 精准过滤掉没有公司新闻的 ETF 和指数
         us_symbols = [
             s for s in symbols 
             if s.startswith("US.") 
@@ -105,13 +127,14 @@ class FinnhubNewsProvider(BaseComponent):
             and "^" not in s
         ]
         
-        us_symbols = [s for s in symbols if s.startswith("US.")]
         if not us_symbols: return
         self.subscribed_symbols.update(us_symbols)
         if not self._polling_task or self._polling_task.done():
             self._polling_task = asyncio.create_task(self._news_polling_loop())
             
-    # 🌟 核心跃迁：赋予 LLM 情感打分能力！
+    # ==========================================
+    # 🧠 大模型翻译与情感打分
+    # ==========================================
     async def _translate_and_score_news(self, title: str, content: str, session: aiohttp.ClientSession) -> Tuple[str, str, float]:
         if not title.strip() and not content.strip(): 
             return title, content, 0.0
@@ -129,7 +152,6 @@ class FinnhubNewsProvider(BaseComponent):
         timeout = aiohttp.ClientTimeout(total=10)
 
         if self.gemini_api_key:
-            # 🌟 核心改进：支持指定模型名称，比如 gemini-3.1-flash-lite
             gemini_model = self.context.config.get("plugin_configs", {}).get("FinnhubNewsProvider", {}).get("gemini_model", "gemini-3.1-flash-lite")
             gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={self.gemini_api_key}"
             gemini_payload = {
@@ -140,7 +162,6 @@ class FinnhubNewsProvider(BaseComponent):
                 async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         data = await resp.json()
-                                                # 🌟 核心捕获：记录 Gemini Token 消耗
                         usage = data.get("usageMetadata", {})
                         prompt_tokens = usage.get("promptTokenCount", 0)
                         completion_tokens = usage.get("candidatesTokenCount", 0)
@@ -173,7 +194,6 @@ class FinnhubNewsProvider(BaseComponent):
                     if resp.status == 200:
                         data = await resp.json()
                         
-                        # 🌟 核心捕获：记录兜底模型 DeepSeek 的 Token 消耗
                         usage = data.get("usage", {})
                         prompt_tokens = usage.get("prompt_tokens", 0)
                         completion_tokens = usage.get("completion_tokens", 0)
@@ -200,18 +220,11 @@ class FinnhubNewsProvider(BaseComponent):
         system_prompt = "你是一个专业的金融同传翻译员。请将以下英文财经新闻标题或摘要翻译成流畅的中文。只返回中文翻译结果，不要任何解释。"
         timeout = aiohttp.ClientTimeout(total=8)
 
-        # ----------------------------------------------------
-        # 优先通道：Gemini 翻译 (快且额度高)
-        # ----------------------------------------------------
         if self.gemini_api_key:
             gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
             gemini_payload = {
-                "contents": [{
-                    "parts": [{"text": f"System Instruction: {system_prompt}\n\nContent to translate:\n{text}"}]
-                }],
-                "generationConfig": {
-                    "temperature": 0.1
-                }
+                "contents": [{"parts": [{"text": f"System Instruction: {system_prompt}\n\nContent to translate:\n{text}"}]}],
+                "generationConfig": {"temperature": 0.1}
             }
             try:
                 async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
@@ -227,9 +240,6 @@ class FinnhubNewsProvider(BaseComponent):
             except Exception as e:
                 logger.debug(f"⚠️ Gemini 翻译网络断链 ({type(e).__name__})，触发降级保护...")
 
-        # ----------------------------------------------------
-        # 兜底通道：DeepSeek 翻译
-        # ----------------------------------------------------
         if self.llm_api_key:
             headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
             ds_payload = {
@@ -250,12 +260,8 @@ class FinnhubNewsProvider(BaseComponent):
             except Exception as e:
                 logger.debug(f"⚠️ DeepSeek 翻译断链，回退至纯文本：{e}")
 
-        # ----------------------------------------------------
-        # 终极防线：双通道失败，返回原生英文
-        # ----------------------------------------------------
         return text
     
-    # 🌟 核心优化：标题与正文打包一次性调用 API，并强制返回 JSON
     async def _translate_news_item(self, title: str, content: str, session: aiohttp.ClientSession) -> tuple[str, str]:
         if not title.strip() and not content.strip(): 
             return title, content
@@ -267,14 +273,13 @@ class FinnhubNewsProvider(BaseComponent):
         user_text = f"Title: {title}\nContent: {content}"
         timeout = aiohttp.ClientTimeout(total=10)
 
-        # 1. 优先使用 Gemini (原生 JSON 支持)
         if self.gemini_api_key:
             gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
             gemini_payload = {
                 "contents": [{"parts": [{"text": f"System Instruction: {system_prompt}\n\nNews to translate:\n{user_text}"}]}],
                 "generationConfig": {
                     "temperature": 0.1,
-                    "responseMimeType": "application/json" # 强制返回 JSON 对象
+                    "responseMimeType": "application/json"
                 }
             }
             try:
@@ -285,20 +290,18 @@ class FinnhubNewsProvider(BaseComponent):
                         if candidates:
                             res_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                             if res_text:
-                                # 兼容性清洗，去除可能的 markdown block
                                 res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
                                 return res_json.get("title", title), res_json.get("content", content)
             except Exception as e: 
                 logger.debug(f"⚠️ Gemini 合并翻译异常: {e}")
 
-        # 2. 备用链路 DeepSeek (原生 JSON 支持)
         if self.llm_api_key:
             headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
             ds_payload = {
                 "model": "deepseek-chat",
                 "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_text}],
                 "temperature": 0.1,
-                "response_format": {"type": "json_object"} # 强制返回 JSON 对象
+                "response_format": {"type": "json_object"}
             }
             try:
                 async with session.post(self.llm_api_url, headers=headers, json=ds_payload, timeout=timeout) as resp:
@@ -313,23 +316,21 @@ class FinnhubNewsProvider(BaseComponent):
         return title, content
 
     # ==========================================
-    # ⚙️ 核心嗅探引擎 (调用 Client -> 传给 Parser -> 分发 Event)
+    # ⚙️ 核心嗅探引擎 (剥离 REST 请求，纯净路由)
     # ==========================================
     async def _news_polling_loop(self):
         logger.info("🧵 Finnhub 新闻嗅探后台协程已点火...")
         
-        async with aiohttp.ClientSession() as session:
+        # 仅保留用于大模型翻译请求的专有 Session
+        async with aiohttp.ClientSession() as llm_session:
             while self.running:
                 if not self.subscribed_symbols:
                     await asyncio.sleep(10)
                     continue
 
-                # 🌟 核心调优：情报源无休市！
-                # 如果处于盘中活跃期，采用标准频率 (如60秒)；若在盘外或周末，则降频为 5 倍间隔以保护 API 额度，但绝不关机。
                 current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
 
                 now = datetime.now()
-                # 🌟 智能回溯窗口：周一回溯3天(覆盖周末)，平时平时只回溯1天(最近24小时)
                 days_back = 3 if now.weekday() == 0 else 1
                 start_date = (now - timedelta(days=days_back)).strftime('%Y-%m-%d')
                 end_date = now.strftime('%Y-%m-%d')
@@ -338,8 +339,9 @@ class FinnhubNewsProvider(BaseComponent):
                 for symbol in list(self.subscribed_symbols):
                     if not self.running: break
                     try:
-                        # 1. 通过 Client 获取脏数据
-                        raw_data = await self.client.fetch_company_news(session, symbol, start_date, end_date)
+                        finnhub_sym = symbol.split(".")[-1]
+                        # 🌟 核心替换：直接呼叫全局 REST 引擎拉取数据！自带防封与限流缓冲。
+                        raw_data = await self.finnhub_client.rest.get_company_news(finnhub_sym, start_date, end_date)
                         
                         # 2. 通过 Parser 洗出干净的事件列表
                         parsed_events = self.parser.parse_news(self.plugin_id, symbol, raw_data, self.context.now_ts)
@@ -353,25 +355,23 @@ class FinnhubNewsProvider(BaseComponent):
                             self.seen_news_ids.append(news_id)
                             has_new_items = True
                             
-                            # 🌟 高效合并翻译：一次 API 请求，JSON 解析分离标题与正文
-                            trans_title, trans_content = await self._translate_news_item(ev.title, ev.content, session)
+                            # 高效合并翻译：传给独立的大模型 Session
+                            trans_title, trans_content = await self._translate_news_item(ev.title, ev.content, llm_session)
                             if trans_title and trans_title != ev.title:
                                 ev.translated_title = f"🇨🇳 [汉化] {trans_title}"
                                 ev.translated_content = trans_content
                             
                             self.event_bus.publish(ev)
                             
-                            # 🌟 优化：终端日志显示中文，Event 原属性保留英文
                             pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')
                             logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {getattr(ev, 'translated_title', ev.title)}")
 
-                    except ConnectionRefusedError:
-                        logger.warning("⏳ [英文雷达] 触发 Finnhub 限流，退避 30 秒...")
-                        await asyncio.sleep(30)
-                        break 
                     except Exception as e:
+                        # 🌟 底层 429 已经被单例防线拦截并排队处理。
+                        # 若抛到此处，多为真断网或极端异常，轻量化抓取异常即可
                         logger.debug(f"❌ 截获 {symbol} 英文情报失败: {e}")
                         
+                    # 避免对 Finnhub 门面发动饱和攻击，给 Tool 调用预留喘息 Token
                     await asyncio.sleep(1.5) 
                 
                 if has_new_items:

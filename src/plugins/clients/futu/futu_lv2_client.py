@@ -1,9 +1,11 @@
-from datetime import datetime
 import logging
 import asyncio
 import time
+from datetime import datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
+from typing import Optional, Callable
+
 from futu import OpenQuoteContext, SubType, StockQuoteHandlerBase, RET_OK
 
 logger = logging.getLogger("FutuClient")
@@ -23,7 +25,6 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
             
             if isinstance(data, pd.DataFrame):
                 # 🚨 性能修复：严禁在超高频环境使用 iterrows()
-                # 改用 to_dict 批量转原生字典，性能提升百倍，彻底消灭队列积压！
                 records = data.to_dict('records')
                 for row in records:
                     self._extract_and_dispatch(row, recv_time)
@@ -44,9 +45,6 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
             time_str = str(row.get('data_time', ''))
             
             if date_str and time_str and date_str != 'N/A' and time_str != 'N/A':
-                # 🚨 性能修复：放弃极慢的 pd.to_datetime，改用原生 strptime
-                # dt_str = f"{date_str} {time_str}"
-                # dt_naive = pd.to_datetime(dt_str)
                 dt_naive = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M:%S")
                 
                 # 🌍 智能时区判定：美股用美东时间，港股/A股用北京时间
@@ -58,94 +56,85 @@ class FutuLV2QuoteHandler(StockQuoteHandlerBase):
                 # 赋予时区属性并提取绝对秒数
                 dt_aware = dt_naive.replace(tzinfo=tz)
                 real_timestamp = dt_aware.timestamp()
-        except Exception as e:
-            # 提取失败保持静默，Provider 的 _on_futu_tick_received 会用 now_ts 兜底
+        except Exception:
             pass 
 
         if not self.loop.is_closed():
-            # 🌟 投递 4 个参数，完美契合 Provider 的新签名
-            # 增加 recv_time 传递，用于精准测量本地管道延迟
             self.loop.call_soon_threadsafe(self.callback, symbol, price, volume, real_timestamp, recv_time)
 
+
 class FutuLV2Client:
-    """富途行情客户端管理"""
-    def __init__(self, host: str, port: int, on_tick_callback):
+    """
+    📉 富途 LV2 行情专用引擎 (Sub-system)
+    专注于维护 OpenQuoteContext，处理订阅与底层回调。
+    未来如果富途 API 大改版，只需在此类中修改，绝不波及上层 Facade。
+    """
+    def __init__(self, host: str, port: int):
         self.host = host
         self.port = port
-        self.on_tick_callback = on_tick_callback
-        self.quote_ctx = None
+        self.quote_ctx: Optional[OpenQuoteContext] = None
         self.is_connected = False
-        self.loop = asyncio.get_running_loop()
+        
+        self._on_tick_callback: Optional[Callable] = None
+        self._loop = None
 
-    def connect_and_subscribe(self, symbols: list) -> bool:
-        """建立连接并订阅"""
+    def set_callback(self, callback: Callable):
+        """动态注册 Tick 接收回调"""
+        self._on_tick_callback = callback
+        self._loop = asyncio.get_running_loop()
+
+    def connect(self) -> bool:
+        """建立底层物理连接 (同步阻塞方法，外部需用 to_thread 包装)"""
+        if self.is_connected and self.quote_ctx:
+            return True
+            
         try:
             self.quote_ctx = OpenQuoteContext(host=self.host, port=self.port)
-            self.quote_ctx.set_handler(FutuLV2QuoteHandler(self.on_tick_callback, self.loop))
-            # 🌟 核心改进：解决 "code_list is null" 报错
-            # 如果没有标的，只需确认物理连接开启，不发送 subscribe 指令
-            if not symbols:
-                logger.info("📡 富途物理链路已建立 (等待网关下发初始标的...)")
-                self.is_connected = True
-                return True
+            if self._on_tick_callback and self._loop:
+                self.quote_ctx.set_handler(FutuLV2QuoteHandler(self._on_tick_callback, self._loop))
             
-            ret, data = self.quote_ctx.subscribe(symbols, [SubType.QUOTE], is_first_push=True)
-            
-            if ret == RET_OK:
-                self.is_connected = True
-                logger.info(f"🟢 富途 LV2 订阅成功: {symbols}")
-                return True
-            else:
-                logger.error(f"❌ 富途订阅失败: {data}")
-                self.close()
-                return False
+            self.is_connected = True
+            logger.info(f"📡 富途 OpenD 行情链路已建立 (Host: {self.host}:{self.port})")
+            return True
         except Exception as e:
             logger.error(f"💥 富途行情连接崩溃: {e}")
             self.close()
             return False
 
-    # 🌟 新增：供 MarketDataGateway 动态调拨兵力使用
     def subscribe(self, symbols: list) -> bool:
-        """增量挂载新标的 (热拔插)"""
-        if not self.is_connected or not self.quote_ctx:
+        """增量挂载新标的"""
+        if not self.is_connected or not self.quote_ctx or not symbols:
             return False
         try:
             ret, data = self.quote_ctx.subscribe(symbols, [SubType.QUOTE], is_first_push=True)
             if ret == RET_OK:
-                logger.info(f"🟢 富途 LV2 增量订阅成功: {symbols}")
+                logger.info(f"🟢 富途 LV2 订阅成功: {symbols}")
                 return True
             else:
-                logger.error(f"❌ 富途增量订阅失败: {data}")
+                logger.error(f"❌ 富途订阅失败: {data}")
                 return False
         except Exception as e:
-            logger.error(f"💥 富途增量订阅异常: {e}")
+            logger.error(f"💥 富途订阅异常: {e}")
             return False
 
-    # 🌟 新增：供 MarketDataGateway 释放无用兵力使用
     def unsubscribe(self, symbols: list) -> bool:
-        """卸载无用标的 (释放底层资源)"""
-        if not self.is_connected or not self.quote_ctx:
+        """卸载标的"""
+        if not self.is_connected or not self.quote_ctx or not symbols:
             return False
         try:
             ret, data = self.quote_ctx.unsubscribe(symbols, [SubType.QUOTE])
             if ret == RET_OK:
-                logger.info(f"🔴 富途 LV2 局部退订成功: {symbols}")
+                logger.info(f"🔴 富途 LV2 退订成功: {symbols}")
                 return True
             else:
-                logger.error(f"❌ 富途局部退订失败: {data}")
+                logger.error(f"❌ 富途退订失败: {data}")
                 return False
         except Exception as e:
-            logger.error(f"💥 富途局部退订异常: {e}")
+            logger.error(f"💥 富途退订异常: {e}")
             return False
-        
-    def close(self):
-        self.is_connected = False
-        if self.quote_ctx:
-            self.quote_ctx.close()
-            self.quote_ctx = None
-            
+
     def get_market_snapshot(self, symbols: list) -> tuple:
-        """获取市场快照 (供上层查询合约规则等)"""
+        """获取市场快照 (供查合约规则等)"""
         if not self.is_connected or not self.quote_ctx:
             return -1, "Quote context not ready"
         try:
@@ -153,3 +142,24 @@ class FutuLV2Client:
         except Exception as e:
             logger.error(f"💥 富途获取快照异常: {e}")
             return -1, str(e)
+        
+    def request_history_kline(self, symbol: str, start: str, end: str, ktype, autype, max_count: int, page_req_key: Optional[bytes] = None):
+        """同步阻塞方法：向富途请求历史 K 线 (供 Provider 的 to_thread 调用)"""
+        if not self.is_connected or not self.quote_ctx:
+            return -1, "Quote context not ready", None
+        try:
+            return self.quote_ctx.request_history_kline(
+                symbol, start=start, end=end, ktype=ktype, 
+                autype=autype, max_count=max_count, page_req_key=page_req_key
+            )
+        except Exception as e:
+            logger.error(f"💥 富途历史K线拉取异常: {e}")
+            return -1, str(e), None
+            
+    def close(self):
+        """安全释放 OpenD 行情连接"""
+        self.is_connected = False
+        if self.quote_ctx:
+            self.quote_ctx.close()
+            self.quote_ctx = None
+            logger.info("🔌 富途 OpenD 行情链路已释放。")

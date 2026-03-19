@@ -10,7 +10,7 @@ from typing import List
 from src.core.component import BaseComponent
 from src.core.models import ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.akshare_news_parser import AKShareNewsParser
-from src.plugins.providers.market.clients.akshare_news_client import AKShareNewsClient
+from src.plugins.clients.akshare_client import AKShareClient
 
 logger = logging.getLogger("AKShareNewsProvider")
 
@@ -33,7 +33,7 @@ class AKShareNewsProvider(BaseComponent):
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
         self.cache_file = os.path.join(project_root, "data", "akshare_news_state.json")
         
-        self.client = AKShareNewsClient()
+        self.client = AKShareClient()
         self.parser = AKShareNewsParser()
 
     def _load_state(self):

@@ -4,42 +4,40 @@ import pandas as pd
 from typing import List, Dict, Any, cast
 
 # 富途 SDK
-from futu import OpenQuoteContext, RET_OK, KLType, AuType
+from futu import RET_OK, KLType, AuType
 
+from src.core.component import BaseComponent
 from src.core.event_bus import EventBus
 from src.core.context import SystemContext
 
+# 🌟 核心升级：引入全局门面单例 FutuClient
+from src.plugins.clients.futu.futu_client import FutuClient
+
 logger = logging.getLogger("FutuHistory")
 
-class FutuHistoricalProvider:
+class FutuHistoricalProvider(BaseComponent):
     """
-    富途历史时空穿梭机。
+    富途历史时空穿梭机 (v4.0 门面单例适配版)。
     完美遵循 IHistoricalProvider 协议。专职负责在策略冷启动时，去交易所拉取历史 K 线。
     """
-    def __init__(self, event_bus: EventBus, context: SystemContext):
-        self.event_bus = event_bus
-        self.context = context
-        self.quote_ctx = None
+    plugin_id = "FutuHistoricalProvider"
         
-        # 共享 FutuStreamProvider 的配置端口
-        futu_cfg = self.context.config.get("plugin_configs", {}).get("FutuStreamProvider", {})
-        self.host = futu_cfg.get("host", "127.0.0.1")
-        self.port = futu_cfg.get("port", 11111)
+    def on_init(self) -> None:
+        # 共享配置端口
+        futu_cfg = self.context.config.get("plugin_configs", {}).get("FutuMarketProvider", {})
+        self.futu_host = futu_cfg.get("futu_host", "127.0.0.1")
+        self.futu_port = futu_cfg.get("futu_port", 11111)
+        
+        # 🌟 挂载全局单例，绝不自己私自建立连接
+        self.futu_client = FutuClient(host=self.futu_host, port=self.futu_port)
 
     async def startup(self):
-        """挂载连接，但不主动发消息（因为历史数据是按需拉取的）"""
-        logger.info(f"📚 正在建立 FutuOpenD 历史数据通道 [{self.host}:{self.port}]...")
-        try:
-            # 建立一个专用于拉取历史的上下文（实盘流和历史流建议复用，但在简单架构中单独建也无妨）
-            self.quote_ctx = OpenQuoteContext(host=self.host, port=self.port)
-            logger.info("🟢 FutuHistoricalProvider 已就绪，随时响应网关回拨请求。")
-        except Exception as e:
-            logger.error(f"❌ 富途历史通道建立失败: {e}")
+        """挂载就绪，不主动发消息（历史数据是按需被动拉取的）"""
+        logger.info("📚 FutuHistoricalProvider 已就绪，共享全局底层物理通道，随时响应历史回填请求。")
 
     async def shutdown(self):
-        logger.info("📚 正在切断富途历史通道...")
-        if self.quote_ctx:
-            self.quote_ctx.close()
+        logger.info("📚 富途历史数据通道已安全休眠。")
+        # 释放操作由 MarketProvider 或全局控制统一调用 self.futu_client.close() 即可，此处无需重复关闭
 
     # ==========================================
     # 🌟 核心契约实现：响应网关的历史拉取请求
@@ -50,8 +48,9 @@ class FutuHistoricalProvider:
         :param timeframe: 系统通用格式，如 '1M', '5M', '1D'
         :param limit: K线根数
         """
-        if not self.quote_ctx:
-            logger.error(f"❌ 无法拉取 {symbol} 历史，富途连接未就绪。")
+        # 确保底层通道已由行情引擎打通
+        if not getattr(self.futu_client.lv2, 'is_connected', False):
+            logger.error(f"❌ 无法拉取 {symbol} 历史，富途全局连接未就绪。")
             return []
 
         # 1. 将系统的 Timeframe 翻译成富途底层的枚举
@@ -72,23 +71,22 @@ class FutuHistoricalProvider:
         
         # 翻页循环保护伞
         while True:
-            # 算出还需要多少根数据
             needed_count = limit - len(all_records)
             if needed_count <= 0:
                 break
                 
-            # 每次最多只向富途要 1000 根，防止超载
             request_count = min(needed_count, 1000)
 
-            # 发起底层调用
-            ret, data, page_req_key = self.quote_ctx.request_history_kline(
+            # 🌟 核心升级：利用 asyncio.to_thread 防止 C++ 阻塞调用卡死主事件循环
+            ret, data, page_req_key = await asyncio.to_thread(
+                self.futu_client.request_history_kline,
                 symbol, 
                 start='', 
                 end='', 
                 ktype=futu_kl_type, 
                 autype=AuType.QFQ,  # 坚定使用前复权
                 max_count=request_count,
-                page_req_key=page_req_key # 🌟 翻页书签
+                page_req_key=page_req_key
             )
 
             if ret == RET_OK and isinstance(data, pd.DataFrame) and not data.empty:
