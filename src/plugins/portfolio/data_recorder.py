@@ -2,6 +2,7 @@ import os
 import json
 import logging
 from pathlib import Path
+import time
 from typing import Dict
 from src.core.component import BaseComponent
 
@@ -68,20 +69,39 @@ class DataRecorder(BaseComponent):
         
     async def on_news(self, event: NewsEvent):
         try:
+            # 🌟 优化1：安全的时间戳处理
+            # 防范上游 API 波动导致 published_ts 为空或类型异常，触发 TypeError 崩溃
+            published_ts = getattr(event, 'published_ts', None)
+            if not isinstance(published_ts, (int, float)):
+                published_ts = time.time()
+                
+            # 计算真实延迟与实效性过滤 (6小时 = 21600秒)
+            delay_seconds = int(time.time() - published_ts)
+            is_stale = (delay_seconds > 21600)
+            
+            # 🌟 优化2：强化翻译字段的安全回退逻辑
+            # 解决之前日志中 "DeepSeek 合并翻译异常" 导致该字段为 None 的问题
+            trans_title = getattr(event, 'translated_title', None)
+            trans_content = getattr(event, 'translated_content', None)
+            
             data = {
-                "symbol": event.symbol,
-                "title": event.title,
-                "content": event.content,
-                "translated_title": getattr(event, 'translated_title', event.title),
-                "translated_content": getattr(event, 'translated_content', event.content),
-                "source": event.source,
-                "published_ts": event.published_ts
+                "symbol": getattr(event, 'symbol', 'UNKNOWN'),
+                "title": getattr(event, 'title', ''),
+                "content": getattr(event, 'content', ''),
+                # 如果翻译失败（返回 None 或空串），强制回退使用原生英文，防止数据库存入 NULL
+                "translated_title": trans_title if trans_title else getattr(event, 'title', ''),
+                "translated_content": trans_content if trans_content else getattr(event, 'content', ''),
+                "source": getattr(event, 'source', 'Unknown'),
+                "published_ts": published_ts,
+                "is_stale": 1 if is_stale else 0 # 🌟 新增字段方便后端过滤
             }
             success = await self.db_manager.insert_market_news(data)
             if success:
-                logger.debug(f"💾 [情报落盘] {event.symbol} 新闻已记录。")
+                status_icon = "📜" if is_stale else "🔥"
+            logger.debug(f"💾 [{status_icon} 情报入库] {event.symbol} | 延迟: {int(time.time()-event.published_ts)}s")
         except Exception as e:
-            logger.error(f"❌ [数据刻录] 入库 NewsEvent 失败: {e}")
+            # 🌟 优化4：增加 exc_info=True，在出错时能打印完整的错误堆栈，方便日后排查
+            logger.error(f"❌ [数据刻录] NewsEvent 入库失败: {e}", exc_info=True)
             
     async def on_telemetry(self, event: SystemTelemetryEvent):
         """记录底层硬件与网络状态，供 Dashboard 大屏展现"""
@@ -98,8 +118,8 @@ class DataRecorder(BaseComponent):
                 "uptime_sec": getattr(event, 'uptime_sec', 0.0)     # 🌟 提取新指标
             }
             await self.db_manager.insert_system_telemetry(data)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"遥测落盘静默失败: {e}")
 
     # ==========================================
     # 🔍 数据查询服务 (Event-based RPC / 响应大脑 RAG 请求)
@@ -191,16 +211,36 @@ class DataRecorder(BaseComponent):
     async def on_ai_decision(self, event: AIDecisionEvent):
         """拦截大脑决策，刻录至 SQLite 形成海马体记忆"""
         # 将面向对象的 Event 解构为底层数据库需要的字典 (Dictionary) 格式
-        memory_data = {
-            "event_id": event.event_id,
-            "source_plugin": event.source_plugin,
-            "symbol": event.symbol,
-            "action": event.action,
-            "confidence": event.confidence,
-            "original_reasoning": event.original_reasoning,
-            "features_json": event.features_json,
-            "timestamp": event.timestamp
-        }
+        """拦截大脑决策，刻录至 SQLite 并过滤系统异常产生的脏数据"""
+        
+        # 🌟 关键改进：识别并隔离“由于超时产生的假决策”
+        is_system_failure = (event.confidence == 0.0 and "Error" in (event.original_reasoning or ""))
+        
+        if is_system_failure:
+            logger.warning(f"🚨 [脏数据过滤] 标的 {event.symbol} 的决策因网络故障({event.original_reasoning})失效。仅保留审计日志，不进入 RAG 学习池。")
+            # 依然记录到数据库以供审计，但在 features_json 中标记错误，供 Dashboard 过滤
+            error_features = {"is_error": True, "error_msg": event.original_reasoning}
+            memory_data = {
+                "event_id": event.event_id,
+                "source_plugin": event.source_plugin,
+                "symbol": event.symbol,
+                "action": "SYSTEM_ERROR", # 强制重标记动作
+                "confidence": 0.0,
+                "original_reasoning": event.original_reasoning,
+                "features_json": json.dumps(error_features),
+                "timestamp": event.timestamp
+            }
+        else:
+            memory_data = {
+                "event_id": event.event_id,
+                "source_plugin": event.source_plugin,
+                "symbol": event.symbol,
+                "action": event.action,
+                "confidence": event.confidence,
+                "original_reasoning": event.original_reasoning,
+                "features_json": event.features_json,
+                "timestamp": event.timestamp
+            }
         # 呼叫底层的数据库管家进行物理写入
         await self.db_manager.insert_ai_memory(memory_data)
             

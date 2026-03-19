@@ -29,7 +29,7 @@
 3. **Observe**: 拦截器执行本地代码，解析物理数据，将结果安全返回给探员。  
 4. **Loop/Suspend**: 探员给出决策，或向调度引擎 (TaskScheduler) 注册“唤醒闹钟”挂起。
 
-## **三、 扩充后的子任务分解清单 (WBS)**
+## **三、 扩充后的子任务分解清单 (WBS) 与使用场景**
 
 ### **3.1 基础设施：Function Calling 与状态挂起引擎 \[🟢 已实现\]**
 
@@ -40,76 +40,50 @@
 
 #### **第一梯队：核心投研与宏观感知 \[🟢 已实现\]**
 
-* **深度投研类 (Deep Research)**  
-  * 📚 LocalResearchTool: 扫描解析本地目录中的 PDF/Markdown 研报。  
+* **深度投研类 (Deep Research)** \* 📚 LocalResearchTool: 扫描解析本地目录中的 PDF/Markdown 研报。  
   * 📊 EarningsConsensusTool: 获取华尔街对 EPS/营收的预期差 (Beat/Miss)。  
-* **聪明钱追踪类 (Smart Money)**  
-  * 🎲 OptionsOddsTool: 提取期权链 IV 偏差，反推华尔街真金白银押注方向。  
+* **聪明钱追踪类 (Smart Money)** \* 🎲 OptionsOddsTool: 提取期权链 IV 偏差，反推华尔街真金白银押注方向。  
   * 🕵️ InsiderTradingTool: 追踪高管与政客的异常买卖行为。  
-* **跨市场联动类 (Cross-Asset)**  
-  * 🌍 MacroResonanceTool: 提取 DXY、US10Y、BTC 异动，提供流动性参考。  
-* **叙事发掘类 (Narrative)**  
-  * 🌐 WebSearchTool: 接入搜索引擎，抓取最新市场新闻与论坛情绪。  
+* **跨市场联动类 (Cross-Asset)** \* 🌍 MacroResonanceTool: 提取 DXY、US10Y、BTC 异动，提供流动性参考。  
+* **叙事发掘类 (Narrative)** \* 🌐 WebSearchTool: 接入搜索引擎，抓取最新市场新闻与论坛情绪。  
   * 🔥 SectorHeatmapTool: 获取板块资金净流入排行，判断攻防轮动。
 
-#### **第二梯队：高阶量化 Alpha 捕获 \[🚀 尚未实现 / Planned\]**
+#### **第二梯队：高阶量化 Alpha 捕获 \[🚀 规划中 / 实战急需\]**
 
-* **微观交易结构与暗池 (Microstructure & Dark Pools)**  
-  * 🕳️ DarkPoolPrintsTool: 查询场外暗池与大宗交易密集成交区，探测机构“铁底”。  
-  * ⚖️ OrderBookImbalanceTool: 拉取 LV2 买卖十档盘口失衡度，防御天量压盘。  
-  * 🩳 ShortSqueezeScanner: 扫描做空比例、回补天数与融券费率，捕捉“散户逼空”。  
-* **事件日历与硬核避险 (Macro Calendar & Event Risk)**  
-  * 📅 EconomicCalendarTool: 扫描 CPI、非农等宏观日历，规避“掷硬币”式裸奔。  
-  * 🎤 FedSpeakTracker: 专门追踪美联储关键官员讲话与鹰鸽态度。  
-* **另类数据与极致情绪 (Alternative Data)**  
-  * 🦍 RetailSentimentTool: 统计 Reddit (WSB)/StockTwits 上的特定表情符号热度。  
-  * 🚢 SupplyChainCommodityTool: 实现上下游映射（如铜矿股自动查询 LME 铜现货价）。  
-* **相对估值与同业对比 (Relative Valuation)**  
-  * 👯 PeerComparisonTool: 自动拉取竞争对手（如同属芯片板块的 NVDA vs AMD）的动态 PE/PS 进行对比。
+* **微观交易结构与暗池 (Microstructure & Dark Pools)** \* ⚖️ OrderBookImbalanceTool: 盘口失衡探测器。  
+  * **使用场景**：当 AI 发现 RSI 极度超卖准备抄底接飞刀时，下单前调用此工具扫描 LV2 订单簿。若上方存在百万股天量压盘，判定为诱多，立即终止 BUY 协议，极大减少滑点摩擦。  
+  * 🩳 ShortSqueezeScanner: 散户逼空扫描仪。  
+    * **使用场景**：当探测到某标的成交量激增数倍且期权 IV 飙升，但并未发现内部高管买入时。调用此工具查看空头持仓比（Short Interest）。若极高，则判定为“空头踩踏逼空”，指导 AI 果断追入，消除 AI 认知幻觉。  
+* **事件日历与硬核避险 (Macro Calendar & Event Risk)** \* 📅 EconomicCalendarTool: 宏观日历避险器。  
+  * **使用场景**：在美联储 FOMC 决议、非农（NFP）公布前 12 小时自动预警。防止 AI 在重大数据公布的瞬间因流动性剧震（如美债收益率瞬间飙升）而引发错误止损或接盘。
 
 ### **3.3 异构情报分析员实装 (Heterogeneous Agents)**
 
-*标注说明：*
+* 🥷 **EarningsHacker (财报黑客)** \[⚖️ 双重强依赖\]：三段式生命周期，从期权押注、预期差到盘后消化连续追踪。  
+* 🐺 **SmartMoneyTracker (聪明钱猎犬)** \[📊 强依赖数据源\]：结合内幕交易与期权 IV 侦测资金动向。  
+* 🌊 **NarrativeSurfer (叙事冲浪者)** \[🧠 强依赖大模型\]：通过板块热力图和网搜，提炼宏大叙事。  
+* 🦉 **CrossAssetArbiter (跨市场共振预警机)** \[📊 强依赖数据源\]：监测股债双杀或美元飙升，掌控流动性一票否决权。
 
-* \[📊 强依赖数据源\]：离开特定 API 数据无法运转，重数值与规则计算。  
-* \[🧠 强依赖大模型\]：重度依赖 LLM 的自然语言理解、情感分析与模糊逻辑归纳。  
-* \[⚖️ 双重强依赖\]：既需要硬核数值，又需要强大的文本阅读理解。
+## **四、 实战进阶概念与系统防御机制 (Combat Tuning & Alignment)**
 
-#### **现役探员阵列 \[🟢 已部分或全部实现\]**
+在真实的高频/中频交易日志中，大模型探员会展现出超越预期的复杂行为。系统设计了多重物理与逻辑防御机制来规范其决策：
 
-* 🥷 **EarningsHacker (财报黑客)** \[⚖️ 双重强依赖\]  
-  * **行为**：三段式生命周期，从期权押注、预期差到盘后消化连续追踪。  
-  * **依赖剖析**：既强依赖 yfinance 的 EPS 预期差等硬数据，又极度依赖大模型去阅读晦涩的长篇研报和分析盘后市场情绪。  
-* 🐺 **SmartMoneyTracker (聪明钱猎犬)** \[📊 强依赖数据源\]  
-  * **行为**：结合内幕交易与期权 IV，侦测到资金逼空时有一票做多特权。*\[🚀 待增强：接入 ShortSqueezeScanner\]*  
-  * **依赖剖析**：如果缺失了 SEC 高管交易披露数据或期权链波动率斜率数据，大模型完全无法凭空猜出主力资金动向。  
-* 🌊 **NarrativeSurfer (叙事冲浪者)** \[🧠 强依赖大模型\]  
-  * **行为**：通过板块热力图和网搜，为 CIO 提供当日“主线 Meta”。  
-  * **依赖剖析**：搜索引擎返回的往往是碎片化、充满噪音的网页摘要。极度考验大模型的 NLP 推理能力来提炼出诸如“今天华尔街在炒作 AI 算力”的宏大叙事。  
-* 🦉 **CrossAssetArbiter (跨市场共振预警机)** \[📊 强依赖数据源\]  
-  * **行为**：一旦发现股债双杀或美元飙升，立刻拉响流动性枯竭警报，一票否决做多。  
-  * **依赖剖析**：几乎是确定性的规则执行者。只要 US10Y 和 DXY 数据没传过来，探员就会因为无法判断水温而陷入瘫痪（VETO 恐慌）。  
-* 🧛‍♂️ **BlackSwanProphet (黑天鹅预言家)** \[📊 强依赖数据源\]  
-  * **行为**：监测极端跌幅与 VIX，并具备“数据 Bug 剔除”的清洗能力。  
-  * **依赖剖析**：核心决策高度依赖底层 FeatureEngine 推送过来的波动率 (Volatility) 和动量 (Momentum) 数值特征。  
-* 📣 **SentimentHound (情绪嗅探犬)** \[🧠 强依赖大模型\]  
-  * **行为**：专门阅读和分析外部新闻事件，转化为结构化的多空极性 (\<HIGHLY\_BULLISH\> / )。  
-  * **依赖剖析**：纯正的自然语言理解 (NLP) 任务。数据源只是提供新闻原文，只有依靠大模型强大的语境感知能力，才能精准判断新闻是利好还是利空。
+### **1\. 认知与对齐撕裂 (Alignment Clash)**
 
-#### **规划中的高阶探员 \[🚀 尚未实现 / Planned\]**
+* **概念定义**：大模型在处理冲突数据时，出现的“自然语言推理（Rationale）”与“结构化输出（JSON Action）”不一致的现象。例如：文本分析写着“缺乏内部人买入，建议 HOLD”，但最终 JSON 却因为贪婪算法输出了 "action": "BUY"。  
+* **解决场景**：在 Prompt Engineering 中必须加入\*\*“致命约束（Fatal Constraint）”\*\*。例如明确规定：“若 API 返回空列表，JSON 字段绝对不可输出 BUY，违规将受到严厉惩罚”。
 
-* 🎯 **ExecutionSniper (执行狙击手)** \[📊 强依赖数据源\]  
-  * **触发条件**：它**不负责**判断多空方向，仅在 CIO 拍板决定 BUY/SELL 之后苏醒。  
-  * **行为模式**：调用 OrderBookImbalanceTool (盘口失衡) 和 DarkPoolPrintsTool (暗池)。  
-  * **核心输出**：将粗糙的市价单转化为极其精确的 LIMIT (限价) 或 TWAP 切片策略，极大减少滑点摩擦。  
-  * **依赖剖析**：纯粹的微观结构交易者。如果没有毫秒级的 LV2 订单簿数据和暗池成交记录，它将毫无用武之地。
+### **2\. 流动性一票否决权 (Macro VETO)**
 
-### **3.4 路由与协同机制升级 (Router Upgrade) \[🟢 已实现\]**
+* **概念定义**：微观技术指标服从于宏观流动性环境的最高安全协议。  
+* **使用场景**：某科技股 RSI 跌至 25（极度超卖），趋势探员强烈建议 BUY。但此时 CrossAssetArbiter 探测到十年期美债收益率（US10Y）单日飙升超 1.0%。系统将判定宏观流动性正在急剧收紧，此超卖属于“流动性陷阱/接飞刀”，强行将 AI 置信度拉满并覆写指令为 HOLD。
 
-幕僚长（Router）及事件总线已升级为**事件 \+ 日历 \+ 资金流**三维驱动引擎，能在时空维度精准管理各类探员的休眠与唤醒。
+### **3\. 动态风控发射阈值 (Dynamic Risk Threshold)**
 
-## **四、 预期战力提升**
+* **概念定义**：系统根据大盘气候（Macro Regime）动态调节 AI 下单所需的最低自信心（Confidence）。  
+* **使用场景**：在牛市（BULL\_TREND）中，AI 给出 60% 的信心即可触发买入。但在剧烈震荡市（VOLATILE\_CHOP）中，发射阈值被硬性提高至 70%。若 AI 仅给出 65% 的 BUY 决策，将触发 \[大脑静默拦截\]，阻止垃圾时间内的无效交易摩擦。
 
-通过不断解锁第二梯队的高阶工具库（微观结构、宏观日历、另类数据），Quant Empire 将具备与 Citadel、Point72 等顶级对冲基金相媲美的分析视野：
+### **4\. 物理内务拦截 (Internal Audit Interception)**
 
-不仅能看懂 **图表 (Technical)** 和 **基本面 (Fundamental)**，更能捕捉 **资金情绪 (Sentiment)**，并在 **微观盘口 (Microstructure)** 中实现刀刃级别的精确打击！
+* **概念定义**：资金与仓位管理底线，剥夺 AI 的无限加仓权。  
+* **使用场景**：即使 AI 置信度达到 90% 且宏观环境完美，但只要 MemoryPortfolio 结算发现该股票已达到预设的目标上限仓位（如 800 股），系统将触发 \[内务拦截\] 直接阻断 BUY 信号，彻底防止单票满仓爆仓风险。
