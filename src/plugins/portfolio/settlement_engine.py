@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 import os
 from typing import Any, Dict, List
 
-from src.core.models import FillEvent
+from src.core.models import FillEvent, PositionSyncEvent
 from src.core.component import BaseComponent
 from src.plugins.domain_events import CashFlowSyncRequestEvent, DecisionPnLUpdateEvent, EODSyncRequestEvent
 
@@ -97,6 +97,8 @@ class SettlementEngine(BaseComponent):
         
         # 🌟 核心订阅：实时监听所有物理交割单，触发纯内存撮合引擎
         self.event_bus.subscribe(FillEvent, self.on_fill)
+        # 🌟 核心修复：挂载持仓同步事件，防止底仓失忆
+        self.event_bus.subscribe(PositionSyncEvent, self.on_position_sync)
         logger.info("🧾 财务大管家 (Settlement Engine) 已就绪，接管全局对账与纯内存 FIFO 撮合机制！")
         
         if not self._eod_cron_task or self._eod_cron_task.done():
@@ -108,6 +110,50 @@ class SettlementEngine(BaseComponent):
             self._eod_cron_task.cancel()
         logger.info("🧾 财务大管家安全下线。")
         self._save_state()
+        
+    # ==========================================
+    # 🩹 历史成本溯源注入 (Base Cost Injection)
+    # ==========================================
+    async def on_position_sync(self, event: PositionSyncEvent):
+        """🌟 核心修复：基于真实持仓底座，修复本地 FIFO 队列的缺失"""
+        try:
+            for pos in event.positions:
+                symbol = pos.get("symbol")
+                real_qty = pos.get("qty", 0.0)
+                avg_cost = pos.get("avg_cost", 0.0)
+                side = pos.get("position_side", "LONG")
+
+                if real_qty <= 0:
+                    continue
+                
+                if symbol is not None:
+                    if symbol not in self.fifo_queue:
+                        self.fifo_queue[symbol] = []
+
+                    queue = self.fifo_queue[symbol]
+
+                # 计算本地队列里对应的方向敞口总量
+                target_action = "BUY" if side == "LONG" else "SELL"
+                local_qty = sum([q["unmatched_qty"] for q in queue if q["action"] == target_action])
+
+                # 如果物理持仓大于本地记录，说明有历史存量底仓，我们需要为其“打补丁”
+                if real_qty > local_qty:
+                    gap_qty = real_qty - local_qty
+                    queue.insert(0, { # 🌟 插入队首，作为最老的历史成本
+                        "order_id": "HIST_SYNC_BASE",
+                        "action": target_action,
+                        "unmatched_qty": gap_qty,
+                        "filled_price": avg_cost,
+                        "timestamp": 0.0 # 设为0保证它是最先被核销的
+                    })
+                    logger.info(f"🔧 [对账修复] {symbol} 本地敞口断层。注入历史底仓发票: {gap_qty} 股 @ ${avg_cost:.2f}")
+
+            # 存盘
+            await asyncio.to_thread(self._save_state)
+
+        except Exception as e:
+            logger.error(f"💥 结算引擎处理持仓同步失败: {e}", exc_info=True)
+            
     # ==========================================
     # ⚖️ 纯内存 FIFO 实时盈亏撮合引擎 (Memory Matcher)
     # ==========================================
