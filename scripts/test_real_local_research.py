@@ -7,7 +7,7 @@ from pathlib import Path
 # 强制将项目根目录加入环境变量，确保能找到 src
 sys.path.append(os.getcwd())
 
-from src.plugins.tools.deep_research import LocalResearchTool
+from src.plugins.tools.research_tools import LocalResearchTool
 
 # 配置独立的日志输出
 logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(levelname)-4.4s | %(name)-14.14s | %(message)s')
