@@ -1,6 +1,8 @@
+import json
 import logging
 import asyncio
 from datetime import datetime, timezone, timedelta
+import os
 from typing import Any, Dict, List
 
 from src.core.models import FillEvent
@@ -43,10 +45,55 @@ class SettlementEngine(BaseComponent):
         self._eod_cron_task = None
         # 🌟 彻底抛弃物理数据库直连，采用纯内存字典维护局部状态
         self.fifo_queue: Dict[str, List[Dict[str, Any]]] = {}
+        # 🌟 新增：内存状态持久化路径与内部状态位
+        self.state_file = "data/settlement_state.json"
+        self.hk_synced_today = False
+        self.us_synced_today = False
+            
+    def _load_state(self):
+        """🌟 启动结算：从本地加载未平仓敞口与对账状态，防止内存漂移"""
+        if os.path.exists(self.state_file):
+            try:
+                with open(self.state_file, 'r', encoding='utf-8') as f:
+                    state = json.load(f)
+                    self.fifo_queue = state.get("fifo_queue", {})
+                    
+                    # 恢复对账标志位（仅当日期是今天时才恢复，防止隔夜旧状态污染）
+                    last_date = state.get("last_date", "")
+                    tz_utc_8 = timezone(timedelta(hours=8))
+                    today_str = datetime.now(tz_utc_8).strftime('%Y-%m-%d')
+                    
+                    if last_date == today_str:
+                        self.hk_synced_today = state.get("hk_synced_today", False)
+                        self.us_synced_today = state.get("us_synced_today", False)
+                        
+                logger.info(f"📂 [启动结算] 成功恢复 {len(self.fifo_queue)} 个标的的未平仓敞口。")
+            except Exception as e:
+                logger.error(f"❌ 读取清算状态失败: {e}")
+                
+    def _save_state(self):
+        """🌟 交易后/关机结算：将内存敞口与状态安全存盘"""
+        try:
+            os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+            tz_utc_8 = timezone(timedelta(hours=8))
+            today_str = datetime.now(tz_utc_8).strftime('%Y-%m-%d')
+            
+            state = {
+                "fifo_queue": self.fifo_queue,
+                "last_date": today_str,
+                "hk_synced_today": self.hk_synced_today,
+                "us_synced_today": self.us_synced_today
+            }
+            with open(self.state_file, 'w', encoding='utf-8') as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+                
+            logger.debug("💾 [存盘结算] 内存敞口与对账状态已同步至本地 JSON。")
+        except Exception as e:
+            logger.error(f"❌ 保存清算状态失败: {e}")
 
     async def startup(self) -> None:
+        self._load_state()  # 🌟 挂载历史记忆
         self.is_running = True
-        logger.info("🧾 财务大管家 (Settlement Engine) 已就绪，接管全局资金对账与清算任务。")
         
         # 🌟 核心订阅：实时监听所有物理交割单，触发纯内存撮合引擎
         self.event_bus.subscribe(FillEvent, self.on_fill)
@@ -60,7 +107,7 @@ class SettlementEngine(BaseComponent):
         if self._eod_cron_task and not self._eod_cron_task.done():
             self._eod_cron_task.cancel()
         logger.info("🧾 财务大管家安全下线。")
-        
+        self._save_state()
     # ==========================================
     # ⚖️ 纯内存 FIFO 实时盈亏撮合引擎 (Memory Matcher)
     # ==========================================
@@ -80,6 +127,8 @@ class SettlementEngine(BaseComponent):
             elif action == "BUY":
                 # 尝试核销空头卖单 (BUY -> 消耗 SELL 敞口)
                 await self._match_and_consume(symbol, "SELL", order_id, qty, price, timestamp, action)
+            # 🌟 触发交易后的结算：每次撮合完毕后，异步存盘，防止程序突然崩溃导致账本丢失
+            await asyncio.to_thread(self._save_state)
         except Exception as e:
             logger.error(f"💥 内存 FIFO 撮合引擎处理交割单 [{order_id}] 时崩溃: {e}", exc_info=True)
             
