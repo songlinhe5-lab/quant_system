@@ -184,6 +184,15 @@ class OrderRequestEvent(BaseEvent):
     limit_price: Optional[float] = None     # 限价单的价格
     rationale: str = ""                     # 资金分配理由
     
+    # === 🌟 算法交易与拆单专属属性 (Algo Execution) ===
+    algo_name: str = "NONE"                 # 算法名称标识，如 "NONE", "TWAP", "VWAP"
+    algo_duration: int = 0                  # 算法目标隐蔽时长(秒)，TWAP 专用
+    parent_order_id: Optional[str] = None   # 冰山母单 ID，用于碎单的血缘溯源
+    
+    # === 🌟 扩展元数据字典 ===
+    # 用于存放冰山进度 (slice_index, total_slices) 或其他非结构化透传数据
+    metadata: Dict[str, Any] = field(default_factory=dict)
+    
 # ==========================================
 # 🌟 新增：组合全域风险度量事件
 # ==========================================

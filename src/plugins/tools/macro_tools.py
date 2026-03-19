@@ -30,8 +30,8 @@ I18N_PROMPTS = {
         "ec_param_hours": "向前查看的小时数，默认为 48",
         "ec_report_title": "【宏观经济与流动性风险日历预警 (基准时间: {time_str} UTC)】\n🚨 警告级别：仅列出影响市场全局流动性的 HIGH-IMPACT 事件。\n\n",
         "ec_no_key": "⚠️ [Tool] Finnhub API Key 未配置，将使用模拟兜底逻辑。",
-        "ec_mock_risk": "1. [24小时内] 🔴 模拟: 美联储 FOMC 利率决议声明。预期：维持不变。风险：极高。\n\n💡 [系统强制避险指令]: 即将面临重大宏观不确定性，市场极易触发流动性抽干。强烈建议【停止买入】(HOLD) 风险资产，或将置信度发射阈值硬性提升至 85% 以上！",
-        "ec_mock_safe": "✅ 模拟: 未来 48 小时内无 '核弹级' 宏观数据公布。\n\n💡 [诊断建议]: 宏观日历处于'安全期'。可以放心执行买卖决策，流动性被瞬间抽干的风险极低。",
+        # 🌟 核心修复：将“假装安全”替换为“诚实告知雷达盲区”
+        "ec_fallback_unknown": "⚠️ [降级运行]: 宏观经济日历 API 未配置或连接失败，未来 48 小时内的宏观数据风险状态【未知】。\n\n💡 [诊断建议]: 请保持基础风控警惕，系统当前无法预判是否有突发宏观数据（如非农、CPI等）。建议依据盘口与价格行为 (Price Action) 谨慎决策，切勿假定宏观绝对安全。",
         "ec_row": "{idx}. [公布时间: {time} UTC] 🔴 {event} | 预期: {estimate} | 实际: {actual} \n",
         "ec_real_risk": "\n💡 [系统强制避险指令]: 即将面临重大宏观不确定性，市场极易触发流动性抽干。强烈建议【停止买入】(HOLD) 风险资产，或将置信度发射阈值硬性提升至 85% 以上！",
         "ec_real_safe": "✅ 未来 {hours} 小时内无 '核弹级' 宏观数据公布 (无 FOMC, CPI, NFP 等 US High-Impact 事件)。\n\n💡 [诊断建议]: 宏观日历处于'安全期'。可以放心基于个股技术面（RSI/MACD）和局部叙事执行买卖决策，因宏观数据暴雷导致踩踏的风险极低。",
@@ -53,8 +53,8 @@ I18N_PROMPTS = {
         "ec_param_hours": "Hours to look ahead, default is 48",
         "ec_report_title": "[Macroeconomic & Liquidity Risk Calendar Alert (Base Time: {time_str} UTC)]\n🚨 Alert Level: Listing ONLY HIGH-IMPACT events affecting global liquidity.\n\n",
         "ec_no_key": "⚠️ [Tool] Finnhub API Key not configured, falling back to simulated logic.",
-        "ec_mock_risk": "1. [Within 24h] 🔴 SIMULATED: Fed FOMC Statement. Est: Unchanged. Risk: EXTREME.\n\n💡 [System Mandatory Risk-Off Directive]: Imminent major macro uncertainty. Market is highly prone to liquidity drain. STRONGLY RECOMMEND [HOLD] on risk assets, or strictly raise confidence threshold to 85%+!",
-        "ec_mock_safe": "✅ SIMULATED: No 'nuclear-level' macro data releases in the next 48 hours.\n\n💡 [Diagnostic Advice]: Macro calendar is in a 'Safe Window'. Buy/sell decisions can be executed safely; risk of sudden liquidity drain is extremely low.",
+        # 🌟 核心修复：英文版的兜底盲区提示
+        "ec_fallback_unknown": "⚠️ [Degraded Mode]: Macro economic calendar API is not configured or offline. Macro data risk for the next 48 hours is [UNKNOWN].\n\n💡 [Diagnostic Advice]: Maintain standard risk control. The system cannot foresee sudden macro data releases (e.g., NFP, CPI). Make cautious decisions based on order book and price action. Do NOT assume absolute macro safety.",
         "ec_row": "{idx}. [Release Time: {time} UTC] 🔴 {event} | Est: {estimate} | Act: {actual} \n",
         "ec_real_risk": "\n💡 [System Mandatory Risk-Off Directive]: Imminent major macro uncertainty. Market is highly prone to liquidity drain. STRONGLY RECOMMEND [HOLD] on risk assets, or strictly raise confidence threshold to 85%+!",
         "ec_real_safe": "✅ No 'nuclear-level' macro data releases (No US High-Impact events like FOMC, CPI, NFP) in the next {hours} hours.\n\n💡 [Diagnostic Advice]: Macro calendar is in a 'Safe Window'. Buy/sell decisions can be safely executed based on technicals (RSI/MACD) and local narratives; risk of stampede due to macro data surprises is extremely low.",
@@ -186,14 +186,10 @@ class EconomicCalendarTool(BaseTool):
         time_str = current_time.strftime('%Y-%m-%d %H:%M')
         report = self.t["ec_report_title"].format(time_str=time_str)
         
-        # 【降级防线】：如果 API 未配置，返回基于当前日期的智能推测兜底
+        # 🌟 降级防线：如果 API 未配置，诚实告知大模型风险处于“未知”状态，而非假装安全
         if not self.api_key:
             logger.warning(self.t["ec_no_key"])
-            has_major_events = False # 简化为无事件状态
-            if has_major_events:
-                report += self.t["ec_mock_risk"]
-            else:
-                report += self.t["ec_mock_safe"]
+            report += self.t["ec_fallback_unknown"]
             return report
 
         # 🌟 真实物理网络调用逻辑 (Finnhub API)
