@@ -263,15 +263,17 @@ async def test_market_news_crud(db_manager):
 
 @pytest.mark.asyncio
 async def test_system_telemetry_crud(db_manager):
-    """⚔️ 压测：系统级遥测大盘时序写入"""
-    # 🌟 修复：补全缺失的所有重要硬件列名和拦截标记
+    """⚔️ 压测：系统级遥测大盘时序写入 (修复版)"""
+    
+    # 🌟 核心修复 1：将 api_latency 拆分为 net_latency 和 proc_latency
     data = {
         "timestamp": 1700000000.0,
         "source_plugin": "TestMonitor",
         "cpu_usage": 45.2,
         "ram_usage": 60.5,
-        "api_latency": 0.125,
-        "event_queue_size": 5,
+        "net_latency_ms": 0.100,    # 模拟网络延迟 100ms
+        "proc_latency_ms": 0.025,   # 模拟处理延迟 25ms
+        "queue_size": 5,
         "disk_usage": 50.0,
         "active_tasks": 10,
         "uptime_sec": 3600.0
@@ -287,5 +289,8 @@ async def test_system_telemetry_crud(db_manager):
     assert row["timestamp"] == 1700000000.0
     assert row["cpu_usage"] == 45.2
     assert row["ram_usage"] == 60.5
-    assert row["api_latency"] == 0.125
-    assert row["event_queue_size"] == 5
+    
+    # 🌟 核心修复 2：更新断言以匹配新的双维度字段
+    assert row["net_latency_ms"] == 0.100
+    assert row["proc_latency_ms"] == 0.025
+    assert row["queue_size"] == 5

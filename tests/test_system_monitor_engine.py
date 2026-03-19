@@ -20,49 +20,66 @@ async def monitor_engine(event_bus, system_context):
     await engine.shutdown()
 
 @pytest.mark.asyncio
-async def test_api_latency_ema_calculation(monitor_engine):
+@patch("time.time")  # 🌟 核心升级：强行操控系统的 time.time()，用于计算 proc_latency
+async def test_api_latency_ema_calculation(mock_time, monitor_engine):
     """
-    ⚔️ 数学压测：验证 API 延迟的 EMA 平滑计算逻辑
+    ⚔️ 数学压测：验证双维度 API 延迟 (Net & Proc) 的 EMA 平滑计算逻辑
     """
-    # 🌟 修复：利用依赖倒置，注入一个可以受我们控制的伪造时钟 (Mock Clock)
-    class MockClock:
-        def __init__(self, initial_ts: float):
-            self.ts = initial_ts
-            
-        @property
-        def now(self):
-            from datetime import datetime, timezone
-            # 返回 UTC 时间以保证 timestamp() 折算的绝对精准
-            return datetime.fromtimestamp(self.ts, tz=timezone.utc)
-        
-    # 模拟系统的绝对现在时间
-    test_clock = MockClock(1000.5)
-    monitor_engine.context.clock = test_clock
-    # 🌟 核心修复：必须模拟从流媒体源 (Finnhub) 发来的 Tick，否则计算将会被拦截剔除
+    # 确保监控引擎初始状态为 0
+    monitor_engine.latest_net_latency = 0.0
+    monitor_engine.latest_proc_latency = 0.0
+
+    # ==========================================
+    # 第一次模拟：网络延迟 0.5s，处理延迟 0.1s
+    # ==========================================
+    # 模拟本机执行计算时的绝对时间 (now_ts)
+    mock_time.return_value = 1000.6  
+    
     tick1 = TickEvent(
         source_plugin="FinnhubMarketProvider",
+        timestamp=1000.5,  # 🌟 网关接收到数据的本地时间 (arrival_ts)
         entity=StockEntity(
-        symbol="US.AAPL", price=150, volume=10, timestamp=1000.0, engine="Finnhub"
+            symbol="US.AAPL", price=150, volume=10, 
+            timestamp=1000.0,  # 🌟 交易所撮合产生的物理时间 (entity.timestamp)
+            engine="Finnhub"
         )
     ) 
-    tick1.timestamp = 1000.5 
     
-    await monitor_engine._on_tick_for_latency(tick1)    # 强制本地到达时间，制造 0.5s 精准时差！
+    await monitor_engine._on_tick_for_latency(tick1)    
     
-    # 首次计算: 0.0 * 0.8 + 0.5 * 0.2 = 0.1
-    assert monitor_engine.latest_api_latency == pytest.approx(0.1)
+    # 【推演 1】：
+    # 1. 网络延迟 = arrival_ts (1000.5) - entity.timestamp (1000.0) = 0.5s
+    #    Net EMA: 0.0 * 0.8 + 0.5 * 0.2 = 0.1
+    # 2. 处理延迟 = now_ts (1000.6) - arrival_ts (1000.5) = 0.1s
+    #    Proc EMA: 0.0 * 0.8 + 0.1 * 0.2 = 0.02
+    assert monitor_engine.latest_net_latency == pytest.approx(0.1)
+    assert monitor_engine.latest_proc_latency == pytest.approx(0.02)
     
-    # 模拟第二个迟到了 1.0 秒的 Tick (此时 now_ts = 1001.0, tick = 1000.0)
-    test_clock.ts = 1001.0
+    # ==========================================
+    # 第二次模拟：网络延迟 1.0s，处理延迟 0.3s
+    # ==========================================
+    # 模拟系统过了几秒后，处理第二个包的时刻
+    mock_time.return_value = 1005.3  
+    
     tick2 = TickEvent(
         source_plugin="FinnhubMarketProvider",
-        entity=StockEntity(symbol="US.AAPL", price=151, volume=10, timestamp=1000.0, engine="Finnhub")
+        timestamp=1005.0,  # 网关接收时间
+        entity=StockEntity(
+            symbol="US.AAPL", price=151, volume=10, 
+            timestamp=1004.0,  # 交易所时间
+            engine="Finnhub"
+        )
     )
-    tick2.timestamp = 1001.0     # 强制本地到达时间，制造 1.0s 精准时差！
+    
     await monitor_engine._on_tick_for_latency(tick2)
     
-    # 第二次计算: 0.1 * 0.8 + 1.0 * 0.2 = 0.08 + 0.20 = 0.28
-    assert monitor_engine.latest_api_latency == pytest.approx(0.28)
+    # 【推演 2】：
+    # 1. 网络延迟 = 1005.0 - 1004.0 = 1.0s
+    #    Net EMA: 0.1 * 0.8 + 1.0 * 0.2 = 0.08 + 0.20 = 0.28
+    # 2. 处理延迟 = 1005.3 - 1005.0 = 0.3s
+    #    Proc EMA: 0.02 * 0.8 + 0.3 * 0.2 = 0.016 + 0.060 = 0.076
+    assert monitor_engine.latest_net_latency == pytest.approx(0.28)
+    assert monitor_engine.latest_proc_latency == pytest.approx(0.076)
 
 @pytest.mark.asyncio
 async def test_telemetry_broadcast_loop(monitor_engine, event_bus):
@@ -71,23 +88,21 @@ async def test_telemetry_broadcast_loop(monitor_engine, event_bus):
     """
     emitted_events = []
     
-    # 🌟 修复 1：使用 async def 替代 lambda，防止 EventBus 异步调度崩溃
     async def catch_telemetry(e: SystemTelemetryEvent):
         emitted_events.append(e)
     event_bus.subscribe(SystemTelemetryEvent, catch_telemetry)
     
-    # 🌟 修复 2：取消 fixture 中因原生 2 秒 sleep 而阻塞的任务
     if monitor_engine._monitor_task and not monitor_engine._monitor_task.done():
         monitor_engine._monitor_task.cancel()
         
     original_sleep = asyncio.sleep
     async def mock_sleep(delay):
         if delay >= 1.0:
-            await original_sleep(0) # 将错峰启动的 2 秒初始等待极速压缩为 0
+            await original_sleep(0) 
         else:
             await original_sleep(delay)
     
-    # 为了避免 psutil 依赖，强行 Mock 获取到的值
+    # 修改 patch 路径以匹配您的项目结构
     with patch('asyncio.sleep', side_effect=mock_sleep), \
          patch("src.plugins.providers.system_monitor_engine.HAS_PSUTIL", True), \
          patch("psutil.cpu_percent", return_value=45.5), \
@@ -95,16 +110,14 @@ async def test_telemetry_broadcast_loop(monitor_engine, event_bus):
          
         mock_vm.return_value.percent = 82.3
         
-        # 在加速时空内重新点火，此时 task 会使用被 Mock 的极速 sleep
         monitor_engine._monitor_task = asyncio.create_task(monitor_engine._telemetry_loop())
-        
-        # 让后台循环跑一小会儿 (0.05 秒一轮，原生 sleep 0.15 足够跑两到三轮)
         await original_sleep(0.15)
         
     assert len(emitted_events) >= 1, "❌ 遥测引擎未能成功广播物理指标"
     
     latest_event = emitted_events[-1]
-    assert latest_event.cpu_usage == 45.5
-    assert latest_event.ram_usage == 82.3
-    # 断言包含了 EventQueue 指标
-    assert hasattr(latest_event, "event_queue_size")
+    # 🌟 核心修复：更新断言属性名
+    assert latest_event.cpu_percent == 45.5
+    assert latest_event.ram_percent == 82.3
+    assert hasattr(latest_event, "queue_size")
+    assert hasattr(latest_event, "net_latency_ms")

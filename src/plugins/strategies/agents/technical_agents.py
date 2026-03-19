@@ -2,9 +2,9 @@ import logging
 from typing import Dict, Any
 
 # 🌟 从进阶库中引入完美的智能体 DNA 基类
-from src.plugins.strategies.agents.advanced_agents import BaseAgent
+from src.plugins.strategies.agents.base_agent import BaseAgent
 
-logger = logging.getLogger("Agents")
+logger = logging.getLogger("TechnicalAgents")
 
 # ==========================================
 # 🕵️‍♂️ 基础特种兵 1：趋势交易员 (The Trend Follower)

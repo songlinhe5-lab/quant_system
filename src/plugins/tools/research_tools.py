@@ -7,7 +7,7 @@ import yfinance as yf
 from typing import Dict, Any
 from src.core.agentic_tools import BaseTool
 
-logger = logging.getLogger("DeepResearchTools")
+logger = logging.getLogger("ResearchTools")
 
 def format_yf_symbol(symbol: str) -> str:
     """
@@ -114,6 +114,40 @@ class EarningsConsensusTool(BaseTool):
                 "eps_actual": act_eps,
                 "surprise_pct": round(surprise * 100, 2) if pd.notna(surprise) else "N/A",
                 "conclusion": "BEAT (超预期)" if act_eps > est_eps else "MISS (不及预期)"
+            }
+        except Exception as e:
+            return {"error": str(e)}
+        
+
+class InsiderTradingTool(BaseTool):
+    @property
+    def name(self) -> str: return "get_insider_trades"
+    
+    @property
+    def description(self) -> str: 
+        return "追踪公司高管、董事近期的内部交易记录 (SEC Form 4)。判断内部人是在套现还是抄底。"
+        
+    @property
+    def parameters_schema(self) -> Dict[str, Any]:
+        return {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
+
+    async def execute(self, **kwargs) -> Any:
+        symbol = kwargs.get("symbol", "").replace("US.", "")
+        try:
+            tk = yf.Ticker(symbol)
+            insider = tk.insider_transactions
+            if insider is None or insider.empty:
+                return {"status": "近期无高管交易记录"}
+                
+            # 取最近 5 笔交易
+            recent_trades = insider.head(5)[['Insider Purchases', 'Shares', 'Value']]
+            # 简单汇总情绪
+            net_shares = recent_trades['Shares'].sum() if 'Shares' in recent_trades else 0
+            
+            summary = recent_trades.to_dict('records')
+            return {
+                "recent_trades": summary,
+                "net_activity": "Accumulation (净买入)" if net_shares > 0 else "Distribution (净抛售)",
             }
         except Exception as e:
             return {"error": str(e)}

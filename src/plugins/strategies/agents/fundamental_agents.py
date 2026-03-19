@@ -6,7 +6,7 @@ from src.plugins.strategies.agents.base_agent import BaseAgent
 from src.core.event_bus import EventBus
 from src.plugins.domain_events import TaskScheduleRequestEvent
 
-logger = logging.getLogger("EarningsHacker")
+logger = logging.getLogger("FundamentalAgents")
 
 class EarningsHackerAgent(BaseAgent):
     """
@@ -76,3 +76,24 @@ class EarningsHackerAgent(BaseAgent):
             }
             
         return None
+    
+
+# ==========================================
+# 🐺 聪明钱追踪猎犬 (Smart Money Tracker)
+# ==========================================
+class SmartMoneyTrackerAgent(BaseAgent):
+    def __init__(self):
+        super().__init__(name="SmartMoney_Tracker", weight=0.8, temperature=0.3, veto_power=False, allowed_tools=["get_options_odds", "get_insider_trades"])
+
+    def should_wake_up(self, symbol: str, features: Dict[str, Any]) -> bool:
+        # 只有波动较大或动能极强时才去查期权链（节省 API 开销）
+        return abs(features.get("Momentum_5_Pct", 0.0)) > 2.5 or features.get("Volume_Surge_Ratio", 0.0) > 1.5
+
+    def get_system_prompt(self) -> str:
+        return (
+            "You are the Smart Money Tracker. You follow institutional order flows.\n"
+            "You MUST use the 'get_options_odds' AND 'get_insider_trades' tools.\n"
+            "CRITICAL RULE 1: If you detect BOTH massive insider buying AND unusually high Call Implied Volatility (IV), institutions are squeezing shorts. You MUST output exactly '<STRONG_OVERRIDE_BUY>'.\n"
+            "CRITICAL RULE 2: If you detect massive insider selling AND high Put IV, output '<VETO_EXECUTED>' to block buys.\n"
+            "Otherwise, provide a directional bias (BUY/SELL/HOLD) and a 40-word explanation."
+        )

@@ -154,14 +154,16 @@ async def test_llm_fallback_json_error(ai_strategy):
     """
     # Mock 最底层的 LLM 物理请求，返回一段无法解析成 Dict 的垃圾字符串
     garbage_llm_output = "```json\n This is totally not a valid json \n```"
+    # 🌟 修复：确保使用 AsyncMock 拦截内部物理调用
     ai_strategy._pure_llm_call = AsyncMock(return_value=garbage_llm_output)
     
     # 将其喂给 CIO 的裁判函数
     decision = await ai_strategy._ask_cio_judge("US.AAPL", [], "No memory", False)
     
+    # 🌟 核心修复点：将断言字符串更新为与系统底层一致的中文描述
     # 必须成功捕获 JSONDecodeError，并安全降级为 HOLD 拒绝操作
     assert decision["action"] == "HOLD"
-    assert "CIO JSON Error" in decision["reason"]
+    assert "CIO JSON 解析崩溃" in decision["reason"] # 匹配实际输出：'CIO JSON 解析崩溃'
     assert decision["confidence"] == 0
     
     # ==========================================

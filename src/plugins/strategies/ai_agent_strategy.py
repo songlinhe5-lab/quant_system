@@ -14,20 +14,22 @@ import numpy as np
 import pandas as pd
 
 # 💡 探员与特征引擎
+
+from src.plugins.strategies.agents.macro_agents import BlackSwanProphetAgent, CrossAssetArbiterAgent
+from src.plugins.strategies.agents.sentient_agents import NarrativeSurferAgent, SentimentHoundAgent
+from src.plugins.tools.macro_tools import EconomicCalendarTool, MacroResonanceTool
+from src.plugins.tools.research_tools import EarningsConsensusTool, InsiderTradingTool, LocalResearchTool
+from src.plugins.tools.smart_money_tools import OptionsOddsTool
+from src.plugins.tools.alpha_tools import OrderBookImbalanceTool, ShortSqueezeScannerTool
 from src.plugins.strategies.strategy_executor import StrategyExecutor
-from src.plugins.tools.deep_research import EarningsConsensusTool, LocalResearchTool
-from src.plugins.tools.narrative import SectorHeatmapTool
-from src.plugins.tools.smart_money import InsiderTradingTool
-from src.plugins.strategies.agents.earnings_hacker import EarningsHackerAgent
-from src.plugins.strategies.agents.advanced_agents import BlackSwanProphetAgent, SentimentHoundAgent
+from src.plugins.tools.narrative_tools import SectorHeatmapTool, WebSearchTool
+from src.plugins.strategies.agents.fundamental_agents import EarningsHackerAgent, SmartMoneyTrackerAgent
 from src.plugins.risk.rules import LogicPositionRule, MarketTimeRule, MeetingCooldownRule, PreFlightContext, SignalCooldownRule
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
 
 # 🌟 新增：引入武器库基建与异构探员
 from src.core.agentic_tools import ToolRegistry
-from src.plugins.tools.market_tools import MacroResonanceTool, OptionsOddsTool, WebSearchTool
-from src.plugins.strategies.agents.heterogeneous_agents import CrossAssetArbiterAgent, SmartMoneyTrackerAgent, NarrativeSurferAgent
 
 from src.core.component import BaseComponent
 from src.plugins.strategies.feature_engine import FeatureEngine
@@ -90,7 +92,7 @@ class AIAgentStrategy(BaseComponent):
         # 🌟 蓄水池：用于暂存高频并发或冷却期内的突发新闻
         self.news_buffer: Dict[str, List[str]] = {sym: [] for sym in self.watch_list}
         
-        self.current_macro_regime = "MACRO_TRANSITION" # 🌟 新增：存放全局宏观记忆
+        self.macro_regime = "MACRO_TRANSITION" # 🌟 新增：存放全局宏观记忆
         
         # 🌟 核心拦截屏障：在收到真实天气前，坚决禁止唤醒大模型
         self._macro_ready = False 
@@ -110,6 +112,9 @@ class AIAgentStrategy(BaseComponent):
         self.tool_registry.register(MacroResonanceTool())
         self.tool_registry.register(WebSearchTool())
         self.tool_registry.register(SectorHeatmapTool())
+        self.tool_registry.register(ShortSqueezeScannerTool())
+        self.tool_registry.register(EconomicCalendarTool())
+        self.tool_registry.register(OrderBookImbalanceTool())
         
         self.agents = [
             TrendFollowerAgent(),
@@ -428,7 +433,7 @@ class AIAgentStrategy(BaseComponent):
             
     async def on_macro_change(self, event: MacroRegimeChangeEvent) -> None:
         """接收并记忆宏观气象"""
-        self.current_macro_regime = event.new_regime
+        self.macro_regime = event.new_regime
         # 🌟 核心解锁：收到第一帧确切的宏观天气后，永久解除对齐屏障！
         if not getattr(self, '_macro_ready', False):
             self._macro_ready = True
@@ -513,7 +518,7 @@ class AIAgentStrategy(BaseComponent):
             # 🌟 数据注入 (Data Injection)：将运行时环境数据塞给特征字典，避免污染 Agent
             features["current_ts"] = self.context.now_ts
             features["buying_power"] = getattr(self._get_portfolio(), "global_buying_power", 0.0)
-            features["Macro_Regime"] = self.current_macro_regime # 🌟 新增：将宏观天气作为特征直接注入给所有底层探员！
+            features["Macro_Regime"] = self.macro_regime # 🌟 新增：将宏观天气作为特征直接注入给所有底层探员！
             
             # 🌟 【降维对齐】NLP 情感的物理衰减积分 (Decay Factor) 🌟
             half_life = 3600 * 2  # 新闻半衰期为 2 小时 (7200秒)
@@ -574,7 +579,7 @@ class AIAgentStrategy(BaseComponent):
         
         narrative_context = (
             f"The asset {symbol} is currently in a {trend_status} trend. "
-            f"The overall macro regime is {self.current_macro_regime}. "
+            f"The overall macro regime is {self.macro_regime}. "
             f"Technical indicators show RSI at {rsi_val} and volatility at {vol_val}%. "
             f"Market context: {news_hint}"
         )
@@ -645,17 +650,21 @@ class AIAgentStrategy(BaseComponent):
 
         system_prompt = (
             "You are the Chief Investment Officer (CIO). Weigh analyst reports and make the FINAL call.\n"
-            f"🌍 CURRENT MACRO REGIME: [{self.current_macro_regime}]\n"
+            f"🌍 CURRENT MACRO REGIME: [{self.macro_regime}]\n"
         )
         regime_prompts = {
             "BULL_TREND": "-> BULL Market. Be aggressive. Ignore minor RSI overbought. Favor BUY/HOLD.\n",
             "VOLATILE_CHOP": "-> CHOPPY Market. Mean reversion rules. Actively BUY when RSI < 45 and SELL when RSI > 55. Do NOT just HOLD. Capture swings aggressively!\n", # 🌟 核心调优：震荡市严禁死板防守，必须高频收割
             "BEAR_CRASH": "-> CRASH Detected. STRICT DEFENSE. No new BUYs. Lean towards SELL/HOLD.\n"
         } 
-        system_prompt += regime_prompts.get(self.current_macro_regime, "-> Transition period. Be cautious.\n")
+        system_prompt += regime_prompts.get(self.macro_regime, "-> Transition period. Be cautious.\n")
         
+        # 3. 注入紧急新闻指令 (🌟 严格对齐单元测试断言字符串)
         if has_news:
-            system_prompt += "🚨 EMERGENCY: Breaking news event! Prioritize 'Sentiment_Hound' and 'NLP_Decayed_Sentiment'.\n"
+            system_prompt += (
+                "🚨 EMERGENCY meeting triggered by BREAKING NEWS! "
+                "The market is highly volatile. Pay special attention to 'Sentiment_Hound' and 'NLP_Decayed_Sentiment' report.\n"
+            )
         # 🌟 核心清理：清除所有冲突的 Prompt 和废弃注释。直接要求 reason 强制输出专业中文。
         system_prompt += (
             "\nRules:\n"
@@ -749,14 +758,14 @@ class AIAgentStrategy(BaseComponent):
         reasons = [f"基准({base_threshold}%)"]
         
         # --- 因子 1: 宏观气候基准 ---
-        if self.current_macro_regime == "BULL_TREND":
+        if self.macro_regime == "BULL_TREND":
             if action == "BUY":
                 threshold = 60.0
                 reasons.append("牛市做多(降至60%)")
             else:
                 threshold = 85.0
                 reasons.append("牛市做空(升至85%)")
-        elif self.current_macro_regime == "BEAR_CRASH":
+        elif self.macro_regime == "BEAR_CRASH":
             if action == "BUY":
                 threshold = 85.0
                 reasons.append("熊市做多(升至85%)")

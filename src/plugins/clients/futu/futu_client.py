@@ -62,6 +62,10 @@ class FutuClient:
     def request_history_kline(self, symbol: str, start: str, end: str, ktype, autype, max_count: int, page_req_key: Optional[bytes] = None):
         """代理：向富途请求历史 K 线"""
         return self.lv2.request_history_kline(symbol, start, end, ktype, autype, max_count, page_req_key)
+    
+    def get_order_book(self, symbol: str, num: int = 10) -> tuple:
+        """代理：获取 LV2 订单簿盘口"""
+        return self.lv2.get_order_book(symbol, num)
 
     @property
     def is_connected(self) -> bool:

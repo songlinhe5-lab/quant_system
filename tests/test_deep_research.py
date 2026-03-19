@@ -1,10 +1,9 @@
 import pytest
-import asyncio
-import os
 import pandas as pd
-from unittest.mock import AsyncMock, MagicMock, patch, mock_open, PropertyMock
+from unittest.mock import MagicMock, patch, mock_open, PropertyMock
 
-from src.plugins.tools.deep_research import LocalResearchTool, EarningsConsensusTool
+from src.plugins.tools.research_tools import EarningsConsensusTool, LocalResearchTool
+
 
 @pytest.mark.asyncio
 async def test_local_research_tool_success():
@@ -69,7 +68,7 @@ async def test_earnings_consensus_tool():
     # 🌟 终极防线：直接拦截全局 yfinance 模块下的 Ticker 类。
     # 因为 import yfinance as yf 只是绑定了模块的引用，拦截全局模块即可完美阻断物理请求！
     with patch('yfinance.Ticker') as MockTickerGlob, \
-         patch('src.plugins.tools.deep_research.Ticker', create=True) as MockDirectTicker:
+         patch('src.plugins.tools.research_tools.Ticker', create=True) as MockDirectTicker:
          
         # 同时 Mock property 和 method，双重保险
         for mock_class in [MockTickerGlob, MockDirectTicker]:
