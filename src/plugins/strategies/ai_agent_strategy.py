@@ -15,6 +15,7 @@ import pandas as pd
 
 # 💡 探员与特征引擎
 
+from src.plugins.tools.alternative_tools import DarkPoolBlockTradeTool, SupplyChainRippleTool, UnusualOptionsScannerTool
 from src.plugins.strategies.agents.macro_agents import BlackSwanProphetAgent, CrossAssetArbiterAgent
 from src.plugins.strategies.agents.sentient_agents import NarrativeSurferAgent, SentimentHoundAgent
 from src.plugins.tools.macro_tools import EconomicCalendarTool, MacroResonanceTool
@@ -115,6 +116,10 @@ class AIAgentStrategy(BaseComponent):
         self.tool_registry.register(ShortSqueezeScannerTool())
         self.tool_registry.register(EconomicCalendarTool())
         self.tool_registry.register(OrderBookImbalanceTool())
+        # 👇 2. 🌟 追加注册：第三梯队另类数据工具
+        self.tool_registry.register(UnusualOptionsScannerTool())
+        self.tool_registry.register(DarkPoolBlockTradeTool())
+        self.tool_registry.register(SupplyChainRippleTool())
         
         self.agents = [
             TrendFollowerAgent(),
