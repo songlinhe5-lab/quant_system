@@ -15,6 +15,30 @@ from contextlib import closing
 # ==========================================
 st.set_page_config(page_title="Quant Empire | 深度视觉指挥室", page_icon="🌌", layout="wide")
 
+# 🌟 新增：侧边栏导航与全局控制
+with st.sidebar:
+    st.markdown("<h2 style='text-align: center;'>🌌 Quant Empire</h2>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: gray;'>Phase 4 - 全息指挥舱</p>", unsafe_allow_html=True)
+    st.markdown("---")
+    
+    if st.button("🔄 强制刷新数据 (Force Refresh)", use_container_width=True, type="primary"):
+        st.cache_data.clear()
+        st.rerun()
+        
+    st.markdown("### 🎛️ 快速导航")
+    st.markdown("""
+    - [📈 资产配置与风险度量](#risk-drawdown)
+    - [💼 投资组合与交割管线](#portfolio-trade-ledger)
+    - [🧠 硅谷内阁决策与反思](#ai-swarm-decision-memory)
+    - [⚔️ 探员活跃度与兵器谱](#agent-tool-analytics)
+    - [🧊 算法执行与微观摩擦](#algo-execution-slippage)
+    - [🖥️ 底层物理网关遥测](#system-observability)
+    - [📰 全域双语情报流](#global-news-feed)
+    - [🤖 AI算力与审计账单](#real-token-ledger)
+    """)
+    st.markdown("---")
+    st.caption("系统内核版本: v0.7.1\n\n大模型驱动: DeepSeek / Gemini")
+
 HKD_TO_USD_RATE = 7.8  # 港币兑美元固定汇率换算
 
 _current_dir = Path(__file__).resolve().parent
@@ -89,7 +113,7 @@ if not df_funds.empty and 'currency' in df_funds.columns:
 # ------------------------------------------
 # 📊 模块 1：绝对净值与水下回撤图 (Underwater Chart)
 # ------------------------------------------
-st.subheader("📈 资产配置与风险度量 (Risk & Drawdown)")
+st.subheader("📈 资产配置与风险度量 (Risk & Drawdown)", anchor="risk-drawdown")
 
 if not df_hist.empty:
     # 🌟 核心修复：透视表 + 向前填充 (解决多账户时间戳异步导致的断层式虚假暴跌)
@@ -298,7 +322,7 @@ if not df_hist.empty:
 # 💼 模块 1.8：持仓矩阵与交割流水 (Portfolio & Ledger)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("💼 投资组合与物理交割管线 (Portfolio & Trade Ledger)")
+st.subheader("💼 投资组合与物理交割管线 (Portfolio & Trade Ledger)", anchor="portfolio-trade-ledger")
 
 tab_pos, tab_trades = st.tabs(["📊 实时持仓矩阵 (Active Positions)", "📜 物理交割流水 (Trade History)"])
 
@@ -463,7 +487,7 @@ with tab_trades:
 # 🧠 模块 2：AI 意识流与复盘散点图 (AI Decision & Memory Matrix)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("🧠 硅谷内阁决策与反思基阵 (AI Swarm Decision & Memory)")
+st.subheader("🧠 硅谷内阁决策与反思基阵 (AI Swarm Decision & Memory)", anchor="ai-swarm-decision-memory")
 
 if not df_ai.empty:
     df_ai['datetime'] = pd.to_datetime(df_ai['created_at']).dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
@@ -549,12 +573,118 @@ if not df_ai.empty:
     {reflection_html}
 </div>
 """, unsafe_allow_html=True)
+        
+# ------------------------------------------
+# ⚔️ 模块 6：探员活跃度与兵器谱 (Agent Radar)  [🌟 新增任务 3.1]
+# ------------------------------------------
+st.markdown("---")
+st.subheader("⚔️ 异构探员活跃度与兵器谱调用 (Agent & Tool Analytics)", anchor="agent-tool-analytics")
+
+if not df_tokens.empty:
+    # 提取探员或工具的名称
+    def extract_agent_name(plugin_str):
+        name = str(plugin_str)
+        if "AIAgentStrategy_" in name:
+            return name.replace("AIAgentStrategy_", "")
+        return name
+
+    df_tk = df_tokens.copy()
+    df_tk['agent'] = df_tk['source_plugin'].apply(extract_agent_name)
+    
+    # 排除掉基础设施调用，只保留纯业务 Agent
+    excluded_agents = ['CIO_Judge', 'RAG_Embedding', 'RAG_DeepSeek', 'RAG_Gemini', 'FinnhubNewsProvider']
+    df_agents = df_tk[~df_tk['agent'].isin(excluded_agents)]
+    
+    col_rad1, col_rad2 = st.columns([1, 1.5])
+    
+    with col_rad1:
+        st.markdown("##### 📡 探员唤醒频次雷达 (Agent Awakening Radar)")
+        if not df_agents.empty:
+            agent_counts = df_agents['agent'].value_counts().reset_index()
+            agent_counts.columns = ['Agent', 'Invocations']
+            
+            fig_radar = px.line_polar(
+                agent_counts.head(8), r='Invocations', theta='Agent', line_close=True,
+                color_discrete_sequence=['#EC4899']
+            )
+            fig_radar.update_traces(fill='toself', opacity=0.7)
+            fig_radar.update_layout(
+                polar=dict(radialaxis=dict(visible=True, showticklabels=False)),
+                showlegend=False, height=350, margin=dict(l=30, r=30, t=30, b=30)
+            )
+            st.plotly_chart(fig_radar, use_container_width=True)
+        else:
+            st.info("尚未捕获到具体的探员(Agent)特征调用。")
+            
+    with col_rad2:
+        st.markdown("##### 🛠️ 兵器谱消耗排行榜 (Tool Token Expenditure)")
+        cost_df = df_tk.groupby('agent').agg(
+            total_tokens=('total_tokens', 'sum'),
+            calls=('id', 'count')
+        ).reset_index().sort_values('total_tokens', ascending=False)
+        
+        fig_bar = px.bar(
+            cost_df.head(10), x='total_tokens', y='agent', orientation='h',
+            color='calls', color_continuous_scale='Purp',
+            text_auto=True, title="Token 算力消耗量分布"
+        )
+        fig_bar.update_traces(texttemplate='%{x:.2s}')
+        fig_bar.update_layout(yaxis={'categoryorder':'total ascending'}, height=350, margin=dict(l=0, r=0, t=40, b=0))
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+# ------------------------------------------
+# 🧊 模块 7：算法执行与微观摩擦分析 (Algo & Slippage) [🌟 新增任务 3.1]
+# ------------------------------------------
+st.markdown("---")
+st.subheader("🧊 算法执行与微观摩擦分析 (Algo Execution & Slippage)", anchor="algo-execution-slippage")
+
+if not df_trades.empty:
+    df_exec = df_trades.copy()
+    if 'qty' in df_exec.columns and 'quantity' not in df_exec.columns:
+        df_exec['quantity'] = df_exec['qty']
+    if 'commission' in df_exec.columns and 'fee' not in df_exec.columns:
+        df_exec['fee'] = df_exec['commission']
+        
+    df_exec['datetime'] = pd.to_datetime(df_exec['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
+    
+    col_sli1, col_sli2 = st.columns([1.5, 1])
+    
+    with col_sli1:
+        st.markdown("##### 🔪 TWAP 冰山切片执行轨迹 (Execution Timeline)")
+        # 散点图：展示每一个子单的成交轨迹，气泡大小代表股数，颜色代表多空
+        # 以此验证 AlgoExecutionEngine 是否成功将母单切分为离散的碎单
+        df_exec['abs_qty'] = df_exec['quantity'].abs()
+        fig_twap = px.scatter(
+            df_exec, x='datetime', y='price', color='action', size='abs_qty',
+            hover_data=['symbol', 'fee'],
+            color_discrete_map={"BUY": "#10B981", "SELL": "#EF4444"},
+            size_max=20
+        )
+        fig_twap.update_layout(height=350, margin=dict(l=0, r=0, t=10, b=0), xaxis_title="成交时间", yaxis_title="成交均价")
+        st.plotly_chart(fig_twap, use_container_width=True)
+        
+    with col_sli2:
+        st.markdown("##### 💸 交易损耗与滑点分布 (Fee & Slippage)")
+        if 'fee' in df_exec.columns and not df_exec['fee'].isna().all():
+            # 计算单笔交易额
+            df_exec['trade_value'] = df_exec['price'] * df_exec['abs_qty']
+            fig_fee = px.scatter(
+                df_exec, x='trade_value', y='fee', color='action',
+                color_discrete_map={"BUY": "#10B981", "SELL": "#EF4444"},
+                log_x=True,  # 交易额使用对数坐标，更好的展示碎单和巨单的分布
+            )
+            fig_fee.update_layout(height=350, margin=dict(l=0, r=0, t=10, b=0), xaxis_title="交易金额 (Log Scale)", yaxis_title="微观损耗 (Fee)")
+            st.plotly_chart(fig_fee, use_container_width=True)
+        else:
+            st.info("数据库中暂无足够的 Commission (Fee) 数据进行损耗测算。")
+else:
+    st.info("⏳ 暂无交割流水记录，无法生成算法追踪图表。")
 
 # ------------------------------------------
 # 🖥️ 模块 3：系统物理引擎遥测 (Telemetry)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("🖥️ 底层物理网关遥测 (System Observability)")
+st.subheader("🖥️ 底层物理网关遥测 (System Observability)", anchor="system-observability")
 
 if not df_sys.empty:
     df_sys['datetime'] = pd.to_datetime(df_sys['timestamp'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
@@ -598,7 +728,7 @@ if not df_sys.empty:
 # 📰 模块 4：全域双语情报流 (Global News Feed)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("📰 全域双语情报流 (Global News Feed)")
+st.subheader("📰 全域双语情报流 (Global News Feed)", anchor="global-news-feed")
 
 if not df_news.empty:
     df_news['datetime'] = pd.to_datetime(df_news['published_ts'], unit='s').dt.tz_localize('UTC').dt.tz_convert('Asia/Shanghai')
@@ -636,7 +766,7 @@ else:
 # 🤖 模块 5：AI 算力与 Token 物理审计账单 (Token Ledger & Cost Est.)
 # ------------------------------------------
 st.markdown("---")
-st.subheader("🤖 AI 算力与 Token 物理审计账单 (Real Token Ledger)")
+st.subheader("🤖 AI 算力与 Token 物理审计账单 (Real Token Ledger)", anchor="real-token-ledger")
 
 PRICING = {
     "deepseek-chat": {"in": 0.3, "out": 0.4},

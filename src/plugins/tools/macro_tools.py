@@ -88,7 +88,7 @@ class MacroResonanceTool(BaseTool):
 
     async def execute(self, **kwargs) -> Any:
         symbols = {
-            "DXY": "DX=F",      # 美元指数期货
+            "DXY": "UUP",       # 🌟 核心修复：使用 UUP (美元指数看涨ETF) 替代极易报错下架的期货 DX=F
             "US10Y": "^TNX",    # 十年期美债收益率
             "Gold": "GLD",      # 黄金 ETF
             "BTC": "BTC-USD"    # 比特币
