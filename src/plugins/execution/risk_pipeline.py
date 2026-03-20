@@ -260,6 +260,11 @@ class RiskPipeline(BaseComponent):
         # 强行继承事件追踪 ID
         if hasattr(event, 'event_id') and event.event_id:
             final_order.event_id = event.event_id
+
+        # 🌟 核心增补：必须透传算法属性给后面的 SOR / TWAP 引擎
+        final_order.algo_name = getattr(event, 'algo_name', 'NONE')
+        final_order.metadata = getattr(event, 'metadata', {}).copy()
+        final_order.parent_order_id = getattr(event, 'parent_order_id', None)
             
         # 🌟 8. 立即执行购买力物理冻结 (仅买入时扣额度)
         frozen_amount = 0.0
