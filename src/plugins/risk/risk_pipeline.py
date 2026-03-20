@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from typing import List
+import time
+from typing import Any, Dict, List
 from src.core.component import BaseComponent
 from src.core.models import FillEvent, OrderEvent, ActionType
 from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent, SystemTelemetryEvent
@@ -16,17 +17,22 @@ class RiskPipeline(BaseComponent):
     职责:
     1. 彻底移除自身的状态维护！不监听任何 Sync/Fill 事件。
     2. 零延迟核查：在发单瞬间，穿透读取 context.portfolio (IPortfolioService) 接口。
-    3. 订单签发：审核通过后，将 Request 转化为正式的 Order。
-    4. 实时监控全域资产回撤，触发物理级“拔网线”熔断。
-    5. 引入 VaR (风险价值) 模型评估当前投资组合风险水平。
-    6. 🌟 新增：驻留监控协程，每分钟向大盘广播全局 VaR 风险事件，为对冲保护伞供弹。
+    3. 🌟 新增：1小时双向洗盘硬熔断 (Whipsaw VETO)
+    4. 订单签发：审核通过后，将 Request 转化为正式的 Order。
+    5. 实时监控全域资产回撤，触发物理级“拔网线”熔断。
+    6. 引入 VaR (风险价值) 模型评估当前投资组合风险水平。
+    7. 🌟 新增：驻留监控协程，每分钟向大盘广播全局 VaR 风险事件，为对冲保护伞供弹。
     """
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("RiskPipeline", {})
         cooldown = config.get("cooldown_seconds", 60)
         
         self.dd_limit = config.get("daily_drawdown_limit", -0.05) 
-        self.var_limit = config.get("portfolio_var_limit", 0.08)  
+        self.var_limit = config.get("portfolio_var_limit", 0.08) 
+        
+        # 🌟 极速内存账本：记录最后一次成交方向防洗盘
+        self.trade_history: Dict[str, Dict[str, Any]] = {}
+        self.whipsaw_cooldown_sec = config.get("whipsaw_cooldown_sec", 3600)
         
         # 🌟 初始化状态监控
         self.start_assets_of_day = 0.0
@@ -35,7 +41,8 @@ class RiskPipeline(BaseComponent):
         # 🌟 初始化遥测状态缓存 (由外部推流更新)
         self.cpu_usage = 0.0
         self.ram_usage = 0.0
-        self.latest_api_latency = 0.0
+        self.latest_net_latency = 0.0
+        self.latest_proc_latency = 0.0
         
         self._running = False
         self._monitor_task = None
@@ -58,6 +65,7 @@ class RiskPipeline(BaseComponent):
         # 🌟 唯一监听的事件：只等业务层发来下单请求
         self.event_bus.subscribe(OrderRequestEvent, self._handle_order_request)
         self.event_bus.subscribe(FillEvent, self._on_fill_update) # 🌟 订阅成交以对齐净值
+        self.event_bus.subscribe(SystemTelemetryEvent, self._on_system_telemetry)
         logger.info(f"🛡️ 风控引擎已就绪 (无状态直读模式) | 法则数量: {len(self.rules)}")
             
         # 🌟 启动全局风险监控广播
@@ -73,9 +81,11 @@ class RiskPipeline(BaseComponent):
         
     async def _on_system_telemetry(self, event: SystemTelemetryEvent):
         """🌟 接收 SystemMonitorEngine 的播报，静默更新内部健康状态"""
-        self.cpu_usage = event.cpu_usage
-        self.ram_usage = event.ram_usage
-        self.latest_api_latency = event.api_latency
+        self.cpu_usage = event.cpu_percent
+        self.ram_usage = event.ram_percent
+        # 拆分为网络延迟和处理延迟，统一转换为秒
+        self.latest_net_latency = event.net_latency_ms / 1000.0  
+        self.latest_proc_latency = event.proc_latency_ms / 1000.0
         
     async def _risk_monitor_loop(self):
         """【对冲雷达】定期核算全局 VaR 并向总线广播"""
@@ -109,7 +119,12 @@ class RiskPipeline(BaseComponent):
         self.event_bus.publish(event)
         
     async def _on_fill_update(self, event: FillEvent):
-        """实时更新今日收益率"""
+        """实时更新今日收益率与极速防洗盘时间戳"""
+        # 🌟 O(1) 洗盘防线记账
+        self.trade_history[event.symbol] = {
+            "action": event.action.name if hasattr(event.action, 'name') else str(event.action),
+            "timestamp": event.timestamp if event.timestamp else time.time()
+        }
         if self.context.portfolio:
             total = self.context.portfolio.global_total_assets
             if self.start_assets_of_day <= 0: self.start_assets_of_day = total
@@ -137,16 +152,25 @@ class RiskPipeline(BaseComponent):
             logger.error(f"❌ [风控熔断] {symbol} 价格异常 ({event.current_price})，拦截 {action_str} 请求")
             return
 
-        # 2. 🌟 核心拦截：接口降级保护
-        # if getattr(self.context, 'portfolio', None) is None:
-        #     logger.error(f"❌ [风控熔断] 资管网关 (IPortfolioService) 离线！系统处于无账本状态，拒绝任何交易指令！")
-        #     return
-        
+        # 2. 接口降级保护
         if self.context.portfolio is None:
             logger.error(f"❌ [风控熔断] 资金账户 (IPortfolioService) 离线！系统处于无账本状态，拒绝任何交易指令！")
             return
+        
+        # 🌟 3. 洗盘熔断硬防线 (Whipsaw VETO)
+        last_trade = self.trade_history.get(symbol)
+        if last_trade:
+            time_elapsed = time.time() - last_trade["timestamp"]
+            if time_elapsed < self.whipsaw_cooldown_sec and last_trade["action"] != action_str:
+                cooldown_left = int(self.whipsaw_cooldown_sec - time_elapsed)
+                logger.error(
+                    f"🛑 [风控硬熔断] 拒绝执行 {symbol} {action_str} 指令！\n"
+                    f"原因: 距离上一笔反向操作 ({last_trade['action']}) 仅过去 {int(time_elapsed)} 秒。\n"
+                    f"防洗盘机制已拦截，请等待冷却期结束 (剩余 {cooldown_left} 秒)。"
+                )
+                return
 
-        # 3. O(1) 极速读取全域状态 (多账号聚合结果)
+        # 4. O(1) 极速读取全域状态 (多账号聚合结果)
         # 直接穿透内存调用，耗时几十纳秒，告别事件同步延迟！
         global_qty = self.context.portfolio.get_global_symbol_qty(symbol)
         total_assets = self.context.portfolio.global_total_assets
@@ -172,7 +196,11 @@ class RiskPipeline(BaseComponent):
             portfolio_var=current_var,
             cpu_usage=self.cpu_usage,             # 🌟 注入系统遥测指标
             ram_usage=self.ram_usage,             # 🌟 注入系统遥测指标
-            api_latency=self.latest_api_latency   # 🌟 注入系统遥测指标
+            # 🌟 兼容性修复：相加作为总端到端延迟，供 SystemHealthRule 判断是否拔网线
+            api_latency=self.latest_net_latency + self.latest_proc_latency,
+            # 同时将细粒度指标注入上下文，供后续更高级的风控规则扩展使用
+            # net_latency=self.latest_net_latency,
+            # proc_latency=self.latest_proc_latency
         )
         
         # 5. 执行责任链法则核查

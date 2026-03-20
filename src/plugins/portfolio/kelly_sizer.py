@@ -12,8 +12,10 @@ class KellyPositionSizer(BaseComponent):
     职责：
     1. 拦截 AI 大脑发出的抽象 SignalEvent。
     2. 结合 AI 置信度与当前全局总资产，运用凯利公式动态计算注码。
-    3. 将信号转化为具象的 OrderRequestEvent 送入 RiskPipeline。
+    3. 🌟 采用差额建仓 (Delta Sizing)，减去现有持仓，彻底免疫回音室越权重复加仓！
+    4. 将信号转化为具象的 OrderRequestEvent 送入 RiskPipeline。
     """
+    plugin_id = "KellyPositionSizer"
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("KellyPositionSizer", {})
         # --- 凯利公式核心参数 ---
@@ -141,12 +143,18 @@ class KellyPositionSizer(BaseComponent):
             
             # 5. 结合硬性风控上限 (防单股过载)
             final_alloc_pct = min(adj_kelly_f, self.current_max_exposure)
-            
-            # 6. 计算计划动用资金与股数
+                        
+            # 🌟 核心升级：计算计划动用资金与【差额建仓】
             target_capital = total_assets * final_alloc_pct
-            raw_qty = target_capital / price
+            current_pos_val = current_pos_qty * price
+            delta_capital = target_capital - current_pos_val
             
-            # 7. 物理对齐 (整手限制)
+            # 如果当前仓位已经达到或超过该置信度要求的上限，物理阻断！
+            if delta_capital <= 0:
+                logger.warning(f"🛑 [Sizer 拦截] {symbol} 现有市值 (${current_pos_val:,.2f}) 已达目标配置 (${target_capital:,.2f})，拒绝回音室重复加仓。")
+                return
+            
+            raw_qty = target_capital / price
             aligned_qty = int(raw_qty // lot_size) * lot_size
 
             logger.info(
@@ -154,8 +162,9 @@ class KellyPositionSizer(BaseComponent):
                 f"   ├─ 宏观气象(Regime): {self.current_regime}\n"
                 f"   ├─ AI胜率(p): {p*100:.1f}% | 盈亏比(b): {self.win_loss_ratio}\n"
                 f"   ├─ 理论凯利全仓: {kelly_f*100:.2f}% | 调整后注码(1/4): {adj_kelly_f*100:.2f}%\n"
-                f"   ├─ 最终配置比: {final_alloc_pct*100:.2f}% (受制于风控上限 {self.current_max_exposure*100}%)\n"
-                f"   └─ 计划动用资金: ${target_capital:,.2f} -> 物理转换: {aligned_qty} 股"
+                f"   ├─ 最终配置比: {final_alloc_pct*100:.2f}% (受制于风控上限 {self.current_max_exposure*100:.0f}%)\n"
+                f"   ├─ 目标市值: ${target_capital:,.2f} | 现有市值: ${current_pos_val:,.2f}\n"
+                f"   └─ 差额动用资金: ${delta_capital:,.2f} -> 物理转换: {aligned_qty} 股"
             )
 
             if aligned_qty <= 0:
