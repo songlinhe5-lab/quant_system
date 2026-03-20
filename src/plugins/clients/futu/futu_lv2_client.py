@@ -165,6 +165,16 @@ class FutuLV2Client:
         except Exception as e:
             logger.error(f"💥 富途获取盘口异常: {e}")
             return -1, str(e)
+        
+    def get_broker_queue(self, symbol: str) -> tuple:
+        """实际提取经纪队列"""
+        if not self.is_connected or not self.quote_ctx:
+            return -1, "Quote context not ready"
+        try:
+            return self.quote_ctx.get_broker_queue(symbol)
+        except Exception as e:
+            logger.error(f"💥 富途获取盘口异常: {e}")
+            return -1, str(e)
             
     def close(self):
         """安全释放 OpenD 行情连接"""

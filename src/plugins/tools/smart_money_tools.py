@@ -4,6 +4,7 @@ import yfinance as yf
 import numpy as np
 from typing import Dict, Any
 
+from src.plugins.clients.futu.futu_client import FutuClient
 from src.core.agentic_tools import BaseTool
 
 logger = logging.getLogger("SmartMoneyTools")
@@ -145,3 +146,106 @@ class OptionsOddsTool(BaseTool):
         except Exception as e:
             logger.error(f"OptionsOddsTool 异常: {e}")
             return self.t["oo_err_fail"].format(error=str(e))
+        
+# ==========================================
+# 🌐 国际化双语提示词词典 (I18N Prompts)
+# ==========================================
+I18N_PROMPTS_HK = {
+    "zh": {
+        "hkb_desc": "【仅限港股】获取港股买卖盘第一档背后的经纪商席位名单。判断是外资投行、南下资金还是散户在主导当前的买卖力量。",
+        "hkb_err_not_hk": "⚠️ 此工具仅支持港股 (HK) 市场的主力席位追踪。",
+        "hkb_err_fetch": "⚠️ 经纪队列获取失败: {data}",
+        "hkb_report_title": "【{symbol} 港股主力席位 (Broker Queue) 侦测】\n",
+        "hkb_bid_top": "🟢 买方托盘主力 (Top Bids): {brokers}\n",
+        "hkb_ask_top": "🔴 卖方压盘主力 (Top Asks): {brokers}\n",
+        "hkb_analysis": "📊 盘口成分分析 (前10档):\n- 买盘 (Bid): 聪明钱 {bid_smart} 席, 散户 {bid_dumb} 席\n- 卖盘 (Ask): 聪明钱 {ask_smart} 席, 散户 {ask_dumb} 席\n",
+        "hkb_adv_acc": "\n💡 [战术建议]: 买方出现密集的外资投行或南下资金，且卖方多为散户券商。这是极强的【机构吸筹】信号！可作为强有力的看涨 (BUY) 安全垫。",
+        "hkb_adv_dist": "\n💡 [战术建议]: 卖方出现密集的顶级投行压盘，且买方多为散户接盘。这是典型的【机构派发】信号！极度危险，强烈建议规避或看跌 (SELL/HOLD)。",
+        "hkb_adv_neutral": "\n💡 [战术建议]: 当前盘口主力席位多空博弈均衡，未见明显的单边机构操控痕迹。请结合技术面与宏观数据综合判断。"
+    },
+    "en": {
+        "hkb_desc": "[HK Stocks Only] Retrieve the broker queue behind the level-1 bid/ask prices. Determine whether foreign banks, Southbound capital, or retail investors are dominating.",
+        "hkb_err_not_hk": "⚠️ This tool only supports Broker Queue tracking for the Hong Kong (HK) market.",
+        "hkb_err_fetch": "⚠️ Failed to fetch broker queue: {data}",
+        "hkb_report_title": "[{symbol} HK Broker Queue Detection]\n",
+        "hkb_bid_top": "🟢 Top Bid Brokers: {brokers}\n",
+        "hkb_ask_top": "🔴 Top Ask Brokers: {brokers}\n",
+        "hkb_analysis": "📊 Order Book Composition (Top 10):\n- Bid Queue: Smart Money {bid_smart}, Retail {bid_dumb}\n- Ask Queue: Smart Money {ask_smart}, Retail {ask_dumb}\n",
+        "hkb_adv_acc": "\n💡 [Tactical Advice]: Dense foreign banks or Southbound capital on the Bid side, with retail brokers on the Ask side. Strong [Institutional Accumulation] signal! Excellent safety cushion for BUY.",
+        "hkb_adv_dist": "\n💡 [Tactical Advice]: Dense top-tier banks pressing the Ask side, with retail on the Bid side. Classic [Institutional Distribution] signal! Extremely dangerous, avoid or SELL/HOLD.",
+        "hkb_adv_neutral": "\n💡 [Tactical Advice]: The current broker queue shows balanced institutional forces. No obvious unilateral manipulation detected. Combine with technicals for decision making."
+    }
+}
+        
+class HKBrokerTrackingTool(BaseTool):
+    """
+    🇭🇰 港股主力席位追踪器 (HK Broker Queue Tracker)
+    专门填补港股缺乏期权和内幕交易数据的盲区。透视买卖盘背后的真实身份。
+    """
+    def __init__(self, language: str = "zh"):
+        self.futu_client = FutuClient()
+        self.language = language if language in I18N_PROMPTS_HK else "zh"
+        self.t = I18N_PROMPTS_HK[self.language]
+
+    @property
+    def name(self) -> str: return "track_hk_broker_queue"
+    
+    @property
+    def description(self) -> str: 
+        return self.t["hkb_desc"]
+        
+    @property
+    def parameters_schema(self) -> Dict[str, Any]:
+        return {
+            "type": "object", 
+            "properties": {"symbol": {"type": "string", "description": "Stock symbol (e.g. HK.00700)"}}, 
+            "required": ["symbol"]
+        }
+
+    async def execute(self, symbol: str, **kwargs) -> str:
+        if not symbol.startswith("HK."):
+            return self.t["hkb_err_not_hk"]
+            
+        # 请求底层富途数据
+        ret, data = await asyncio.to_thread(self.futu_client.get_broker_queue, symbol)
+        if ret != 0: return self.t["hkb_err_fetch"].format(data=data)
+        
+        ask_brokers = data.get('AskBroker', [])
+        bid_brokers = data.get('BidBroker', [])
+        
+        # 智能钱与散户画像字典 (中英双语兜底匹配)
+        smart_money_keywords = ["摩根", "高盛", "瑞银", "花旗", "美林", "中国创盈", "MORGAN", "GOLDMAN", "UBS", "CITI", "MERRILL", "J.P.", "JPMORGAN", "CREDIT SUISSE", "BARCLAYS", "巴克莱"]
+        dumb_money_keywords = ["富途", "耀才", "辉立", "老虎", "FUTU", "BRIGHT SMART", "PHILLIP", "TIGER", "微牛", "WEBULL"]
+        
+        # 定义内部统计算法
+        def analyze_queue(brokers, top_n=10):
+            smart_count, dumb_count = 0, 0
+            names = []
+            for b in brokers[:top_n]:
+                name = b.get('broker_name', '').upper()
+                names.append(name)
+                if any(kw in name for kw in smart_money_keywords):
+                    smart_count += 1
+                elif any(kw in name for kw in dumb_money_keywords):
+                    dumb_count += 1
+            return smart_count, dumb_count, ", ".join(names[:3]) if names else "None"
+            
+        # 分析买一卖一到买十卖十的队列
+        bid_smart, bid_dumb, top_bids = analyze_queue(bid_brokers)
+        ask_smart, ask_dumb, top_asks = analyze_queue(ask_brokers)
+        
+        # 组装研报
+        report = self.t["hkb_report_title"].format(symbol=symbol)
+        report += self.t["hkb_bid_top"].format(brokers=top_bids)
+        report += self.t["hkb_ask_top"].format(brokers=top_asks)
+        report += self.t["hkb_analysis"].format(bid_smart=bid_smart, bid_dumb=bid_dumb, ask_smart=ask_smart, ask_dumb=ask_dumb)
+        
+        # 战术研判逻辑：基于盘口成分对比
+        if bid_smart >= 3 and ask_dumb >= 2 and bid_smart > ask_smart:
+            report += self.t["hkb_adv_acc"]
+        elif ask_smart >= 3 and bid_dumb >= 2 and ask_smart > bid_smart:
+            report += self.t["hkb_adv_dist"]
+        else:
+            report += self.t["hkb_adv_neutral"]
+            
+        return report

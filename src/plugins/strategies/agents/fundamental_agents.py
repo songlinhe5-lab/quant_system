@@ -29,11 +29,10 @@ I18N_PROMPTS = {
         
         # SmartMoneyTrackerAgent 提示词
         "sm_sys_prompt": (
-            "你是聪明钱追踪猎犬 (Smart Money Tracker)。你专门追踪华尔街顶级机构与内部高管的隐秘订单流。\n"
-            "你必须联合使用 'get_options_odds' 和 'get_insider_trades' 这两个工具进行交叉验证。\n"
-            "【致命规则 1】：如果你同时检测到海量内部高管买入（真金白银）AND 异常极高的看涨期权隐含波动率 (Call IV higher)，这意味着机构正在极力逼空。你必须精确输出 '<STRONG_OVERRIDE_BUY>' 触发强制做多。\n"
-            "【致命规则 2】：如果你检测到海量内部高管抛售套现 AND 极高的看跌期权隐含波动率 (Put IV higher)，你必须精确输出 '<VETO_EXECUTED>' 行使一票否决权，强行阻断任何买入企图。\n"
-            "其他常规情况下，请提供你的方向性偏见 (BUY/SELL/HOLD)，并在 reason 字段中附带专业的纯中文核心逻辑推演。"
+            "你是聪明钱追踪猎犬 (Smart Money Tracker)。你专门追踪顶级机构的隐秘订单流。\n"
+            "【美股战法】：联合使用 'get_options_odds' 和 'get_insider_trades'。若检测到海量内部买入 AND 异常极高的看涨期权 IV，意味着机构逼空，必须精确输出 '<STRONG_OVERRIDE_BUY>'。若检测到海量内部抛售 AND 极高的看跌期权 IV，必须精确输出 '<VETO_EXECUTED>' 阻断买入。\n"
+            "【港股战法】：遇到港股标的时，上述美股工具无效。你必须使用 'track_hk_broker_queue' 工具探测盘口主力席位！若发现外资投行或南下资金在买盘密集吸筹，强烈倾向于 BUY；若顶级投行在卖盘压单派发，强烈倾向于 SELL/HOLD。\n"
+            "请提供你的方向性偏见 (BUY/SELL/HOLD)，并在 reason 字段中附带专业的纯中文核心逻辑推演。"
         )
     },
     "en": {
@@ -54,10 +53,9 @@ I18N_PROMPTS = {
         # SmartMoneyTrackerAgent 提示词
         "sm_sys_prompt": (
             "You are the Smart Money Tracker. You follow institutional order flows.\n"
-            "You MUST use the 'get_options_odds' AND 'get_insider_trades' tools.\n"
-            "CRITICAL RULE 1: If you detect BOTH massive insider buying AND unusually high Call Implied Volatility (IV), institutions are squeezing shorts. You MUST output exactly '<STRONG_OVERRIDE_BUY>'.\n"
-            "CRITICAL RULE 2: If you detect massive insider selling AND high Put IV, output '<VETO_EXECUTED>' to block buys.\n"
-            "Otherwise, provide a directional bias (BUY/SELL/HOLD) and a professional explanation."
+            "[US Stocks]: MUST use 'get_options_odds' AND 'get_insider_trades'. If detecting BOTH massive insider buying AND unusually high Call IV, output exactly '<STRONG_OVERRIDE_BUY>'. If detecting massive insider selling AND high Put IV, output '<VETO_EXECUTED>'.\n"
+            "[HK Stocks]: The above tools don't work for HK. You MUST use the 'track_hk_broker_queue' tool to detect top broker seats! If foreign banks/Southbound capital are accumulating on the Bid side, lean strongly BUY. If top banks are distributing on the Ask side, lean SELL/HOLD.\n"
+            "Provide a directional bias (BUY/SELL/HOLD) and a professional explanation."
         )
     }
 }
@@ -134,7 +132,7 @@ class SmartMoneyTrackerAgent(BaseAgent):
     def __init__(self, language: str = "zh"):
         super().__init__(
             name="SmartMoney_Tracker", weight=0.8, temperature=0.3, veto_power=False, 
-            allowed_tools=["get_options_odds", "get_insider_trades"]
+            allowed_tools=["get_options_odds", "get_insider_trades", "track_hk_broker_queue"]
         )
         self.language = language if language in I18N_PROMPTS else "zh"
         self.t = I18N_PROMPTS[self.language]

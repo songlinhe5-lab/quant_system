@@ -66,6 +66,10 @@ class FutuClient:
     def get_order_book(self, symbol: str, num: int = 10) -> tuple:
         """代理：获取 LV2 订单簿盘口"""
         return self.lv2.get_order_book(symbol, num)
+    
+    def get_broker_queue(self, symbol: str) -> tuple:
+        """代理：获取 LV2 经纪队列"""
+        return self.lv2.get_broker_queue(symbol)
 
     @property
     def is_connected(self) -> bool:
