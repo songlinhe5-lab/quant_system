@@ -26,7 +26,7 @@ from src.core.context import SystemContext
 from src.core.registry import PluginRegistry
 from src.core.models import TickEvent
 
-VERSION = "v0.7.0"
+VERSION = "v0.7.1"
 
 # ==========================================
 # 🛡️ 日志系统配置 (维持渗透式设计)
@@ -117,7 +117,7 @@ async def main():
         await reg.start_all()
         
         # 广播点火成功通知
-        dashboard_url = config.get("system", {}).get("dashboard_url", "http://localhost:8501")
+        dashboard_url = config.get("system", {}).get("dashboard_url", "http://154.23.243.83:8501/")
         startup_notice = NotificationEvent(
             source_plugin="Main",
             msg_type="INFO",
@@ -228,3 +228,8 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         pass
+    finally:
+        # 🌟 终极物理防线：无视任何卡死的底层 C++ 线程或 YFinance 线程池，强行结束进程
+        logging.info("💥 执行系统级物理斩断，释放所有底层句柄。")
+        logging.shutdown()
+        os._exit(0)

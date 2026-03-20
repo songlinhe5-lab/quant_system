@@ -46,6 +46,66 @@ from src.plugins.domain_events import (
 
 logger = logging.getLogger("AIAgentStrategy")
 
+# ==========================================
+# 🌐 国际化双语提示词词典 (CIO Prompts)
+# ==========================================
+CIO_PROMPTS = {
+    "zh": {
+        "role": "你是首席投资官 (CIO)。请权衡各大分析师的报告，并做出【最终裁决】。\n🌍 当前宏观气候: [{regime}]\n",
+        "regime_bull": "-> 🐂 牛市行情 (BULL_TREND)。保持激进。忽略轻微的 RSI 超买。倾向于 BUY/HOLD。\n",
+        "regime_chop": "-> ⚖️ 剧烈震荡 (VOLATILE_CHOP)。遵循均值回归规则。当 RSI < 45 时积极 BUY，当 RSI > 55 时积极 SELL。不要死板地 HOLD，积极捕捉波段！\n",
+        "regime_bear": "-> 🐻 股灾预警 (BEAR_CRASH)。严密防守。禁止新的 BUY 建仓。倾向于 SELL/HOLD。\n",
+        "regime_trans": "-> 🔄 过渡期 (Transition)。保持谨慎。\n",
+        "news_alert": "🚨 突发新闻触发紧急会议！市场波动剧烈。请特别关注 'Sentiment_Hound' 和 'NLP_Decayed_Sentiment' 的情感指标。\n",
+        "rules": (
+            "\n【铁律 Rules】:\n"
+            "1. 若 Trend_Follower 看涨，但 Mean_Reversion_Risk 警告极端 RSI (>75)，请倾向于 HOLD 或 SELL。\n"
+            "2. 若 Breakout_Sniper 报告天量资金且顺应趋势，请赋予 BUY 极高的置信度。\n"
+            "3. 若 System Memory 警告相似的先前亏损，必须严格服从并覆写为 HOLD。\n\n"
+        ),
+        "format": (
+            "【最高指令】你必须严格输出纯 JSON 格式。'reason' 字段必须使用专业的纯中文撰写，切勿包含英文翻译。\n"
+            "输出模板:\n"
+            "{\n"
+            "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
+            "  \"reason\": \"<在此处用严谨的纯中文撰写你的综合研判逻辑>\",\n"
+            "  \"confidence\": <0-100>,\n"
+            "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
+            "  \"limit_price\": <float, 若为 MARKET 则填 0>,\n"
+            "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
+            "  \"algo_duration\": <整数秒，例如 TWAP 半小时则填 1800>\n"
+            "}"
+        )
+    },
+    "en": {
+        "role": "You are the Chief Investment Officer (CIO). Weigh analyst reports and make the FINAL call.\n🌍 CURRENT MACRO REGIME: [{regime}]\n",
+        "regime_bull": "-> 🐂 BULL Market. Be aggressive. Ignore minor RSI overbought. Favor BUY/HOLD.\n",
+        "regime_chop": "-> ⚖️ CHOPPY Market. Mean reversion rules. Actively BUY when RSI < 45 and SELL when RSI > 55. Do NOT just HOLD. Capture swings aggressively!\n",
+        "regime_bear": "-> 🐻 CRASH Detected. STRICT DEFENSE. No new BUYs. Lean towards SELL/HOLD.\n",
+        "regime_trans": "-> 🔄 Transition period. Be cautious.\n",
+        "news_alert": "🚨 EMERGENCY meeting triggered by BREAKING NEWS! The market is highly volatile. Pay special attention to 'Sentiment_Hound' and 'NLP_Decayed_Sentiment' report.\n",
+        "rules": (
+            "\nRules:\n"
+            "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
+            "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
+            "3. If System Memory warns of a previous loss, strictly override to HOLD.\n\n"
+        ),
+        "format": (
+            "【CRITICAL INSTRUCTION】You MUST output strictly in JSON format. The 'reason' field MUST be written in professional English without any translation.\n"
+            "Decision Schema:\n"
+            "{\n"
+            "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
+            "  \"reason\": \"<write your comprehensive reasoning here>\",\n"
+            "  \"confidence\": <0-100>,\n"
+            "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
+            "  \"limit_price\": <float, 0 if MARKET>,\n"
+            "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
+            "  \"algo_duration\": <seconds, e.g., 1800 for 30 minutes if TWAP>\n"
+            "}"
+        )
+    }
+}
+
 class AIAgentStrategy(BaseComponent):
     """
     赛博华尔街战略指挥部 (v5.5 - 终端双语回放版)
@@ -61,6 +121,9 @@ class AIAgentStrategy(BaseComponent):
     def on_init(self) -> None:
         self.watch_list: List[str] = self.context.config.get("system", {}).get("watch_list", ["HK.00700", "HK.03690", "HK.00772"])
         strategy_config = self.context.config.get("plugin_configs", {}).get("AIAgentStrategy", {})
+        
+        # 🌟 获取系统设定语言，并透传给全局
+        self.language = strategy_config.get("language", "zh")
         
         self.model_name = strategy_config.get("model_name", "deepseek-chat")
         self.max_position_limit = strategy_config.get("max_position_limit", 100)
@@ -106,31 +169,31 @@ class AIAgentStrategy(BaseComponent):
         
         # 🌟 初始化弹药库，注册全息感知工具
         self.tool_registry = ToolRegistry()
-        self.tool_registry.register(LocalResearchTool())
-        self.tool_registry.register(EarningsConsensusTool())
-        self.tool_registry.register(OptionsOddsTool())
-        self.tool_registry.register(InsiderTradingTool())
-        self.tool_registry.register(MacroResonanceTool())
-        self.tool_registry.register(WebSearchTool())
-        self.tool_registry.register(SectorHeatmapTool())
-        self.tool_registry.register(ShortSqueezeScannerTool())
-        self.tool_registry.register(EconomicCalendarTool())
-        self.tool_registry.register(OrderBookImbalanceTool())
+        self.tool_registry.register(LocalResearchTool(language=self.language))
+        self.tool_registry.register(EarningsConsensusTool(language=self.language))
+        self.tool_registry.register(OptionsOddsTool(language=self.language))
+        self.tool_registry.register(InsiderTradingTool(language=self.language))
+        self.tool_registry.register(MacroResonanceTool(language=self.language))
+        self.tool_registry.register(WebSearchTool(language=self.language))
+        self.tool_registry.register(SectorHeatmapTool(language=self.language))
+        self.tool_registry.register(ShortSqueezeScannerTool(language=self.language))
+        self.tool_registry.register(EconomicCalendarTool(language=self.language))
+        self.tool_registry.register(OrderBookImbalanceTool(language=self.language))
         # 👇 2. 🌟 追加注册：第三梯队另类数据工具
-        self.tool_registry.register(UnusualOptionsScannerTool())
-        self.tool_registry.register(DarkPoolBlockTradeTool())
+        self.tool_registry.register(UnusualOptionsScannerTool(language=self.language))
+        self.tool_registry.register(DarkPoolBlockTradeTool(language=self.language))
         self.tool_registry.register(SupplyChainRippleTool())
         
         self.agents = [
-            TrendFollowerAgent(),
-            MeanReversionAgent(),
-            BreakoutSniperAgent(),
-            BlackSwanProphetAgent(),
-            SentimentHoundAgent(),
-            EarningsHackerAgent(),
-            CrossAssetArbiterAgent(),
-            SmartMoneyTrackerAgent(),
-            NarrativeSurferAgent()
+            TrendFollowerAgent(language=self.language),
+            MeanReversionAgent(language=self.language),
+            BreakoutSniperAgent(language=self.language),
+            BlackSwanProphetAgent(language=self.language),
+            SentimentHoundAgent(language=self.language),
+            EarningsHackerAgent(language=self.language),
+            CrossAssetArbiterAgent(language=self.language),
+            SmartMoneyTrackerAgent(language=self.language),
+            NarrativeSurferAgent(language=self.language)
         ]
         
         # ==========================================
@@ -575,27 +638,13 @@ class AIAgentStrategy(BaseComponent):
             for agent in active_agents
         ]
         
-        # 🌟 语义空间绝对对齐 (Semantic Space Alignment)
-        # 将冰冷的 JSON 转为自然语言叙事，以匹配数据库中的 natural language lesson_embedding
-        trend_status = features.get('Trend_Status', 'neutral')
-        rsi_val = features.get('RSI_14', 'N/A')
-        vol_val = features.get('Volatility_10_Pct', '0.0')
-        news_hint = "with breaking news catalyst." if features.get('Latest_News') else "under normal conditions."
-        
-        narrative_context = (
-            f"The asset {symbol} is currently in a {trend_status} trend. "
-            f"The overall macro regime is {self.macro_regime}. "
-            f"Technical indicators show RSI at {rsi_val} and volatility at {vol_val}%. "
-            f"Market context: {news_hint}"
-        )
-        
-        tasks.append(self._retrieve_past_lessons(symbol, json.dumps(features)))
-        
+        # 🌟 核心替换：使用全新的 RAG 痛觉提取器代替旧的 retrieve 方法！
+        tasks.append(self._build_rag_memory_context(symbol))
         meeting_results = await asyncio.gather(*tasks, return_exceptions=True)
         
         memory_report = meeting_results[-1]
         if isinstance(memory_report, Exception) or memory_report is None:
-            memory_report = ""
+            memory_report = "无相关历史交易损失警告。"
         elif not isinstance(memory_report, str):
             memory_report = str(memory_report)
                 
@@ -641,64 +690,43 @@ class AIAgentStrategy(BaseComponent):
             
             reports_summary.append(result)
         
-        return await self._ask_cio_judge(symbol, reports_summary, memory_report)
-
-    async def _ask_cio_judge(self, symbol: str, reports: list, memory: str, has_news: bool = False) -> dict:
-        debate = ""
-        # 🌟 核心修复：采用安全索引取值，完美兼容 2 元素与 3 元素的元组解包，永不崩溃！
-        for res in reports:
-            if not res or len(res) < 2:
-                continue
-            name = res[0]
-            rep = res[1]
-            debate += f"[{name}]: {rep}\n\n"
-
-        system_prompt = (
-            "You are the Chief Investment Officer (CIO). Weigh analyst reports and make the FINAL call.\n"
-            f"🌍 CURRENT MACRO REGIME: [{self.macro_regime}]\n"
-        )
-        regime_prompts = {
-            "BULL_TREND": "-> BULL Market. Be aggressive. Ignore minor RSI overbought. Favor BUY/HOLD.\n",
-            "VOLATILE_CHOP": "-> CHOPPY Market. Mean reversion rules. Actively BUY when RSI < 45 and SELL when RSI > 55. Do NOT just HOLD. Capture swings aggressively!\n", # 🌟 核心调优：震荡市严禁死板防守，必须高频收割
-            "BEAR_CRASH": "-> CRASH Detected. STRICT DEFENSE. No new BUYs. Lean towards SELL/HOLD.\n"
-        } 
-        system_prompt += regime_prompts.get(self.macro_regime, "-> Transition period. Be cautious.\n")
+        # 🌟 获取新闻标识，提交 CIO 最终裁决
+        has_news = bool(features.get('Latest_News'))
         
-        # 3. 注入紧急新闻指令 (🌟 严格对齐单元测试断言字符串)
+        # 🌟 核心注入：基于字典解析，构建纯净单语种 CIO Prompt
+        t = CIO_PROMPTS.get(self.language, CIO_PROMPTS["zh"])
+        system_prompt = t["role"].format(regime=self.macro_regime)
+        
+        regime_key = "regime_trans"
+        if self.macro_regime == "BULL_TREND": regime_key = "regime_bull"
+        elif self.macro_regime == "VOLATILE_CHOP": regime_key = "regime_chop"
+        elif self.macro_regime == "BEAR_CRASH": regime_key = "regime_bear"
+        
+        system_prompt += t[regime_key]
+        
         if has_news:
-            system_prompt += (
-                "🚨 EMERGENCY meeting triggered by BREAKING NEWS! "
-                "The market is highly volatile. Pay special attention to 'Sentiment_Hound' and 'NLP_Decayed_Sentiment' report.\n"
-            )
-        # 🌟 核心清理：清除所有冲突的 Prompt 和废弃注释。直接要求 reason 强制输出专业中文。
-        system_prompt += (
-            "\nRules:\n"
-            "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
-            "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
-            "3. If System Memory warns of a previous loss, strictly override to HOLD.\n\n"
-            "【CRITICAL INSTRUCTION】You MUST output strictly in JSON format. The 'reason' field MUST be written in professional Chinese (简体中文) without any English translation.\n"
-            "{\n"
-            "  \"action\": \"BUY\"|\"SELL\"|\"HOLD\",\n"
-            "  \"reason\": \"<在这里直接用专业的纯中文(简体)撰写你的最终综合研判逻辑>\",\n"
-            "  \"confidence\": <0-100>,\n"
-            "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
-            "  \"limit_price\": <float, 0 if MARKET>,\n"
-            "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
-            "  \"algo_duration\": <seconds, e.g., 1800 for 30 minutes if TWAP>\n"
-            "}"
-        )
+            system_prompt += t["news_alert"]
+            
+        system_prompt += t["rules"]
+        system_prompt += t["format"]
+
+        debate = ""
+        for res in reports_summary:
+            if not res or len(res) < 2: continue
+            debate += f"[{res[0]}]: {res[1]}\n\n"
+            
+        user_prompt = f"Asset: {symbol}\n{debate}\n[Memory]: {memory_report}"
         
-        user_prompt = f"Asset: {symbol}\n{debate}\n[Memory]: {memory}"
+        # 调用大模型执行物理裁决
         resp = await self._pure_llm_call(system_prompt, user_prompt, require_json=True)
         
         try:
-            # 🌟 强效防弹解析：自动切除大模型擅自加上的 Markdown json 前后缀
             content = resp.replace("```json", "", 1)
             if content.endswith("```"): 
                 content = content[::-1].replace("```", "", 1)[::-1]
             return json.loads(content.strip())
         except Exception:
-            return {"action": "HOLD", "reason": "CIO JSON 解析崩溃", "confidence": 0}
+            return {"action": "HOLD", "reason": "CIO JSON Parsing Crash", "confidence": 0}
 
     async def _pure_llm_call(self, system_prompt: str, user_prompt: str, require_json: bool = False) -> str:
         if not self.session: return '{"action": "HOLD"}'
@@ -989,69 +1017,7 @@ class AIAgentStrategy(BaseComponent):
             except Exception:
                 continue
 
-        return best_similarity, best_lesson, best_pnl
-
-    # ==========================================
-    # 🚀 基于事件的微服务 RPC：异步索取海马体记忆
-    # ==========================================
-    async def _retrieve_past_lessons(self, symbol: str, current_context_str: str) -> str:
-        if self.api_circuit_breaker_active or not self.gemini_api_key:
-            return ""
-        
-        now = self.context.now_ts
-        if symbol in self.rag_cache and (now - self.rag_cache_time.get(symbol, 0)) < 300:
-            return self.rag_cache[symbol]
-
-        try:
-            current_vector = await self._get_embedding_rest(current_context_str)
-            if current_vector is None: return ""
-
-            corr_id = str(uuid.uuid4())
-            loop = asyncio.get_running_loop()
-            future = loop.create_future()
-            
-            self._pending_queries[corr_id] = future
-            self.event_bus.publish(MemoryQueryRequestEvent(
-                timestamp=self.context.now_ts,
-                source_plugin="AIAgentStrategy",
-                correlation_id=corr_id,
-                query_type="RAG_LESSONS"
-            ))
-            
-            try:
-                response: MemoryQueryResponseEvent = await asyncio.wait_for(future, timeout=5.0)
-                if not response.success:
-                    logger.error(f"⚠️ RAG 数据微服务查库失败: {response.error_msg}")
-                    return ""
-                rows = response.data
-            except asyncio.TimeoutError:
-                logger.warning(f"⚠️ [RPC 超时] 索取海马体记忆请求 ({corr_id}) 超时，降级为空记忆。")
-                self._pending_queries.pop(corr_id, None)
-                return ""
-
-            if not rows: return ""
-
-            # 🌟 性能解耦：将可能包含成千上万行记录的余弦相似度计算，交由后台独立线程完成，绝不卡死主循环！
-            best_similarity, best_lesson, best_pnl = await asyncio.to_thread(
-                self._find_best_match, current_vector, rows
-            )
-
-            if best_lesson:
-                outcome = "PROFITABLE" if best_pnl > 0 else "LOSS-MAKING"
-                rag_prompt = f"""
-                [SYSTEM MEMORY ALERT - PRIORITY HIGHEST]
-                You faced a highly similar market condition in the past. 
-                Financial outcome then: {outcome} ({best_pnl:+.2f}%).
-                Your self-reflection rule: "{best_lesson}"
-                You MUST evaluate the current market using this lesson.
-                """
-                self.rag_cache[symbol] = rag_prompt
-                self.rag_cache_time[symbol] = now
-                return rag_prompt
-                
-        except Exception as e:
-            logger.error(f"⚠️ RAG 记忆计算异常: {e}")
-        return ""
+        return best_similarity, best_lesson, best_pnl  
     
     def _record_token_usage(self, sub_source: str, model_name: str, prompt_tokens: int, completion_tokens: int):
         """🌟 统一收口所有的 Token 计费逻辑，保持业务纯净"""
@@ -1065,3 +1031,47 @@ class AIAgentStrategy(BaseComponent):
                 completion_tokens=completion_tokens,
                 total_tokens=prompt_tokens + completion_tokens
             ))
+            
+    async def _build_rag_memory_context(self, symbol: str) -> str:
+        """
+        🧠 痛觉记忆提取器 (RAG Memory Builder)
+        在 CIO 做决策前，去数据库检索该股票的血泪教训。
+        """
+        memory_context = "无相关历史交易损失警告。" if self.language == "zh" else "No relevant historical trading loss warnings."
+        
+        # 1. 动态寻址数据库管理器 (兼容现有的 DataRecorder 架构)
+        db_manager = None
+        if hasattr(self.context, 'plugins'):
+            for plugin in self.context.plugins.values():
+                # 寻找挂载了 db_manager 的数据刻录机
+                if hasattr(plugin, 'db_manager'):
+                    db_manager = plugin.db_manager
+                    break
+                    
+        if not db_manager or not hasattr(db_manager, 'fetch_rag_lessons'):
+            return memory_context
+            
+        try:
+            lessons = await db_manager.fetch_rag_lessons(symbol, limit=2)
+            if lessons:
+                memory_lines = []
+                for idx, row in enumerate(lessons, 1):
+                    action = row.get("action", "UNKNOWN")
+                    pnl = row.get("pnl_percentage", 0.0)
+                    lesson = row.get("lesson_extracted", "")
+                    
+                    pnl_str = f"{pnl:+.2f}%"
+                    emoji = "🩸" if pnl < 0 else "💰"
+                    if self.language == "zh":
+                        memory_lines.append(f"{idx}. {emoji} 历史执行了 {action}，真实盈亏 [{pnl_str}]。提取教训：{lesson}")
+                    else:
+                        memory_lines.append(f"{idx}. {emoji} Historically executed {action}, actual PnL [{pnl_str}]. Lesson extracted: {lesson}")
+                    
+                if self.language == "zh":
+                    memory_context = "【系统历史痛觉记忆 (RAG)】\n" + "\n".join(memory_lines)
+                else:
+                    memory_context = "[System Historical Pain Memory (RAG)]\n" + "\n".join(memory_lines)
+        except Exception as e: 
+            logger.debug(f"⚠️ RAG 记忆提取失败: {e}")
+            
+        return memory_context

@@ -659,6 +659,30 @@ class DatabaseManager:
             logger.error(f"❌ 读取持仓快照异常: {e}")
             return []
         
+    async def fetch_rag_lessons(self, symbol: str, limit: int = 3) -> list:
+        """
+        🧠 [RAG 专用] 提取特定标的的历史教训 (Lessons)
+        优先提取产生亏损 (pnl_percentage < 0) 的深度批判，用于防止 AI 重蹈覆辙。
+        """
+        query = """
+            SELECT action, pnl_percentage, lesson_extracted
+            FROM ai_decision_memory
+            WHERE symbol = ? 
+              AND lesson_extracted IS NOT NULL 
+              AND lesson_extracted != ''
+            ORDER BY 
+              CASE WHEN pnl_percentage < 0 THEN 0 ELSE 1 END, -- 亏损的教训排在最前面
+              created_at DESC
+            LIMIT ?
+        """
+        try:
+            return await self.fetch_all(query, (symbol, limit))
+        except Exception as e:
+            # 兼容日志输出
+            import logging
+            logging.getLogger("DatabaseManager").error(f"❌ RAG 经验检索失败: {e}")
+            return []
+        
     async def fetch_all(self, query: str, parameters: tuple = ()) -> List[Dict[str, Any]]:
         """
         提供给通用分析组件 (如 Dashboard, PerformanceTracker) 的只读聚合查询接口。
