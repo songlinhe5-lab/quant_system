@@ -31,7 +31,6 @@ import futu
 import pandas as pd
 
 from src.plugins.domain_events import (
-    CancelOrderEvent,
     EODSyncRequestEvent,
     CashFlowSyncRequestEvent,
     TradingLimitQueryRequestEvent,
@@ -44,7 +43,8 @@ from src.core.component import BaseComponent
 from src.core.models import (
     AccountSyncEvent, 
     ActionType,
-    BaseEvent, 
+    BaseEvent,
+    CancelOrderEvent, 
     FillEvent, 
     OrderEvent, 
     OrderState, 

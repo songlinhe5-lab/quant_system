@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 
 import pandas as pd
 
+from src.core.utils import format_to_yf_symbol
 from src.plugins.tools.narrative_tools import SectorHeatmapTool, WebSearchTool
 from src.core.llm.llm_client import LLMClientRouter
 from src.core.agentic_tools import ToolRegistry
@@ -181,9 +182,9 @@ class AIAgentStrategy(BaseComponent):
     async def _init_calendar_and_scheduler(self):
         for sym in self.watch_list:
             # 🌟 强化过滤：屏蔽宏观指数(^)、ETF(SPY/QQQ)、期货(=)及加密货币(-)的财报查询，防止 yfinance 污染控制台
-            if "^" in sym or sym.endswith("SPY") or sym.endswith("QQQ") or "=" in sym or "-" in sym: continue
+            if "^" in sym or sym.endswith("SPY") or sym.endswith("QQQ") or "=" in sym or "-" in sym or sym.startswith("CRYPTO."): continue
             try:
-                yf_sym = sym.split(".")[-1] if sym.startswith("US.") else f"{sym.split('.')[-1].lstrip('0').zfill(4)}.HK"
+                yf_sym = format_to_yf_symbol(sym)
                 def fetch_date():
                     tk = yf.Ticker(yf_sym)
                     dates = tk.earnings_dates

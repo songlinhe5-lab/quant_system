@@ -153,6 +153,7 @@ class DatabaseManager:
                     )
                 """)
 
+                # 🌟 核心修复点 1：将 trade_ledger 表的 qty 字段从 INTEGER 变更为 REAL
                 await db.execute("""
                     CREATE TABLE IF NOT EXISTS trade_ledger (
                         order_id TEXT PRIMARY KEY,
@@ -160,7 +161,7 @@ class DatabaseManager:
                         symbol TEXT NOT NULL,
                         action TEXT NOT NULL,
                         price REAL NOT NULL,
-                        qty INTEGER NOT NULL,
+                        qty REAL NOT NULL,
                         commission REAL DEFAULT 0.0,
                         timestamp REAL NOT NULL,
                         FOREIGN KEY (account_id) REFERENCES broker_accounts(acc_id)
@@ -499,7 +500,8 @@ class DatabaseManager:
                 await db.execute(sql, (
                     str(trade_data.get('order_id')), str(trade_data.get('account_id') or trade_data.get('acc_id')), 
                     str(trade_data.get('symbol')), str(trade_data.get('action')), 
-                    float(trade_data.get('price', 0.0)), int(trade_data.get('qty', 0)),
+                    # 🌟 核心修复点 2：彻底弃用 int() 强转，改用 float() 以支持加密资产的精确小数交割
+                    float(trade_data.get('price', 0.0)), float(trade_data.get('qty', 0.0)),
                     float(trade_data.get('commission', 0.0)), float(trade_data.get('timestamp') or 0.0)
                 ))
                 await db.commit()

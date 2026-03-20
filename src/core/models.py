@@ -69,7 +69,7 @@ class StockEntity:
     """
     symbol: str                  
     price: float                 
-    volume: int                  
+    volume: float                  
     timestamp: float
     
     engine: str = "QuantEngine"  
@@ -131,6 +131,25 @@ class OrderEvent(BaseEvent):
     parent_order_id: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
     
+@dataclass
+class RoutedOrderEvent(OrderEvent):
+    """
+    🧊 路由后物理订单 (Routed Order Event)
+    经过 SOR (智能订单路由) 引擎处理，带有明确 Maker/Taker 策略的最终订单。
+    FutuBroker 现在只认这个事件，不再直接消费未经加工的 OrderEvent。
+    """
+    pass
+
+@dataclass
+class CancelOrderEvent(BaseEvent):
+    """
+    🛑 撤单请求事件 (Cancel Order Event)
+    用于 SOR 引擎超时追价时的撤单指令。
+    """    
+    symbol: str
+    order_id: str
+    market: str = "US"  # HK 或 US
+    
 @dataclass(kw_only=True)
 class OrderUpdateEvent(BaseEvent):
     """订单生命周期脉搏：券商底层推送的订单状态变更"""
@@ -139,8 +158,8 @@ class OrderUpdateEvent(BaseEvent):
     symbol: str
     action: ActionType
     state: OrderState
-    filled_quantity: int
-    total_quantity: int
+    filled_quantity: float
+    total_quantity: float
     order_price: float = 0.0  # 挂单时的参考价格，用于解冻资金计算
     avg_price: float = 0.0    # 当前成交均价
     message: str = ""
@@ -152,7 +171,7 @@ class FillEvent(BaseEvent):
     order_id: str   
     symbol: str
     action: ActionType
-    filled_quantity: int
+    filled_quantity: float
     filled_price: float
     commission: float = 0.0
          

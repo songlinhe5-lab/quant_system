@@ -28,3 +28,6 @@ PyMuPDF
 
 # 监控系统资源
 psutil
+
+# 交易所接口库
+ccxt

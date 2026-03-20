@@ -4,9 +4,8 @@ import time
 from typing import Dict, Any
 from futu import RET_OK
 
-from src.plugins.domain_events import CancelOrderEvent
 from src.core.component import BaseComponent
-from src.core.models import OrderEvent, FillEvent
+from src.core.models import CancelOrderEvent, OrderEvent, FillEvent
 from src.plugins.clients.futu.futu_client import FutuClient
 
 logger = logging.getLogger("SmartOrderRouter")

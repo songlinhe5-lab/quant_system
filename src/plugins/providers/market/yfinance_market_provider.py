@@ -4,6 +4,7 @@ import asyncio
 import pandas as pd
 import yfinance as yf
 from typing import List, Dict, Any, Optional, cast
+from src.core.utils import format_to_yf_symbol
 
 from src.plugins.domain_events import CorporateActionEvent, HistoryDataRequestEvent, MarketHistoryEvent
 from src.core.component import BaseComponent
@@ -58,37 +59,13 @@ class YFinanceMarketProvider(BaseComponent):
         if self._corporate_scanner_task:
             self._corporate_scanner_task.cancel()
             
-    def _format_symbol(self, symbol: str) -> str:
-        """
-        🌟 核心修复：将内部标的转换为 Yahoo Finance 专用契约格式
-        1. US.AAPL -> AAPL
-        2. HK.03690 -> 3690.HK (剥离 5 位代码中的前导零，对齐雅虎 4 位格式)
-        3. HK.00700 -> 0700.HK
-        """
-        if not symbol: return ""
-        s = symbol.upper().strip()
-        
-        if s.startswith("US."):
-            return s.replace("US.", "")
-            
-        if s.startswith("HK."):
-            # 提取数字部分 (例如 '03690')
-            raw_code = s.split(".")[-1]
-            # 雅虎港股逻辑：去掉前导 0 后，再补齐到 4 位（不是 5 位！）
-            # 比如 03690 变成 3690，700 变成 0700
-            clean_code = raw_code.lstrip('0')
-            formatted_code = clean_code.zfill(4)
-            return f"{formatted_code}.HK"
-            
-        return s
-            
     # ==========================================
     # 🌟 核心新增：处理历史 K 线预热请求
     # ==========================================
     async def on_history_request(self, event: HistoryDataRequestEvent):
         """响应大模型或特征引擎的历史数据预热请求"""
         symbol = event.symbol
-        yf_symbol = self._format_symbol(symbol)
+        yf_symbol = format_to_yf_symbol(symbol)
         # 映射 timeframe (例如 "5m" -> "5m", "1d" -> "1d")
         interval = event.timeframe.lower()
         
@@ -236,7 +213,7 @@ class YFinanceMarketProvider(BaseComponent):
         tf_map = {"1M": "1m", "5M": "5m", "15M": "15m", "30M": "30m", "60M": "60m", "1D": "1d"}
         yf_interval = tf_map.get(timeframe.upper(), "1d")
         
-        yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
+        yf_symbol = format_to_yf_symbol(symbol)
         if yf_interval == "1m": period = "7d"
         elif "m" in yf_interval: period = "60d"
         else: period = "1y"
@@ -286,7 +263,7 @@ class YFinanceMarketProvider(BaseComponent):
             try:
                 for symbol in list(self.subscribed_symbols):
                     if not self.running: break
-                    yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
+                    yf_symbol = format_to_yf_symbol(symbol)
                     
                     # 🌟 核心修复：复权扫描也抢锁
                     async with self._yf_lock:
@@ -326,7 +303,7 @@ class YFinanceMarketProvider(BaseComponent):
                     continue
                 
                 try:
-                    yf_symbol = symbol.split(".")[-1] if symbol.startswith("US.") else f"{symbol.split('.')[-1].lstrip('0').zfill(4)}.HK"
+                    yf_symbol = format_to_yf_symbol(symbol)
                     
                     # 🌟 核心修复：轮询时也必须抢锁！
                     async with self._yf_lock:

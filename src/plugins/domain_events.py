@@ -293,21 +293,3 @@ class DecisionPnLUpdateEvent(BaseEvent):
     completion_tokens: int
     total_tokens: int
     
-@dataclass
-class RoutedOrderEvent(OrderEvent):
-    """
-    🧊 路由后物理订单 (Routed Order Event)
-    经过 SOR (智能订单路由) 引擎处理，带有明确 Maker/Taker 策略的最终订单。
-    FutuBroker 现在只认这个事件，不再直接消费未经加工的 OrderEvent。
-    """
-    pass
-
-@dataclass
-class CancelOrderEvent(BaseEvent):
-    """
-    🛑 撤单请求事件 (Cancel Order Event)
-    用于 SOR 引擎超时追价时的撤单指令。
-    """    
-    symbol: str
-    order_id: str
-    market: str = "US"  # HK 或 US
