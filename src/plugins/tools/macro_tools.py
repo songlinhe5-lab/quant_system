@@ -91,7 +91,9 @@ class MacroResonanceTool(BaseTool):
             "DXY": "UUP",       # 🌟 核心修复：使用 UUP (美元指数看涨ETF) 替代极易报错下架的期货 DX=F
             "US10Y": "^TNX",    # 十年期美债收益率
             "Gold": "GLD",      # 黄金 ETF
-            "BTC": "BTC-USD"    # 比特币
+            "BTC": "BTC-USD",   # 比特币
+            "VIX": "^VIX",      # 🌟 新增：恐慌指数
+            "Oil": "CL=F"       # 🌟 新增：WTI原油期货 (地缘政治敏锐指标)
         }
         results = {}
         try:
@@ -130,9 +132,15 @@ class MacroResonanceTool(BaseTool):
                 icon = "📈" if v['change_pct'] > 0 else "📉"
                 report += self.t["mr_row"].format(name=k, price=v['price'], icon=icon, change_pct=v['change_pct'])
             
+            # 🌟 核心拦截逻辑：恐慌与战争指标判定
+            vix_up = results.get("VIX", {}).get("change_pct", 0) > 20.0
+            oil_up = results.get("Oil", {}).get("change_pct", 0) > 5.0
             dxy_up = results.get("DXY", {}).get("change_pct", 0) > 0.5
             us10y_up = results.get("US10Y", {}).get("change_pct", 0) > 2.0
             
+            if vix_up or oil_up:
+                # 触发核弹级预警，要求输出 VETO
+                report += self.t["mr_adv_nuke"]
             if dxy_up and us10y_up:
                 report += self.t["mr_adv_risk_off"]
             elif not dxy_up and not us10y_up:

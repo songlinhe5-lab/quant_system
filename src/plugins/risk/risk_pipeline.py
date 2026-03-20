@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import logging
 import time
 from typing import Any, Dict, List, Tuple
@@ -22,6 +23,8 @@ class RiskPipeline(BaseComponent):
     5. 实时监控全域资产回撤，触发物理级“拔网线”熔断。
     6. 引入 VaR (风险价值) 模型评估当前投资组合风险水平。
     7. 🌟 新增：驻留监控协程，每分钟向大盘广播全局 VaR 风险事件，为对冲保护伞供弹。
+    8. 🔒 内存级预授权资金冻结 (Pre-Authorization Lock)，彻底根除高并发“购买力幻觉”。
+    9. 🛑 50% 敞口大盘总仓位刹车 (Portfolio Kill-Switch)，防止单日并发建仓耗尽子弹。
     """
     def on_init(self) -> None:
         config = self.context.config.get("plugin_configs", {}).get("RiskPipeline", {})
@@ -36,6 +39,10 @@ class RiskPipeline(BaseComponent):
         
         # 🌟 新增：预授权资金冻结池: order_id -> (frozen_amount, timestamp)
         self.pending_frozen_orders: Dict[str, Tuple[float, float]] = {}
+        
+        # 🌟 全局仓位刹车核心元数据
+        self.current_date = ""
+        self.daily_buy_exposure = 0.0
         
         # 🌟 初始化状态监控
         self.start_assets_of_day = 0.0
@@ -178,8 +185,12 @@ class RiskPipeline(BaseComponent):
                 )
                 return
             
-        # 🌟 4. 提取全域状态，计算【有效购买力】
+        # 🌟 日期轮转重置逻辑
         current_time = time.time()
+        today_str = datetime.fromtimestamp(self.context.now_ts).strftime('%Y-%m-%d')
+        if getattr(self, "current_date", "") != today_str:
+            self.current_date = today_str
+            self.daily_buy_exposure = 0.0
         
         # 4.1 清理超过 30 秒的僵尸冻结 (防止未成交/被拒单的资金永久锁定内存)
         self.pending_frozen_orders = {k: v for k, v in self.pending_frozen_orders.items() if current_time - v[1] < 30.0}
@@ -254,6 +265,16 @@ class RiskPipeline(BaseComponent):
         frozen_amount = 0.0
         if final_order.event_id is not None and order_action == ActionType.BUY:
             frozen_amount = ctx.approved_shares * final_order.price
+            # 🚨 50% 大盘总仓位刹车 (Portfolio Kill-Switch)
+            if self.daily_buy_exposure + frozen_amount > total_assets * 0.5:
+                logger.error(
+                    f"🛑 [全域资金刹车] 今日累计开仓意向 (${self.daily_buy_exposure + frozen_amount:,.2f}) "
+                    f"将突破总资产 (${total_assets:,.2f}) 的 50% 保护上限！\n"
+                    f"触发系统级物理熔断，已拦截 {symbol} 的 BUY 指令，防范黑天鹅集中爆仓。"
+                )
+                return 
+            
+            self.daily_buy_exposure += frozen_amount
             self.pending_frozen_orders[final_order.event_id] = (frozen_amount, current_time)
             logger.debug(f"🔒 [风控预授权] 成功冻结资金 ${frozen_amount:,.2f} (单号: {final_order.event_id}) | 当前剩余有效购买力: ${effective_buying_power - frozen_amount:,.2f}")
         

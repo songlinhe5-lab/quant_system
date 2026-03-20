@@ -193,7 +193,9 @@ class KellyPositionSizer(BaseComponent):
         # 动态挂载后续风控/券商执行所需的额外物理属性
         order_req.quantity = quantity
         order_req.order_type = getattr(signal_event, 'order_type', 'MARKET')
-        order_req.limit_price = getattr(signal_event, 'limit_price', signal_event.price)
+        # 🌟 附加修复：防止 limit_price 为 None 或 0 的情况导致市价单挂单失败
+        raw_limit = getattr(signal_event, 'limit_price', None)
+        order_req.limit_price = float(raw_limit) if raw_limit else signal_event.price
         # 🌟 核心修复：透传算法名称与执行时长，确保触发底层 TWAP 冰山切单引擎
         order_req.algo_name = getattr(signal_event, 'algo_name', 'NONE')
         order_req.algo_duration = getattr(signal_event, 'algo_duration', 0)
