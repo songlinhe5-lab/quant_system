@@ -1,12 +1,18 @@
 import logging
 from datetime import datetime
 import time
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 # 🌟 核心基础设施接口
+from src.core.llm.base_provider import BaseLLMProvider
 from src.core.ports import IClock
 # 🌟 业务领域接口 (依赖倒置)
 from src.plugins.domain_ports import IPortfolioService
+
+# 🌟 使用 TYPE_CHECKING 避免循环导入，仅用于类型注解
+if TYPE_CHECKING:
+    from src.core.llm.base_provider import BaseLLMProvider
+    from src.plugins.domain_ports import IPortfolioService
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +41,16 @@ class SystemContext:
         
         # 初始化为空，等待具体的资管插件在 startup 时主动挂载自身
         self.portfolio = None
+        
+        
+        # ==========================================
+        # 🧠 4. 全局大模型服务池 (LLM Clients Pool)
+        # 存储实例化的 BaseLLMProvider (如 DeepSeek, Gemini)，按名称进行字典索引
+        # ==========================================
+        self.llm_clients: Dict[str, 'BaseLLMProvider'] = {}
+        
+        # 为了兼容旧版直接索取单一 client 的习惯，预留此别名 (兜底引用)
+        self.llm_client: Optional['BaseLLMProvider'] = None
 
     def is_halted(self) -> bool:
         """检查系统是否处于熔断状态"""

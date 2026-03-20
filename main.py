@@ -3,12 +3,15 @@ import asyncio
 from asyncio.log import logger
 from logging.handlers import TimedRotatingFileHandler
 import signal
+from typing import Any, Dict
 import yaml
 import logging
 import sys
 import os
 from dotenv import load_dotenv
 
+from src.core.llm.deepseek_provider import DeepSeekProvider
+from src.core.llm.gemini_provider import GeminiProvider
 from src.plugins.clients.futu.futu_client import FutuClient
 
 # 1. 环境预加载
@@ -81,6 +84,30 @@ def setup_global_logger(console_level_str: str = "INFO"):
 
     logging.getLogger("AIAgentStrategy").setLevel(logging.INFO)
     logging.info(f"📝 渗透式日志引擎点火！级别: {console_level_str}")
+    
+def mount_llm_clients(context: SystemContext, config: Dict[str, Any]):
+    """
+    🌐 在系统上下文中挂载全局大模型服务池
+    """
+    context.llm_clients = {}
+    sys_conf = config.get("system", {})
+    
+    # 挂载 DeepSeek
+    deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
+    if deepseek_key:
+        ds_model = sys_conf.get("deepseek_model", "deepseek-chat")
+        context.llm_clients["deepseek"] = DeepSeekProvider(api_key=deepseek_key, model_name=ds_model)
+        
+    # 挂载 Gemini
+    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    if gemini_key:
+        gem_model = sys_conf.get("gemini_model", "gemini-1.5-pro")
+        context.llm_clients["gemini"] = GeminiProvider(api_key=gemini_key, model_name=gem_model)
+
+    if context.llm_clients:
+        logger.info(f"🧠 [系统基建] 全局大模型服务池已挂载: {list(context.llm_clients.keys())}")
+    else:
+        logger.warning("⚠️ [系统基建] 未检测到任何大模型 API KEY，AI 相关功能将被锁定！")
 
 # ==========================================
 # 🚀 核心执行引擎
@@ -99,6 +126,9 @@ async def main():
     # 🌟 数据库管理职责已剥离至 DataRecorder 插件，此处不再实例化 DatabaseManager
     bus = EventBus()
     ctx = SystemContext(config=config)
+    
+    # 3. 挂载基础设施 (大模型客户端等)
+    mount_llm_clients(ctx, config)
     
     # 3. 插件注册与生命周期管理
     reg = PluginRegistry(bus, ctx) 

@@ -3,7 +3,7 @@ import aiosqlite
 import sqlite3
 import os
 import json
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 
 logger = logging.getLogger("DatabaseManager")
 
@@ -237,6 +237,24 @@ class DatabaseManager:
                 logger.debug("✅ 数据库 V6.5 核心表结构核对/初始化完成！")
         except Exception as e:
             logger.error(f"❌ 数据库初始化异常: {e}", exc_info=True)
+            
+    async def execute_write(self, query: str, params: tuple = ()) -> bool:
+        """
+        底层物理写入封装，统一处理连接与事务提交
+        """
+        import aiosqlite
+        try:
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.execute(query, params)
+                await db.commit()
+            return True
+        except Exception as e:
+            if hasattr(self, 'logger'):
+                logger.error(f"❌ 数据库写入执行失败: {e}")
+            else:
+                import logging
+                logging.getLogger("DatabaseManager").error(f"❌ 数据库写入执行失败: {e}")
+            return False
 
     # ==========================================
     # 🏦 Domain 1: 账户与资金写方法
@@ -565,6 +583,17 @@ class DatabaseManager:
             logger.error(f"❌ 物理回写真实盈亏失败: {e}")
             return False
         
+    async def update_ai_memory_lesson(self, order_id: str, lesson: str) -> bool:
+        """
+        🧠 [RAG 专用] 将大模型反思提取出的教训 (Lesson) 刻录回海马体
+        """
+        query = "UPDATE ai_decision_memory SET lesson_extracted = ? WHERE executed_order_id = ?"
+        try:
+            return await self.execute_write(query, (lesson, order_id))
+        except Exception as e:
+            logger.error(f"❌ 刻录 RAG 教训失败: {e}")
+            return False
+        
     async def insert_market_news(self, news_data: Dict[str, Any]) -> bool:
         sql = """
             INSERT OR IGNORE INTO market_news 
@@ -682,6 +711,18 @@ class DatabaseManager:
             import logging
             logging.getLogger("DatabaseManager").error(f"❌ RAG 经验检索失败: {e}")
             return []
+        
+    async def fetch_decision_by_order_id(self, order_id: str) -> Optional[dict]:
+        """
+        🧠 [RAG 专用] 根据物理成交单号，追溯提取当初 AI 的完整思考记忆
+        """
+        query = "SELECT * FROM ai_decision_memory WHERE executed_order_id = ?"
+        try:
+            res = await self.fetch_all(query, (order_id,))
+            return res[0] if res else None
+        except Exception as e:
+            logger.error(f"❌ 提取 AI 决策记忆失败: {e}")
+            return None
         
     async def fetch_all(self, query: str, parameters: tuple = ()) -> List[Dict[str, Any]]:
         """
