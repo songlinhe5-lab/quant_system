@@ -83,11 +83,28 @@ class AIAgentStrategy(BaseComponent):
         self._register_tools()
         self.agents = self._init_agents()
         
+        # 🌟 ================= 以下为本次核心修改区域 ================= 🌟
+        
+        # 1. 动态获取物理数据库路径 (兼容相对路径执行)
+        from pathlib import Path
+        project_root = Path(__file__).resolve().parent.parent.parent.parent
+        db_path = os.path.join(project_root, "data", "quant_system.db")
+        if not os.path.exists(db_path):
+            db_path = os.path.join(os.getcwd(), "data", "quant_system.db")
+        
         # 🌟 实例化职能部门微组件
         self.memory_manager = MemoryContextManager(self.context, self.language)
         self.cio_engine = CIOJudgeEngine(self.language)
-        self.swarm_coordinator = SwarmCoordinator(self.agents, self.tool_registry)
         self.threshold_calculator = DynamicThresholdCalculator()
+        
+        # 3. 🌟 挂载 RL 核心：实例化动态权重控制器
+        from src.plugins.strategies.components.dynamic_weight_controller import DynamicWeightController
+        self.weight_controller = DynamicWeightController(db_path=db_path, alpha=0.15)
+        
+        # 4. 🌟 权力交接：将权重控制器注射给 Swarm 调度器
+        self.swarm_coordinator = SwarmCoordinator(self.agents, self.tool_registry, self.weight_controller)
+        
+        # 🌟 ========================================================= 🌟
         
         self.pre_inference_rules = [MarketTimeRule(), MeetingCooldownRule(meeting_cooldown, self.last_meeting_time)]
         self.pre_signal_rules = [MarketTimeRule(), SignalCooldownRule(signal_cooldown, self.last_signal_time), LogicPositionRule(self.max_position_limit)]

@@ -125,9 +125,11 @@ class OrderEvent(BaseEvent):
     price: float = 0.0  
     broker_order_id: Optional[str] = None
     order_type: str = "MARKET"
+    # 🌟 新增：透传算法标识，供 SOR 路由引擎接管
     algo_name: str = "NONE"
     algo_duration: int = 0  # 新增字段：算法执行时长（秒）
-    parent_order_id: str = ""
+    parent_order_id: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
     
 @dataclass(kw_only=True)
 class OrderUpdateEvent(BaseEvent):

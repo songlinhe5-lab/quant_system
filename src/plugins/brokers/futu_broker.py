@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from futu import (
     RET_ERROR,
     RET_OK,
+    ModifyOrderOp,
     OpenSecTradeContext, # 🌟 核心升级：引入新版统一证券交易上下文
     SecurityFirm,        # 🌟 核心升级：引入券商标识枚举
     OpenQuoteContext,
@@ -30,6 +31,7 @@ import futu
 import pandas as pd
 
 from src.plugins.domain_events import (
+    CancelOrderEvent,
     EODSyncRequestEvent,
     CashFlowSyncRequestEvent,
     TradingLimitQueryRequestEvent,
@@ -242,6 +244,7 @@ class FutuBroker(BaseComponent):
             self.event_bus.subscribe(CashFlowSyncRequestEvent, self.on_cashflow_sync_request)
             self.event_bus.subscribe(TradingLimitQueryRequestEvent, self.on_trading_limit_query)
             self.event_bus.subscribe(MarginRatioSyncRequestEvent, self.on_margin_ratio_query)
+            self.event_bus.subscribe(CancelOrderEvent, self._handle_cancel_order)
             
             # 👇 🌟 新增一个内存字典，用于记录订单血缘
             self.order_signal_map = {} 
@@ -412,6 +415,9 @@ class FutuBroker(BaseComponent):
     # 🏦 发单与底层路由操作 (Trading Actions)
     # ==========================================
     async def _handle_order_event(self, event: OrderEvent):
+        # 🌟 让出道路：SOR 订单交给智能路由引擎处理，券商网关在此处放行
+        if getattr(event, 'algo_name', 'NONE').upper() == "SOR":
+            return
         if not self.trd_ctxs: return
         await asyncio.to_thread(self._place_futu_order, event)
 
@@ -469,6 +475,24 @@ class FutuBroker(BaseComponent):
                 total_quantity=qty, order_price=price, message=str(data)
             )
             self._safe_publish(update_evt)
+            
+    async def _handle_cancel_order(self, event: CancelOrderEvent):
+        """物理撤单动作"""
+        try:
+            ctx = self.trd_ctxs.get(event.market)
+            if ctx:
+                ret, data = await asyncio.to_thread(
+                    ctx.modify_order,
+                    ModifyOrderOp.CANCEL,
+                    event.order_id,
+                    trd_env=self.trd_env
+                )
+                if ret != RET_OK:
+                    logger.warning(f"⚠️ 撤销订单 {event.order_id} 失败: {data}")
+                else:
+                    logger.info(f"🛑 成功撤销过期的 Maker 订单: {event.order_id}")
+        except Exception as e:
+            logger.error(f"撤单执行异常: {e}")
 
     def _publish_fill_event(self, symbol, fill_price, fill_qty, direction, futu_order_id, deal_id, acc_id):
         action_enum = ActionType.BUY if direction == 'BUY' else ActionType.SELL

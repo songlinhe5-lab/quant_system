@@ -8,7 +8,7 @@ from functools import cached_property
 import pandas as pd
 
 # 引入核心层的基类与枚举
-from src.core.models import BaseEvent, ActionType
+from src.core.models import BaseEvent, ActionType, OrderEvent
 
 # ==========================================
 # 📡 路由与数据请求事件 (业务级事件)
@@ -172,15 +172,21 @@ class ToolExecutionRequestEvent(BaseEvent):
 
 @dataclass
 class OrderRequestEvent(BaseEvent):
-    """风控管线处理前的意向订单请求"""
+    """
+    🛒 意向订单请求事件 (Order Request Event)
+    风控管线处理前、算法引擎接管时的数据载体。
+    """
+    # === 基础与决策属性 ===
     symbol: str
     action: ActionType     
     target_weight: float   
     confidence: float      
     current_price: float  
+    
+    # === 交易属性 ===
     source_signal_id: Optional[str] = None  # 父级 AI 决策的 Signal ID
-    quantity: int = 0                       # 凯利引擎计算出的精确股数
-    order_type: str = "MARKET"              # 订单类型
+    quantity: int = 0                       # 凯利引擎/仓位管理计算出的精确股数
+    order_type: str = "MARKET"              # 订单类型 (MARKET, LIMIT 等)
     limit_price: Optional[float] = None     # 限价单的价格
     rationale: str = ""                     # 资金分配理由
     
@@ -286,3 +292,22 @@ class DecisionPnLUpdateEvent(BaseEvent):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    
+@dataclass
+class RoutedOrderEvent(OrderEvent):
+    """
+    🧊 路由后物理订单 (Routed Order Event)
+    经过 SOR (智能订单路由) 引擎处理，带有明确 Maker/Taker 策略的最终订单。
+    FutuBroker 现在只认这个事件，不再直接消费未经加工的 OrderEvent。
+    """
+    pass
+
+@dataclass
+class CancelOrderEvent(BaseEvent):
+    """
+    🛑 撤单请求事件 (Cancel Order Event)
+    用于 SOR 引擎超时追价时的撤单指令。
+    """    
+    symbol: str
+    order_id: str
+    market: str = "US"  # HK 或 US

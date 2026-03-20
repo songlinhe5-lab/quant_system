@@ -16,6 +16,7 @@ CIO_PROMPTS = {
             "1. 若 Trend_Follower 看涨，但 Mean_Reversion_Risk 警告极端 RSI (>75)，请倾向于 HOLD 或 SELL。\n"
             "2. 若 Breakout_Sniper 报告天量资金且顺应趋势，请赋予 BUY 极高的置信度。\n"
             "3. 若 System Memory 警告相似的先前亏损，必须严格服从并覆写为 HOLD。\n\n"
+            "4. 💡 算法执行优化：如果希望在买卖时节省手续费和滑点，请指定 \"algo_name\": \"SOR\"。系统会伪装成做市商潜伏在买一/卖一价。\n\n"
         ),
         "format": (
             "【最高指令】你必须严格输出纯 JSON 格式。'reason' 字段必须使用专业的纯中文撰写，切勿包含英文翻译。\n"
@@ -26,7 +27,7 @@ CIO_PROMPTS = {
             "  \"confidence\": <0-100>,\n"
             "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
             "  \"limit_price\": <float, 若为 MARKET 则填 0>,\n"
-            "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
+            "  \"algo_name\": \"NONE\"|\"TWAP\"|\"SOR\",\n"
             "  \"algo_duration\": <整数秒，例如 TWAP 半小时则填 1800>\n"
             "}"
         )
@@ -43,6 +44,7 @@ CIO_PROMPTS = {
             "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
             "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
             "3. If System Memory warns of a previous loss, strictly override to HOLD.\n\n"
+            "4. 💡 Execution Algo: If you want to aggressively buy/sell but save on slippage and fees, set \"algo_name\": \"SOR\". The system will act as a Maker order for 15 seconds.\n\n"
         ),
         "format": (
             "【CRITICAL INSTRUCTION】You MUST output strictly in JSON format. The 'reason' field MUST be written in professional English without any translation.\n"
@@ -53,7 +55,7 @@ CIO_PROMPTS = {
             "  \"confidence\": <0-100>,\n"
             "  \"order_type\": \"MARKET\"|\"LIMIT\",\n"
             "  \"limit_price\": <float, 0 if MARKET>,\n"
-            "  \"algo_name\": \"NONE\"|\"TWAP\",\n"
+            "  \"algo_name\": \"NONE\"|\"TWAP\"|\"SOR\",\n"
             "  \"algo_duration\": <seconds, e.g., 1800 for 30 minutes if TWAP>\n"
             "}"
         )
