@@ -194,6 +194,10 @@ class KellyPositionSizer(BaseComponent):
         order_req.quantity = quantity
         order_req.order_type = getattr(signal_event, 'order_type', 'MARKET')
         order_req.limit_price = getattr(signal_event, 'limit_price', signal_event.price)
+        # 🌟 核心修复：透传算法名称与执行时长，确保触发底层 TWAP 冰山切单引擎
+        order_req.algo_name = getattr(signal_event, 'algo_name', 'NONE')
+        order_req.algo_duration = getattr(signal_event, 'algo_duration', 0)
+        
         order_req.rationale = f"[KellySizer] confidence={signal_event.confidence_score}%, qty={quantity}" # 👈 正确做法：新增父级溯源链路
         self.event_bus.publish(order_req)
         logger.debug(f"📤 已向风控管线投递 {signal_event.action.name} 订单意向: {signal_event.symbol} x {quantity}")

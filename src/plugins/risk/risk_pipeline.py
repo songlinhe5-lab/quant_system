@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from src.core.component import BaseComponent
 from src.core.models import FillEvent, OrderEvent, ActionType
 from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent, SystemTelemetryEvent
@@ -33,6 +33,9 @@ class RiskPipeline(BaseComponent):
         # 🌟 极速内存账本：记录最后一次成交方向防洗盘
         self.trade_history: Dict[str, Dict[str, Any]] = {}
         self.whipsaw_cooldown_sec = config.get("whipsaw_cooldown_sec", 3600)
+        
+        # 🌟 新增：预授权资金冻结池: order_id -> (frozen_amount, timestamp)
+        self.pending_frozen_orders: Dict[str, Tuple[float, float]] = {}
         
         # 🌟 初始化状态监控
         self.start_assets_of_day = 0.0
@@ -119,7 +122,12 @@ class RiskPipeline(BaseComponent):
         self.event_bus.publish(event)
         
     async def _on_fill_update(self, event: FillEvent):
-        """实时更新今日收益率与极速防洗盘时间戳"""
+        """实时更新今日收益率与极速防洗盘时间戳，并释放冻结资金"""
+        # 🌟 闭环：订单交割落地，释放预授权冻结资金
+        if getattr(event, 'order_id', None) in self.pending_frozen_orders:
+            self.pending_frozen_orders.pop(event.order_id, None)
+            logger.debug(f"🔓 [风控解冻] 订单 {event.order_id} 发生交割，预授权资金已安全释放。")
+            
         # 🌟 O(1) 洗盘防线记账
         self.trade_history[event.symbol] = {
             "action": event.action.name if hasattr(event.action, 'name') else str(event.action),
@@ -169,17 +177,29 @@ class RiskPipeline(BaseComponent):
                     f"防洗盘机制已拦截，请等待冷却期结束 (剩余 {cooldown_left} 秒)。"
                 )
                 return
+            
+        # 🌟 4. 提取全域状态，计算【有效购买力】
+        current_time = time.time()
+        
+        # 4.1 清理超过 30 秒的僵尸冻结 (防止未成交/被拒单的资金永久锁定内存)
+        self.pending_frozen_orders = {k: v for k, v in self.pending_frozen_orders.items() if current_time - v[1] < 30.0}
+        
+        # 4.2 计算已冻结资金总额
+        total_frozen = sum(v[0] for v in self.pending_frozen_orders.values())
 
         # 4. O(1) 极速读取全域状态 (多账号聚合结果)
         # 直接穿透内存调用，耗时几十纳秒，告别事件同步延迟！
         global_qty = self.context.portfolio.get_global_symbol_qty(symbol)
         total_assets = self.context.portfolio.global_total_assets
-        buying_power = self.context.portfolio.global_buying_power
+        raw_buying_power = self.context.portfolio.global_buying_power
+        
+        # 4.3 🌟 核心拦截：扣除冻结后的真实可用购买力
+        effective_buying_power = max(0.0, raw_buying_power - total_frozen)
 
         # 兜底警告：如果系统刚启动还没拿到券商数据
         if total_assets <= 0:
-            logger.warning(f"⚠️ [风控预警] 全域资产为 0 (尚未同步或真没钱)，将以购买力 ${buying_power} 强行核查。")
-            total_assets = buying_power
+            logger.warning(f"⚠️ [风控预警] 全域资产为 0 (尚未同步或真没钱)，将以购买力 ${effective_buying_power} 强行核查。")
+            total_assets = effective_buying_power
             
         current_var = self._calculate_simple_var()
 
@@ -187,7 +207,7 @@ class RiskPipeline(BaseComponent):
         current_lot_sizes = getattr(self.context, 'lot_sizes', self.lot_sizes)
         ctx = OrderContext(
             request=event,
-            cash=buying_power,
+            cash=effective_buying_power,
             total_assets=total_assets,
             positions={symbol: global_qty},  # 规则只需要知道当前标的的数量
             lot_sizes=current_lot_sizes,
@@ -226,9 +246,20 @@ class RiskPipeline(BaseComponent):
             order_type=getattr(event, 'order_type', 'MARKET')
         )
         
+        # 强行继承事件追踪 ID
+        if hasattr(event, 'event_id') and event.event_id:
+            final_order.event_id = event.event_id
+            
+        # 🌟 8. 立即执行购买力物理冻结 (仅买入时扣额度)
+        frozen_amount = 0.0
+        if final_order.event_id is not None and order_action == ActionType.BUY:
+            frozen_amount = ctx.approved_shares * final_order.price
+            self.pending_frozen_orders[final_order.event_id] = (frozen_amount, current_time)
+            logger.debug(f"🔒 [风控预授权] 成功冻结资金 ${frozen_amount:,.2f} (单号: {final_order.event_id}) | 当前剩余有效购买力: ${effective_buying_power - frozen_amount:,.2f}")
+        
         logger.info(
             f"🎯 [风险审查通过] {symbol} {action_str} [{final_order.order_type}] | "
-            f"核准: {ctx.approved_shares} 股 | 报价: ${final_order.price} | 全域可用购买力: ${buying_power:,.2f}"
+            f"核准: {ctx.approved_shares} 股 | 报价: ${final_order.price:,.2f} | 预扣后全局购买力: ${effective_buying_power - frozen_amount:,.2f}"
         )
         
         self.event_bus.publish(final_order)
