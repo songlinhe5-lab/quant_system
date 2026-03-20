@@ -485,6 +485,7 @@ class FutuBroker(BaseComponent):
                     ctx.modify_order,
                     ModifyOrderOp.CANCEL,
                     event.order_id,
+                    0, 0.0,  # 🌟 修复 1：富途 SDK 强制要求传入 qty 和 price 的占位符
                     trd_env=self.trd_env
                 )
                 if ret != RET_OK:

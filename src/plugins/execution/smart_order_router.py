@@ -124,10 +124,15 @@ class SmartOrderRouter(BaseComponent):
             
             # 2. 发射 MARKET 兜底单保证成交
             taker_event = OrderEvent(
-                timestamp=self.context.now_ts, source_plugin=self.plugin_id,
-                symbol=symbol, action=event.action, quantity=remaining_qty,
-                price=0.0, order_type="MARKET",
-                signal_id=event.signal_id, algo_name="NONE"
+                timestamp=self.context.now_ts, 
+                source_plugin=self.plugin_id,
+                symbol=symbol, 
+                action=event.action, 
+                quantity=remaining_qty,
+                price=event.price, # ✅ 🌟 修复点：改用 AI 传过来的原始有效参考价
+                order_type="MARKET",
+                signal_id=event.signal_id, 
+                algo_name="NONE"
             )
             self.event_bus.publish(taker_event)
             
