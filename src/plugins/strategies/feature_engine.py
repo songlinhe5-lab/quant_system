@@ -13,6 +13,9 @@ class FeatureEngine:
     """
     🧠 流式特征计算引擎 (Streaming Feature Engine)
     职责：接收 Tick，极速合成 K 线，并利用 pandas_ta 进行高精度、抗异常的特征计算。
+    核心修复：
+    1. 引入 MA50, MA200 长期生命线。
+    2. 严格界定 STRONG_UP_TREND, WEAK_BOUNCE (死猫反弹), DOWN_TREND。
     """
     def __init__(self, max_window: int = 300, timeframe: str = "5min"):
         # 🌟 强力约束：为保证 RSI/MACD 平滑收敛，缓存窗口必须大于 250
@@ -202,62 +205,60 @@ class FeatureEngine:
             # ==========================================
             sma5_series = ta.sma(close, length=5) # type: ignore
             sma20_series = ta.sma(close, length=20) # type: ignore
+            # 🌟 新增：长期生命线
+            sma50_series = ta.sma(close, length=50) # type: ignore
+            sma200_series = ta.sma(close, length=200) # type: ignore
             rsi_series = ta.rsi(close, length=14) # type: ignore
             macd_df = ta.macd(close, fast=12, slow=26, signal=9) # type: ignore
             
             # 验证底层库是否计算崩溃返回了 None
-            if sma5_series is None or sma20_series is None or rsi_series is None or macd_df is None or macd_df.empty:
+            if sma5_series is None or sma200_series is None or rsi_series is None or macd_df is None or macd_df.empty:
                 logger.error(f"❌ [运算崩溃] {symbol} pandas_ta 底层 C 库未返回有效指标，强制熔断！")
                 return {}
 
             # 提取最新 K 线的指标值
             ma5 = sma5_series.iloc[-1]
             ma20 = sma20_series.iloc[-1]
+            ma50 = float(sma50_series.iloc[-1])
+            ma200 = float(sma200_series.iloc[-1])
             rsi_val = rsi_series.iloc[-1]
             
             macd_line = macd_df.iloc[:, 0].iloc[-1]
             macd_hist = macd_df.iloc[:, 1].iloc[-1]
             signal_line = macd_df.iloc[:, 2].iloc[-1]
 
-            # 🚨 终极核查：“宁缺毋滥”核心精神
-            # 只要最新一根 K 线的 RSI/MACD/MA 是 NaN，直接返回空字典！
-            # 绝对不允许系统塞个 0 给 AI 当作超级利空信号！
-            core_indicators = [ma5, ma20, rsi_val, macd_line, macd_hist, signal_line]
-            if any(pd.isna(v) or np.isinf(v) for v in core_indicators):
-                logger.warning(f"🚨 [数值断层拦截] {symbol} 最新 K 线的技术指标算出了 NaN/Inf (可能存在极值除零)，已强行抛弃该帧！")
-                return {}
-
-            # ==========================================
-            # 📊 高阶衍生特征计算
-            # ==========================================
-            momentum_5 = 0.0
-            if close.iloc[-6] != 0:
-                momentum_5 = ((close.iloc[-1] - close.iloc[-6]) / close.iloc[-6] * 100)
+            curr_price = float(close.iloc[-1])
             
-            # 波动率
-            returns = close.pct_change().fillna(0.0)
-            volatility = returns.rolling(window=10).std().iloc[-1] * 100 
-            
-            # 机构量能激增比
-            vol_ma5_series = ta.sma(vol, length=5) # type: ignore
-            vol_ma5 = vol_ma5_series.iloc[-2] if vol_ma5_series is not None and len(vol_ma5_series) >= 2 else 1.0
-            current_vol = vol.iloc[-1]
-            volume_surge = (current_vol / vol_ma5) if pd.notna(vol_ma5) and vol_ma5 > 0 else 1.0
+            # 🚨 多时间框架层级趋势判定 (MTF Hierarchy)
+            if curr_price > ma20 and ma20 > ma50 and ma50 > ma200:
+                trend_status = "STRONG_UP_TREND"
+            elif curr_price > ma20 and (ma20 < ma50 or ma50 < ma200):
+                trend_status = "WEAK_BOUNCE" # 死猫反弹
+            elif curr_price < ma20 and ma20 < ma50 and ma50 < ma200:
+                trend_status = "DOWN_TREND"
+            else:
+                trend_status = "SIDEWAYS_CHOP"
 
-            # ==========================================
-            # 📦 组装安全可信的超级特征字典
-            # ==========================================
-            features = {
-                "MA5": round(float(ma5), 3),
-                "MA20": round(float(ma20), 3),
-                "MACD_Line": round(float(macd_line), 3),
-                "MACD_Signal": round(float(signal_line), 3),
-                "MACD_Histogram": round(float(macd_hist), 3),
-                "RSI_14": round(float(rsi_val), 2),
-                "Momentum_5_Pct": round(float(momentum_5), 3),
-                "Volatility_10_Pct": round(float(volatility), 3),
-                "Volume_Surge_Ratio": round(float(volume_surge), 2),
-                "Trend_Status": "UP_TREND" if close.iloc[-1] > ma20 else "DOWN_TREND"
+            momentum_5 = ((close.iloc[-1] - close.iloc[-6]) / close.iloc[-6] * 100) if close.iloc[-6] != 0 else 0.0
+            volatility = close.pct_change().fillna(0.0).rolling(window=10).std().iloc[-1] * 100 
+            
+            vol_ma5 = ta.sma(vol, length=5).iloc[-2] if len(vol) >= 6 else 1.0 # type: ignore
+            volume_surge = (vol.iloc[-1] / vol_ma5) if pd.notna(vol_ma5) and vol_ma5 > 0 else 1.0
+
+            return {
+                "current_price": curr_price,
+                "MA5": round(ma5, 3),
+                "MA20": round(ma20, 3),
+                "MA50": round(ma50, 3),
+                "MA200": round(ma200, 3),
+                "MACD_Line": round(macd_line, 3),
+                "MACD_Signal": round(signal_line, 3),
+                "MACD_Histogram": round(macd_hist, 3),
+                "RSI_14": round(rsi_val, 2),
+                "Momentum_5_Pct": round(momentum_5, 3),
+                "Volatility_10_Pct": round(volatility, 3),
+                "Volume_Surge_Ratio": round(volume_surge, 2),
+                "Trend_Status": trend_status
             }
             
             return features
