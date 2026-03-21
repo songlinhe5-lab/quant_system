@@ -299,12 +299,12 @@ class InsiderTradingTool(BaseTool):
             report = self.t["it_report_title"].format(clean_symbol=clean_symbol, net_activity=net_activity)
             
             if self.language == "zh":
-                report += f"- 真金白银买入: {clean_stats['buy_count']} 笔 | 总计: ${clean_stats['total_buy_value_usd']:,.0f}\n"
-                report += f"- 公开市场抛售: {clean_stats['sell_count']} 笔 | 总计: ${clean_stats['total_sell_value_usd']:,.0f}\n"
-                report += f"- 净资金流向: ${net_flow:,.0f} ({clean_stats['insider_signal']})\n"
+                report += f"- 真金白银买入 (Code P): {clean_stats['buy_count']} 笔 | 总计: ${clean_stats['total_buy_value_usd']:,.0f}\n"
+                report += f"- 公开市场抛售 (Code S, 10b5-1已折算): {clean_stats['sell_count']} 笔 | 总计: ${clean_stats['total_sell_value_usd']:,.0f}\n"
+                report += f"- 最终净现金流 (Net Flow): ${net_flow:,.0f} ({clean_stats['insider_signal']})\n"
             else:
-                report += f"- Real Money Buys: {clean_stats['buy_count']} txns | Total: ${clean_stats['total_buy_value_usd']:,.0f}\n"
-                report += f"- Open Market Sells: {clean_stats['sell_count']} txns | Total: ${clean_stats['total_sell_value_usd']:,.0f}\n"
+                report += f"- Real Money Buys (Code P): {clean_stats['buy_count']} txns | Total: ${clean_stats['total_buy_value_usd']:,.0f}\n"
+                report += f"- Open Market Sells (Code S, adj. 10b5-1): {clean_stats['sell_count']} txns | Total: ${clean_stats['total_sell_value_usd']:,.0f}\n"
                 report += f"- Net Fund Flow: ${net_flow:,.0f} ({clean_stats['insider_signal']})\n"
 
             report += self.t["it_advice"]
