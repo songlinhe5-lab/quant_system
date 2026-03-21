@@ -26,6 +26,9 @@ class DatabaseManager:
             async with aiosqlite.connect(self.db_path) as db:
                 # 开启 WAL 模式，极大降低并发锁死概率
                 await db.execute("PRAGMA journal_mode=WAL;")
+                
+                # --- 🌟 物理类型热迁移修复 (解决 INTEGER 截断与旧版结构兼容) ---
+                await self._perform_hot_migration(db)
 
                 # ==================================================
                 # 🏦 1. 账户与资金域 (Account & Funds)
@@ -256,6 +259,55 @@ class DatabaseManager:
                 import logging
                 logging.getLogger("DatabaseManager").error(f"❌ 数据库写入执行失败: {e}")
             return False
+        
+    async def _perform_hot_migration(self, db: aiosqlite.Connection):
+        """🌟 核心增强：探测并修复 trade_ledger 物理精度字段"""
+        try:
+            # 1. 检查 trade_ledger.qty 是否为旧版 INTEGER
+            async with db.execute("PRAGMA table_info(trade_ledger)") as cursor:
+                columns = await cursor.fetchall()
+                if not columns: return
+                
+                needs_migration = False
+                for col in columns:
+                    if col[1] == 'qty' and 'INT' in str(col[2]).upper():
+                        needs_migration = True
+                        break
+                
+                if needs_migration:
+                    logger.warning("🚨 监测到 trade_ledger.qty 物理字段为旧版 INTEGER，正在执行数据平移升级...")
+                    
+                    # 采用“备份-重建-还原”三步走策略
+                    await db.execute("ALTER TABLE trade_ledger RENAME TO old_trade_ledger")
+                    
+                    # 重新按 REAL 标准建表
+                    await db.execute("""
+                        CREATE TABLE trade_ledger (
+                            order_id TEXT PRIMARY KEY,
+                            account_id TEXT NOT NULL,
+                            symbol TEXT NOT NULL,
+                            action TEXT NOT NULL,
+                            price REAL NOT NULL,
+                            qty REAL NOT NULL,
+                            commission REAL DEFAULT 0.0,
+                            timestamp REAL NOT NULL
+                        )
+                    """)
+                    
+                    # 数据平移 (显式指定字段，防止未来增删列导致失效)
+                    await db.execute("""
+                        INSERT INTO trade_ledger (order_id, account_id, symbol, action, price, qty, commission, timestamp)
+                        SELECT order_id, account_id, symbol, action, price, CAST(qty AS REAL), commission, timestamp 
+                        FROM old_trade_ledger
+                    """)
+                    
+                    await db.execute("DROP TABLE old_trade_ledger")
+                    logger.info("✅ trade_ledger 物理字段已成功升级为 REAL 类型，数据已完整对齐。")
+        except sqlite3.OperationalError as e:
+            # 捕捉表不存在的情况，跳过迁移，让后续的 CREATE TABLE 去处理
+            if "no such table" in str(e).lower(): pass
+        except Exception as e:
+            logger.error(f"⚠️ 热迁移脚本执行异常 (已跳过): {e}")
 
     # ==========================================
     # 🏦 Domain 1: 账户与资金写方法

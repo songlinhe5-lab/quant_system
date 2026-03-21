@@ -379,18 +379,24 @@ class AIAgentStrategy(BaseComponent):
         if action_str in ["BUY", "SELL"]:
             # 7. 获取动态风控阈值 (转交 Threshold 器)
             dynamic_threshold, threshold_reason = self.threshold_calculator.calculate(action_str, symbol, features, self.macro_regime, self._get_portfolio())
-            logger.info(f"🎛️ [动态风控] {symbol} {action_str} 发射阈值判定: {dynamic_threshold}% ➔ 归因: [{threshold_reason}]")
+            logger.info(f"🎛️ [动态风控] {symbol} {action_str} 置信度: {confidence} 发射阈值判定: {dynamic_threshold}% ➔ 归因: [{threshold_reason}]")
             
             if confidence >= dynamic_threshold:
-                if curr_price <= 0: return
+                if curr_price <= 0: 
+                    logger.error("❌ 当前价格无效，无法执行交易决策。")
+                    return
                 port = self._get_portfolio()
-                if not port: return
+                if not port: 
+                    logger.error("❌ 无法获取投资组合服务，无法执行交易决策。")
+                    return
                 
                 now = self.context.now_ts
                 sig_ctx = PreFlightContext(symbol, now, action=action_str, positions=port.global_positions)
                 for rule in self.pre_signal_rules:
                     rule.evaluate(sig_ctx)
-                    if sig_ctx.is_rejected: return
+                    if sig_ctx.is_rejected: 
+                        logger.warning(f"🛡️ [信号拦截] {symbol} {action_str} 信号被内务规则管线否决: {sig_ctx.reject_reason}")
+                        return
 
                 self.last_signal_time[symbol] = now
                 symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
