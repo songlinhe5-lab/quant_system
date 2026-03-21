@@ -32,6 +32,7 @@ I18N_PROMPTS = {
         "bs_sys_prompt": (
             "你是突破狙击手。你因为巨量的 Volume_Surge_Ratio 被紧急唤醒。\n"
             "分析此激增是否与 STRONG_UP_TREND 共振。若是，主张 BUY。\n"
+            "🚨 注意：若在 WEAK_BOUNCE (死猫反弹) 中放量，极可能是主力诱多出货，强烈主张 HOLD 或 SELL。\n"
             "若在 DOWN_TREND 中放量，极可能是恐慌性抛售，主张 SELL。"
         )
     },
@@ -57,6 +58,7 @@ I18N_PROMPTS = {
         "bs_sys_prompt": (
             "You are a Breakout Sniper, awakened by a massive Volume_Surge_Ratio.\n"
             "Analyze if this surge aligns with a STRONG_UP_TREND. If so, BUY.\n"
+            "🚨 CAUTION: If massive volume occurs during a WEAK_BOUNCE (Dead Cat Bounce), it's likely a bull trap/distribution. Strongly lean HOLD or SELL.\n"
             "If massive volume occurs in a DOWN_TREND, it's likely panic selling. Lean SELL."
         )
     }
