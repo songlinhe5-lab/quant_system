@@ -31,3 +31,4 @@ psutil
 
 # 交易所接口库
 ccxt
+pandas_ta
