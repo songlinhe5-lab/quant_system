@@ -57,6 +57,38 @@ class YFinanceMarketProvider(BaseComponent):
             self._corporate_scanner_task.cancel()
             
     # ==========================================
+    # 🧠 内部算法：智能 API 跨度推算
+    # ==========================================
+    def _get_safe_period(self, interval: str, limit: int) -> str:
+        """
+        基于 yfinance 限制与收敛测试结论，动态推算最优 period。
+        旨在解决“跨度太小拿不到足够 K 线”和“跨度太大导致 API 被封”的矛盾。
+        """
+        # 强制收敛底线：250 根
+        safe_limit = max(limit, 250)
+        
+        if interval == "1m":
+            # 1m 极其特殊：yfinance 强制限制只能拉最近 7 天
+            return "7d"
+        
+        if interval.endswith("m") or interval.endswith("h"):
+            # 日内分钟/小时线，yfinance 最大支持 60d
+            # 5m 线 1 天约 80 根，60 天理论有 4800 根，远超 250 的安全线
+            return "60d"
+            
+        if interval.endswith("d"):
+            # 日线：1 年约 252 交易日
+            # 若 limit 为 250，拉 1y 可能因为节假日刚好少 2 根导致收敛失败
+            if safe_limit <= 250: return "2y"
+            if safe_limit <= 1200: return "5y"
+            return "max"
+            
+        if interval.endswith("wk"):
+            return "max"
+            
+        return "max"
+            
+    # ==========================================
     # 🌟 核心新增：处理历史 K 线预热请求
     # ==========================================
     async def on_history_request(self, event: HistoryDataRequestEvent):
@@ -66,25 +98,13 @@ class YFinanceMarketProvider(BaseComponent):
         yf_symbol = format_to_yf_symbol(symbol)
         interval = event.timeframe.lower()
         
-        # 强制底线为 250 根以满足长周期平滑指标 (如 MACD, RSI) 的收敛需求
+        # 1. 确定最终截断线 (用户需求 vs 250 根工业精度底线)
         target_limit = max(event.limit, 250)
         
-        # 🚨 终极防弹逻辑：完美适配 yfinance 的 API 限制规则，利用大跨度冗余保证拿到足够数量
-        if interval == "1m":
-            # yfinance 规定 1m 数据最多拉取最近 7 天 (每天约390根，7天稳拿 2700+ 根)
-            period = "7d"
-        elif interval.endswith("m") or interval.endswith("h"):
-            # 对于 5m, 15m, 1h 等日内线，yfinance 支持的最大安全深度是 60 天
-            period = "60d"
-        elif interval.endswith("d"):
-            # 1年仅约 252 个交易日，为防备连续节假日导致数量不足 250，强行拉长至 2 年
-            period = "2y"
-        elif interval.endswith("wk"):
-            period = "10y"
-        else:
-            period = "max"
+        # 2. 动态获取最稳妥的 API 拉取跨度
+        period = self._get_safe_period(interval, target_limit)
         
-        logger.info(f"📦 [历史预热] 索取 {symbol} ➔ Yahoo格式: {yf_symbol} (周期: {interval}, 跨度: {period} 冗余抓取)")
+        logger.info(f"📦 [历史预热] {symbol} ➔ 索要 {period} 跨度以提取最新 {target_limit} 根有效 K 线。")
         
         try:
             # 放到后台线程防止阻塞事件循环
@@ -200,20 +220,18 @@ class YFinanceMarketProvider(BaseComponent):
     # ==========================================
     # 历史数据核心能力 (IHistoricalProvider)
     # ==========================================
-    async def fetch_history(self, symbol: str, timeframe: str, limit: int) -> List[Dict[str, Any]]:
+    async def fetch_history(self, symbol: str, timeframe: str, limit: int) -> List[Dict[str, Any]]:        
+        """
+        🌟 优化：对齐预热逻辑，根据 limit 动态计算最优拉取跨度。
+        """
         logger.debug(f"📦 [历史提取] 请求: {symbol} 时间框架: {timeframe} 请求量: {limit}")
         
         tf_map = {"1M": "1m", "5M": "5m", "15M": "15m", "30M": "30m", "60M": "60m", "1D": "1d"}
         yf_interval = tf_map.get(timeframe.upper(), "1d")
         yf_symbol = format_to_yf_symbol(symbol)
         
-        # 🌟 统一对齐最稳妥的拉取跨度策略
-        if yf_interval == "1m": 
-            period = "7d"
-        elif yf_interval.endswith("m") or yf_interval.endswith("h"): 
-            period = "60d"
-        else: 
-            period = "2y"
+        # 🌟 对齐智能跨度计算逻辑
+        period = self._get_safe_period(yf_interval, limit)
 
         try:
             async with self._yf_lock:
