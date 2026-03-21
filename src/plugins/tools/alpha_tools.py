@@ -125,17 +125,33 @@ class ShortSqueezeScannerTool(BaseTool):
             short_ratio = info.get('shortRatio', 0.0)
             shares_short = info.get('sharesShort', 0)
             
+            
+            # 🌟 核心修复：引入融券费率 (Borrow Fee Rate)，缺失则使用默认低费率代替
+            borrow_fee = info.get('shortFeeRate', 0.0029) 
+            
             short_pct_str = f"{short_pct_float * 100:.2f}%" if short_pct_float else "N/A"
+            borrow_fee_str = f"{borrow_fee * 100:.2f}%"
             
             # 构建诊断报告
             report = self.t["sss_report_title"].format(clean_symbol=clean_symbol)
             report += self.t["sss_pct_float"].format(short_pct_str=short_pct_str)
             report += self.t["sss_dtc"].format(short_ratio=short_ratio)
             report += self.t["sss_shares"].format(shares_short=f"{shares_short:,}")
+                        # 注入费率展示
+            if self.language == "zh":
+                report += f"- 年化融券费率 (Borrow Fee): {borrow_fee_str}\n"
+            else:
+                report += f"- Annualized Borrow Fee: {borrow_fee_str}\n"
             
-            report += self.t["sss_advice_prefix"]
-            if short_pct_float and short_pct_float > 0.15 and short_ratio > 3:
+            # 🌟 三维门控布尔逻辑判定 (Boolean Gate)
+            if short_pct_float and short_pct_float > 0.15 and short_ratio > 3 and borrow_fee > 0.10:
                 report += self.t["sss_advice_high"]
+            elif short_pct_float and short_pct_float > 0.15 and borrow_fee < 0.02:
+                # 逼空幻觉拦截！
+                if self.language == "zh":
+                    report += "🔴 【逼空幻觉警告】！虽然做空比例高达 15% 以上，但融券费率极低 (<2%)！空头资金成本近乎为零，毫无强制平仓压力。这代表大机构在长期看跌，切勿当成逼空抄底！"
+                else:
+                    report += "🔴 [SQUEEZE ILLUSION WARNING] High short float (>15%), but extremely low borrow fee (<2%)! Shorts have near-zero margin pressure. This indicates firm institutional bearishness. Do NOT buy the dip expecting a squeeze!"
             elif short_pct_float and short_pct_float < 0.05:
                 report += self.t["sss_advice_low"]
             else:
