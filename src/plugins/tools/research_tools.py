@@ -3,8 +3,10 @@ import glob
 import logging
 import asyncio
 import pandas as pd
-from typing import Dict, Any
+from typing import Dict, Any, List, cast
 import yfinance as yf
+# 🌟 引入刚写好的法证级数据清洗引擎
+from src.plugins.analytics.insider_data_cleaner import InsiderTradingCleaner
 
 # 延迟导入，防止未安装库导致整个模块崩溃
 try:
@@ -273,30 +275,37 @@ class InsiderTradingTool(BaseTool):
                 insider = tk.insider_transactions
                 if insider is None or insider.empty:
                     return None
-                return insider.head(5) # 取最近 5 笔交易
+                # 🌟 重要修改：不再仅仅取 head(5)，而是重置索引并转换为字典列表，给清洗引擎使用
+                return insider.reset_index().to_dict('records')
                 
             data = await asyncio.to_thread(fetch)
             if data is None:
                 return self.t["it_err_no_record"].format(clean_symbol=clean_symbol)
-                
-            net_shares = data['Shares'].sum() if 'Shares' in data else 0
-            net_activity = self.t["it_net_acc"] if net_shares > 0 else self.t["it_net_dist"]
             
+            # 🌟 调用法证级清洗引擎进行排雷过滤
+            clean_stats = InsiderTradingCleaner.parse_and_clean(cast(List[Dict[str, Any]], data))
+            
+            # 提取清洗后的净流向
+            net_flow = clean_stats["net_insider_flow_usd"]
+                
+            if net_flow > 0:
+                net_activity = self.t["it_net_acc"]
+            elif net_flow < 0:
+                net_activity = self.t["it_net_dist"]
+            else:
+                net_activity = "⚪ 中性 (NEUTRAL)" if self.language == "zh" else "⚪ NEUTRAL"
+            
+            # 拼装给大模型的干净战报
             report = self.t["it_report_title"].format(clean_symbol=clean_symbol, net_activity=net_activity)
             
-            for idx, row in data.iterrows():
-                date_str = str(idx)[:10] if not isinstance(idx, int) else "最近"
-                if 'Start Date' in row: date_str = str(row['Start Date'])[:10]
-                
-                shares = row.get('Shares', 0)
-                value = row.get('Value', 0)
-                insider_name = row.get('Insider', 'Unknown')
-                
-                action = self.t["it_act_buy"] if value > 0 else self.t["it_act_sell"] if value < 0 else self.t["it_act_opt"]
-                role = self.t["it_role_exec"].format(name=insider_name)
-                amt = self.t["it_amt"].format(shares=shares, value=f"{abs(value):,.0f}")
-                
-                report += f"- {date_str} | {action} | {role} | {amt}\n"
+            if self.language == "zh":
+                report += f"- 真金白银买入: {clean_stats['buy_count']} 笔 | 总计: ${clean_stats['total_buy_value_usd']:,.0f}\n"
+                report += f"- 公开市场抛售: {clean_stats['sell_count']} 笔 | 总计: ${clean_stats['total_sell_value_usd']:,.0f}\n"
+                report += f"- 净资金流向: ${net_flow:,.0f} ({clean_stats['insider_signal']})\n"
+            else:
+                report += f"- Real Money Buys: {clean_stats['buy_count']} txns | Total: ${clean_stats['total_buy_value_usd']:,.0f}\n"
+                report += f"- Open Market Sells: {clean_stats['sell_count']} txns | Total: ${clean_stats['total_sell_value_usd']:,.0f}\n"
+                report += f"- Net Fund Flow: ${net_flow:,.0f} ({clean_stats['insider_signal']})\n"
 
             report += self.t["it_advice"]
             return report

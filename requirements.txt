@@ -18,6 +18,9 @@ akshare
 # 可视化
 matplotlib 
 pandas
+streamlit 
+plotly 
+pytz
 
 # 持久化
 aiosqlite
