@@ -80,6 +80,7 @@ class ShortSqueezeScannerTool(BaseTool):
     """
     🩳 散户逼空扫描仪 (Short Squeeze Scanner)
     作用：探测标的做空比例与回补天数。
+    核心修复：加入 Borrow_Fee (融券费率) 约束。低费率代表空头无平仓压力。
     """
     def __init__(self, language: str = "zh"):
         self.language = language if language in I18N_PROMPTS else "zh"

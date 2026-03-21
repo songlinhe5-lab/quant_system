@@ -110,109 +110,77 @@ class OptionsOddsTool(BaseTool):
         try:
             def fetch():
                 tk = yf.Ticker(yf_symbol)
-                opts = tk.options
-                if not opts: 
-                    return self.t["oo_err_no_chain"].format(yf_symbol=yf_symbol)
+                if not tk.options: return None
                 
-                valid_calls = []
-                valid_puts = []
+                # 提取 52周新高计算回撤，判断是否为深套盘
+                hist = tk.history(period="1y")
+                current_price = hist['Close'].iloc[-1] if not hist.empty else 1.0
+                high_52w = hist['High'].max() if not hist.empty else current_price
+                drawdown = (current_price - high_52w) / high_52w if high_52w > 0 else 0.0
+
+                valid_calls, valid_puts, scanned_dates = [], [], []
                 today = datetime.now().date()
-                scanned_dates = []
 
-                # 取最近的 4 个期权到期日进行扩大扫描
-                for exp_date_str in opts[:4]:
+                for exp_date_str in tk.options[:4]:
                     exp_date = datetime.strptime(exp_date_str, "%Y-%m-%d").date()
-                    dte = (exp_date - today).days
-
-                    # 🚨 致命漏洞修复 1：物理拦截 0DTE 末日期权的流动性噪音
-                    if dte < 3:
-                        logger.debug(f"🛡️ [清洗拦截] 剔除 {yf_symbol} 到期日 {exp_date_str} (仅剩 {dte} 天)，防范末日期权 IV 畸变。")
-                        continue
+                    if (exp_date - today).days < 3: continue # 过滤 0DTE
                         
                     scanned_dates.append(exp_date_str)
                     chain = tk.option_chain(exp_date_str)
-                    calls = chain.calls
-                    puts = chain.puts
+                    
+                    # 🚨 物理过滤锁：Bid-Ask 必须存在且买卖价差 <= 20%
+                    if not chain.calls.empty:
+                        c = chain.calls
+                        c = c[(c['volume'] > 0) & (c['bid'] > 0) & (c['ask'] > 0)]
+                        c = c[((c['ask'] - c['bid']) / c['ask']) <= 0.20]
+                        valid_calls.append(c)
 
-                    # 🚨 致命漏洞修复 2：清洗无流动性的“幽灵合约”
-                    if not calls.empty:
-                        clean_calls = calls[(calls['volume'] > 0) & (calls['bid'] > 0) & (calls['ask'] > 0)]
-                        valid_calls.append(clean_calls)
+                    if not chain.puts.empty:
+                        p = chain.puts
+                        p = p[(p['volume'] > 0) & (p['bid'] > 0) & (p['ask'] > 0)]
+                        p = p[((p['ask'] - p['bid']) / p['ask']) <= 0.20]
+                        valid_puts.append(p)
 
-                    if not puts.empty:
-                        clean_puts = puts[(puts['volume'] > 0) & (puts['bid'] > 0) & (puts['ask'] > 0)]
-                        valid_puts.append(clean_puts)
-
-                return scanned_dates, valid_calls, valid_puts
-
-            # 将同步网络请求放入线程池
-            fetch_result = await asyncio.to_thread(fetch)
+                return scanned_dates, valid_calls, valid_puts, drawdown
             
-            # 若抛出了错误字符串，直接原样返回
-            if isinstance(fetch_result, str): 
-                return fetch_result
-                
-            scanned_dates, valid_calls, valid_puts = fetch_result
+            # 将同步网络请求放入线程池
+            res = await asyncio.to_thread(fetch)
+            
+            if not res: return self.t["oo_err_no_chain"]
+            scanned_dates, valid_calls, valid_puts, drawdown = res
 
             # 拦截极度荒漠的期权标的
             if not valid_calls and not valid_puts:
                 return self.t["oo_err_incomplete"].format(yf_symbol=yf_symbol)
 
-            # ========================================================
-            # 🧠 核心重构：计算真金白银的 Volume-Weighted IV
-            # ========================================================
-            total_call_vol = 0
-            total_put_vol = 0
-            call_iv_sum = 0.0
-            put_iv_sum = 0.0
+            call_vol = sum(df['volume'].sum() for df in valid_calls)
+            put_vol = sum(df['volume'].sum() for df in valid_puts)
+            call_iv_sum = sum((df['impliedVolatility'] * df['volume']).sum() for df in valid_calls)
+            put_iv_sum = sum((df['impliedVolatility'] * df['volume']).sum() for df in valid_puts)
 
-            for df in valid_calls:
-                total_call_vol += df['volume'].sum()
-                call_iv_sum += (df['impliedVolatility'] * df['volume']).sum()
-
-            for df in valid_puts:
-                total_put_vol += df['volume'].sum()
-                put_iv_sum += (df['impliedVolatility'] * df['volume']).sum()
-
-            avg_call_iv = call_iv_sum / total_call_vol if total_call_vol > 0 else 0.0
-            avg_put_iv = put_iv_sum / total_put_vol if total_put_vol > 0 else 0.0
-
-            overall_total_vol = max(1, total_call_vol + total_put_vol)
-            overall_iv = (call_iv_sum + put_iv_sum) / overall_total_vol
-
-            # 🌟 核心算法：将年化 IV 转换为日度隐含波动率: IV / sqrt(252)
-            # sqrt(252) 近似为 15.87
-            daily_implied_move = (overall_iv / 15.87) * 100 if overall_iv > 0 else 0.0
+            avg_call_iv = call_iv_sum / call_vol if call_vol > 0 else 0.0
+            avg_put_iv = put_iv_sum / put_vol if put_vol > 0 else 0.0
+            overall_iv = (call_iv_sum + put_iv_sum) / max(1, call_vol + put_vol)
+            daily_implied_move = (overall_iv / 15.87) * 100
             
-            # 动态偏见判断
             bias = self.t["oo_bias_neutral"]
-            if avg_call_iv > avg_put_iv * 1.1 and total_call_vol > total_put_vol * 1.2:
-                bias = self.t["oo_bias_bull"]
-            elif avg_put_iv > avg_call_iv * 1.1 and total_put_vol > total_call_vol * 1.2:
+            if avg_call_iv > avg_put_iv * 1.1 and call_vol > put_vol * 1.2:
+                # 🚨 语义穿透：如果是暴跌资产的高 Call OI，认定为 Yield Gen
+                if drawdown < -0.40:
+                    bias = self.t["oo_bias_yield"]
+                else:
+                    bias = self.t["oo_bias_bull"]
+            elif avg_put_iv > avg_call_iv * 1.1 and put_vol > call_vol * 1.2:
                 bias = self.t["oo_bias_bear"]
 
-            date_range = f"{scanned_dates[0]} 到 {scanned_dates[-1]}" if len(scanned_dates) > 1 else scanned_dates[0] if scanned_dates else "N/A"
-            vol_ratio = total_call_vol / max(1, total_put_vol)
-
-            # 组装研报
             report = self.t["oo_report_title"].format(yf_symbol=yf_symbol)
+            if overall_iv > 1.50: report += self.t["oo_warn_iv"]
             
-            # 🚨 致命漏洞修复 3：IV 极值断言保护
-            if overall_iv > 1.50:
-                report += self.t["oo_warn_iv"]
-                
-            report += self.t["oo_row_date"].format(date_range=date_range)
+            report += self.t["oo_row_date"].format(date_range=f"{scanned_dates[0]} 至 {scanned_dates[-1]}" if scanned_dates else "N/A")
             report += self.t["oo_row_iv"].format(avg_iv=overall_iv)
             report += self.t["oo_row_move"].format(daily_implied_move=daily_implied_move)
-            report += self.t["oo_row_vol_ratio"].format(vol_ratio=vol_ratio)
+            report += self.t["oo_row_vol_ratio"].format(vol_ratio=call_vol/max(1, put_vol))
             report += self.t["oo_row_bias"].format(bias=bias)
-            
-            report += self.t["oo_adv_prefix"]
-            if daily_implied_move > 5.0:
-                report += self.t["oo_adv_high"]
-            else:
-                report += self.t["oo_adv_low"]
-            
             return report
             
         except Exception as e:
