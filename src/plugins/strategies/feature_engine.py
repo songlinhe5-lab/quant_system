@@ -200,10 +200,10 @@ class FeatureEngine:
             # ==========================================
             # 📊 调用 pandas_ta 工业库全量计算
             # ==========================================
-            sma5_series = ta.sma(close, length=5)
-            sma20_series = ta.sma(close, length=20)
-            rsi_series = ta.rsi(close, length=14)
-            macd_df = ta.macd(close, fast=12, slow=26, signal=9)
+            sma5_series = ta.sma(close, length=5) # type: ignore
+            sma20_series = ta.sma(close, length=20) # type: ignore
+            rsi_series = ta.rsi(close, length=14) # type: ignore
+            macd_df = ta.macd(close, fast=12, slow=26, signal=9) # type: ignore
             
             # 验证底层库是否计算崩溃返回了 None
             if sma5_series is None or sma20_series is None or rsi_series is None or macd_df is None or macd_df.empty:
@@ -239,7 +239,7 @@ class FeatureEngine:
             volatility = returns.rolling(window=10).std().iloc[-1] * 100 
             
             # 机构量能激增比
-            vol_ma5_series = ta.sma(vol, length=5)
+            vol_ma5_series = ta.sma(vol, length=5) # type: ignore
             vol_ma5 = vol_ma5_series.iloc[-2] if vol_ma5_series is not None and len(vol_ma5_series) >= 2 else 1.0
             current_vol = vol.iloc[-1]
             volume_surge = (current_vol / vol_ma5) if pd.notna(vol_ma5) and vol_ma5 > 0 else 1.0
