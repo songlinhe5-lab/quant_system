@@ -143,14 +143,17 @@ class AKShareNewsProvider(BaseComponent):
                         )
                         
                         # 🌟 透明化审计日志：查看大网捞到了什么干货
-                        if pre_clean_data:
-                            survived_titles = [str(n.get('title', ''))[:30] for n in pre_clean_data][:3]
-                            if len(pre_clean_data) > 3: 
-                                survived_titles.append(f"...等共 {len(pre_clean_data)} 篇")
-                            logger.info(f"📰 [中文干货放行] {symbol}: {survived_titles}")
+                        if not pre_clean_data:
+                            # 🛡️ 终极防御短路：全部是噪音被拦截，直接跳过，防止空 DataFrame 引发 KeyError
+                            continue
                             
-                        # 🛡️ 格式重组：将过滤后的 List[Dict] 转换回 DataFrame，以满足原版 Parser 的强类型契约
-                        clean_df = pd.DataFrame(pre_clean_data) if pre_clean_data else pd.DataFrame()
+                        survived_titles = [str(n.get('title', ''))[:30] for n in pre_clean_data][:3]
+                        if len(pre_clean_data) > 3: 
+                            survived_titles.append(f"...等共 {len(pre_clean_data)} 篇")
+                        logger.debug(f"📰 [中文干货放行] {symbol}: {survived_titles}")
+                            
+                        # 🛡️ 格式重组：安全组装回 DataFrame 以满足 Parser 契约
+                        clean_df = pd.DataFrame(pre_clean_data)
                         
                         # 2. 解析器清洗
                         parsed_events = self.parser.parse_em_stock_news(self.plugin_id, symbol, clean_df, self.context.now_ts)
