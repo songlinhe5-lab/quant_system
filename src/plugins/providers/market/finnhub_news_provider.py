@@ -320,7 +320,7 @@ class FinnhubNewsProvider(BaseComponent):
     # ==========================================
     # 🤖 第一道防线：AI 门卫分块并发审查 (Chunked LLM Bouncer)
     # ==========================================
-    async def _ai_relevance_filter(self, symbol: str, raw_news: List[Dict[str, Any]], session: aiohttp.ClientSession, chunk_size: int = 15) -> List[Dict[str, Any]]:
+    async def _ai_relevance_filter(self, symbol: str, raw_news: List[Dict[str, Any]], session: aiohttp.ClientSession, llm_client: Any, chunk_size: int = 15) -> List[Dict[str, Any]]:
         """
         核心分块逻辑：将海量新闻切分为小块，避免大模型“迷失在中间”或输出截断。
         """
@@ -328,8 +328,8 @@ class FinnhubNewsProvider(BaseComponent):
             return []
             
         if not self.llm_api_key:
-            # 降级防线：如果未配置 AI 门卫，直接使用本地字典硬过滤
-            return NewsEntityRecognizer.filter_news_list(symbol, raw_news, 'headline', 'summary')
+            # 降级防线：如果未配置 AI 门卫，直接使用本地字典硬过滤 (已适配新的异步 Stream)
+            return await NewsEntityRecognizer.filter_news_stream(symbol, raw_news, 'headline', 'summary', llm_client, session)
 
         logger.debug(f"🤖 [AI 门卫] {symbol} 收到 {len(raw_news)} 篇待审新闻，正切分为大小 {chunk_size} 的独立区块并发审查...")
 
@@ -381,8 +381,8 @@ class FinnhubNewsProvider(BaseComponent):
             except Exception as e:
                 logger.debug(f"⚠️ 门卫区块 {chunk_idx} 网络异常: {e}，触发降级...")
                 
-            # 🌟 物理降级防线：如果 API 请求失败、超时或限流，改用本地字典物理过滤本区块
-            return NewsEntityRecognizer.filter_news_list(symbol, chunk_data, 'headline', 'summary')
+            # 🌟 物理降级防线：API 请求失败时，正确 await 新的异步实体识别过滤
+            return await NewsEntityRecognizer.filter_news_stream(symbol, chunk_data, 'headline', 'summary', llm_client, session)
 
         # 3. asyncio.gather 并发执行所有切片任务
         tasks = [_process_chunk(chunk, idx) for idx, chunk in enumerate(chunks)]
@@ -409,6 +409,12 @@ class FinnhubNewsProvider(BaseComponent):
         # 仅保留用于大模型翻译请求的专有 Session
         async with aiohttp.ClientSession() as llm_session:
             while self.running:
+                # 提取系统大模型客户端（传给过滤器备用）
+                llm_client = None
+                if hasattr(self.context, 'llm_clients'):
+                    # 优先用快而便宜的模型，例如 deepseek-chat 或 gemini-flash
+                    llm_client = self.context.llm_clients.get("deepseek") or self.context.llm_clients.get("gemini")
+
                 if not self.subscribed_symbols:
                     await asyncio.sleep(10)
                     continue
@@ -428,12 +434,25 @@ class FinnhubNewsProvider(BaseComponent):
                         # 🌟 核心替换：直接呼叫全局 REST 引擎拉取数据！自带防封与限流缓冲。
                         raw_data = await self.finnhub_client.rest.get_company_news(finnhub_sym, start_date, end_date)
                         
-                        # 在底层的轮询循环 _news_polling_loop 中自动触发：
+                        # ==================================================
+                        # 🌟 构建双重防线拦截网
+                        # ==================================================
+                        # 1. 物理极速提纯 (JIT 智能过滤器，0 成本拦截纯噪音)
+                        pre_clean_data = await NewsEntityRecognizer.filter_news_stream(
+                            symbol=symbol,
+                            raw_news=raw_data,
+                            title_key='headline',  # Finnhub 返回的标题叫 headline
+                            summary_key='summary', # Finnhub 返回的摘要叫 summary
+                            llm_client=llm_client,
+                            session=llm_session
+                        )  
+                        
+                        # 2. AI 门卫深度审查 (二次排雷语义解析，杜绝蹭热度)
                         clean_data = await self._ai_relevance_filter(
-                            symbol=finnhub_sym, 
-                            raw_news=raw_data, 
-                            session=llm_session, 
-                            chunk_size=15
+                            symbol=symbol, 
+                            raw_news=pre_clean_data, 
+                            session=llm_session,
+                            llm_client=llm_client
                         )
                         
                         # 2. 通过 Parser 洗出干净的事件列表
