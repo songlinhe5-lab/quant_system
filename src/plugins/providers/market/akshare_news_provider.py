@@ -1,3 +1,4 @@
+import gc
 import json
 import asyncio
 import logging
@@ -107,9 +108,10 @@ class AKShareNewsProvider(BaseComponent):
 
                 # 🌟 核心调优：情报源无休市！
                 # 如果处于盘中活跃期，采用标准频率 (如60秒)；若在盘外或周末，则降频为 5 倍间隔以保护 API 额度，但绝不关机。
+                # 🌟 情报源无休市！盘中活跃期用标准频率，盘外降频保护 API 额度
                 current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
-
                 has_new_items = False
+
                 for symbol in list(self.subscribed_symbols):
                     if not self.running: break
                 
@@ -123,6 +125,9 @@ class AKShareNewsProvider(BaseComponent):
                         
                         # 🛡️ 防御：完美避开 DataFrame 的 __bool__ 判空陷阱
                         if raw_data is None or (hasattr(raw_data, 'empty') and raw_data.empty) or len(raw_data) == 0:
+                            # 🛡️ 内存防御：安全释放
+                            if raw_data is not None:
+                                del raw_data
                             await asyncio.sleep(1.0)
                             continue
                         
@@ -132,6 +137,36 @@ class AKShareNewsProvider(BaseComponent):
                         # 🛡️ 格式适配与类型断言：安全转换为 List[Dict]，并强行镇压 Pylance 报错
                         _raw_list = raw_data.to_dict('records') if hasattr(raw_data, 'to_dict') else (raw_data if isinstance(raw_data, list) else [])
                         raw_news_list = cast(List[Dict[str, Any]], _raw_list)
+                        
+                        # ==================================================
+                        # 🌟 核心防线：实体识别极速物理拦截
+                        # ==================================================
+                        # 🛡️ 格式适配与类型断言：安全转换为 List[Dict]，并强行镇压 Pylance 报错
+                        _raw_list = raw_data.to_dict('records') if hasattr(raw_data, 'to_dict') else (raw_data if isinstance(raw_data, list) else [])
+                        raw_news_list = cast(List[Dict[str, Any]], _raw_list)
+
+                        # ==================================================
+                        # 🚨 核心修复：排重逻辑绝对前置，杜绝重复的物理过滤与解析！
+                        # ==================================================
+                        new_raw_news_list = []
+                        for item in raw_news_list:
+                            # 构建简易唯一哈希 (组合标的+标题)
+                            title = str(item.get('title', '')).strip()
+                            content_hash = f"{symbol}_{title}" 
+                            if content_hash in self.seen_news_hashes:
+                                continue
+                            self.seen_news_hashes.append(content_hash)
+                            new_raw_news_list.append(item)
+                            has_new_items = True
+                            
+                        if not new_raw_news_list:
+                            # 🛡️ 短路防御：全是旧新闻，直接跳过本轮，防止空 DataFrame 引发 KeyError
+                            del raw_news_list
+                            del _raw_list
+                            del raw_data
+                            jitter = random.uniform(8.0, 15.0)
+                            await asyncio.sleep(jitter)
+                            continue
                         
                         pre_clean_data = await NewsEntityRecognizer.filter_news_stream(
                             symbol=symbol,
@@ -143,8 +178,11 @@ class AKShareNewsProvider(BaseComponent):
                         )
                         
                         # 🌟 透明化审计日志：查看大网捞到了什么干货
-                        if not pre_clean_data:
+                        if not pre_clean_data:                            
                             # 🛡️ 终极防御短路：全部是噪音被拦截，直接跳过，防止空 DataFrame 引发 KeyError
+                            del raw_news_list
+                            del _raw_list
+                            del raw_data
                             continue
                             
                         survived_titles = [str(n.get('title', ''))[:30] for n in pre_clean_data][:3]
@@ -160,17 +198,18 @@ class AKShareNewsProvider(BaseComponent):
                         
                         # 3. 排重与分发
                         for ev in parsed_events:
-                            content_hash = getattr(ev, "_content_hash", "")
-                            
-                            if content_hash in self.seen_news_hashes:
-                                continue
-                            
-                            self.seen_news_hashes.append(content_hash)
-                            has_new_items = True
-
                             self.event_bus.publish(ev)
-                            # 日志里直接读取 translated_title
-                            logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {ev.translated_title}")
+                            
+                            # 安全获取标题（兼容是否有 translated_title 属性的情况）
+                            display_title = getattr(ev, 'translated_title', ev.title)
+                            logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {display_title}")
+                            
+                        # 🛡️ 内存泄漏防御核心：完成业务流后，显式断开占用大内存对象的引用
+                        del clean_df
+                        del pre_clean_data
+                        del raw_news_list
+                        del _raw_list
+                        del raw_data
                             
                     except Exception as e:
                         # 拦截超时错误，保持静默，不再疯狂刷屏
@@ -185,5 +224,6 @@ class AKShareNewsProvider(BaseComponent):
 
                 if has_new_items:
                     self._save_state()
-                
+                                # 🛡️ 在单次循环周期结束处，强制触发垃圾回收，清扫循环内部产生的游离内存碎片
+                gc.collect()
                 await asyncio.sleep(current_interval)
