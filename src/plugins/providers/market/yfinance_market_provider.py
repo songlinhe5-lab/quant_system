@@ -147,7 +147,9 @@ class YFinanceMarketProvider(BaseComponent):
         try:
             ticker = yf.Ticker(symbol)
             # 🌟 prepost=True 防盘前盘后跳空导致 RSI 失真
-            return ticker.history(period=period, interval=interval, prepost=True)
+            df = ticker.history(period=period, interval=interval, prepost=True)
+            # 🛡️ 防御 3：确保始终返回合法的 DataFrame
+            return df if df is not None else pd.DataFrame()
         except Exception:
             return None
             

@@ -116,7 +116,9 @@ class OptionsOddsTool(BaseTool):
         try:
             def fetch():
                 tk = yf.Ticker(yf_symbol)
-                if not tk.options: return None
+                # 🛡️ 防御 1：判断 options 属性是否存在且有数据
+                if not hasattr(tk, 'options') or not tk.options: 
+                    return None
                 
                 # 提取 52周新高计算回撤，判断是否为深套盘
                 hist = tk.history(period="1y")
@@ -182,7 +184,9 @@ class OptionsOddsTool(BaseTool):
             report = self.t["oo_report_title"].format(yf_symbol=yf_symbol)
             if overall_iv > 1.50: report += self.t["oo_warn_iv"]
             
-            report += self.t["oo_row_date"].format(date_range=f"{scanned_dates[0]} 至 {scanned_dates[-1]}" if scanned_dates else "N/A")
+            # 🛡️ 修复 2：将 date_range 修正为 nearest_date，匹配 I18N 词典的 Key
+            date_val = f"{scanned_dates[0]} 至 {scanned_dates[-1]}" if scanned_dates else "N/A"
+            report += self.t["oo_row_date"].format(nearest_date=date_val)
             report += self.t["oo_row_iv"].format(avg_iv=overall_iv)
             report += self.t["oo_row_move"].format(daily_implied_move=daily_implied_move)
             report += self.t["oo_row_vol_ratio"].format(vol_ratio=call_vol/max(1, put_vol))
