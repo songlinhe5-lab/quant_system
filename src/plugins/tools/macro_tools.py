@@ -6,6 +6,7 @@ import yfinance as yf
 import pandas as pd
 from typing import Dict, Any
 
+from src.plugins.utils.cache_utils import async_ttl_cache
 from src.core.agentic_tools import BaseTool
 
 logger = logging.getLogger("MacroTools")
@@ -85,7 +86,9 @@ class MacroResonanceTool(BaseTool):
     @property
     def parameters_schema(self) -> Dict[str, Any]:
         return {"type": "object", "properties": {}, "required": []}
-
+    
+    # 只需要加这一行，并发风暴瞬间化解！
+    @async_ttl_cache(ttl_seconds=60)
     async def execute(self, **kwargs) -> Any:
         symbols = {
             "DXY": "UUP",       # 🌟 核心修复：使用 UUP (美元指数看涨ETF) 替代极易报错下架的期货 DX=F

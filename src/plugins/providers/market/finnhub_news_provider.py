@@ -4,10 +4,11 @@ import aiohttp
 import json
 import os
 from datetime import datetime, timedelta, time as dt_time
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 from pathlib import Path
 import pytz
 
+from src.plugins.utils.entity_recognizer import NewsEntityRecognizer
 from src.core.component import BaseComponent
 from src.plugins.domain_events import AITokenUsageEvent, NewsEvent
 from src.core.models import ProviderStatusEvent, ConnectionStatus
@@ -44,6 +45,7 @@ class FinnhubNewsProvider(BaseComponent):
         # 挂载翻译引擎大模型凭证 (Gemini 优先，DeepSeek 兜底)
         self.gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
         self.llm_api_key = os.getenv("DEEPSEEK_API_KEY", "")
+        self.llm_model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
         self.llm_api_url = "https://api.deepseek.com/chat/completions"
         
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
@@ -314,6 +316,89 @@ class FinnhubNewsProvider(BaseComponent):
                 logger.debug(f"⚠️ DeepSeek 合并翻译异常: {e}")
                 
         return title, content
+    
+    # ==========================================
+    # 🤖 第一道防线：AI 门卫分块并发审查 (Chunked LLM Bouncer)
+    # ==========================================
+    async def _ai_relevance_filter(self, symbol: str, raw_news: List[Dict[str, Any]], session: aiohttp.ClientSession, chunk_size: int = 15) -> List[Dict[str, Any]]:
+        """
+        核心分块逻辑：将海量新闻切分为小块，避免大模型“迷失在中间”或输出截断。
+        """
+        if not raw_news:
+            return []
+            
+        if not self.llm_api_key:
+            # 降级防线：如果未配置 AI 门卫，直接使用本地字典硬过滤
+            return NewsEntityRecognizer.filter_news_list(symbol, raw_news, 'headline', 'summary')
+
+        logger.debug(f"🤖 [AI 门卫] {symbol} 收到 {len(raw_news)} 篇待审新闻，正切分为大小 {chunk_size} 的独立区块并发审查...")
+
+        # 1. 数组切片 (Chunking)
+        chunks = [raw_news[i:i + chunk_size] for i in range(0, len(raw_news), chunk_size)]
+        
+        # 2. 定义内部并发任务
+        async def _process_chunk(chunk_data: List[Dict[str, Any]], chunk_idx: int) -> List[Dict[str, Any]]:
+            numbered_news = ""
+            for i, news in enumerate(chunk_data):
+                title = str(news.get('headline', '')).replace('"', "'")
+                # 进一步截断摘要至 100 字，极力压缩 Token
+                summary = str(news.get('summary', ''))[:100].replace('"', "'")
+                numbered_news += f"[{i}] Title: {title} | Summary: {summary}\n"
+
+            system_prompt = (
+                "You are a strict financial news filter. Your ONLY job is to prevent 'tag spamming'.\n"
+                f"Target Asset: {symbol}\n"
+                "Task: Read the following numbered news items. Determine if each item is PRIMARILY and DIRECTLY related to the target asset.\n"
+                "REJECT any news that only mentions the asset in passing, or focuses on its competitors/unrelated crypto.\n"
+                "Output STRICTLY in JSON format:\n"
+                "{\"relevant_indices\": [0, 2, 5]} (Only include indices of highly relevant news. Return [] if none.)"
+            )
+
+            headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
+            payload = {
+                "model": self.llm_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": numbered_news}
+                ],
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"}
+            }
+            
+            try:
+                # 使用较短的超时时间，防止卡死
+                async with session.post("https://api.deepseek.com/chat/completions", headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        res_text = data["choices"][0]["message"]["content"].strip()
+                        res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
+                        
+                        valid_indices = res_json.get("relevant_indices", [])
+                        # 根据 AI 返回的序号，提取本区块内的高质量新闻
+                        return [chunk_data[i] for i in valid_indices if i < len(chunk_data)]
+                    else:
+                        logger.warning(f"⚠️ 门卫区块 {chunk_idx} 审查失败 (Status: {resp.status})，触发降级...")
+            except Exception as e:
+                logger.debug(f"⚠️ 门卫区块 {chunk_idx} 网络异常: {e}，触发降级...")
+                
+            # 🌟 物理降级防线：如果 API 请求失败、超时或限流，改用本地字典物理过滤本区块
+            return NewsEntityRecognizer.filter_news_list(symbol, chunk_data, 'headline', 'summary')
+
+        # 3. asyncio.gather 并发执行所有切片任务
+        tasks = [_process_chunk(chunk, idx) for idx, chunk in enumerate(chunks)]
+        chunk_results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # 4. 汇总拼装战利品
+        final_clean_news = []
+        for res in chunk_results:
+            if isinstance(res, list):
+                final_clean_news.extend(res)
+
+        discarded = len(raw_news) - len(final_clean_news)
+        if discarded > 0:
+            logger.info(f"🛡️ [AI 门卫分块审查] {symbol} 共拦截 {discarded} 篇不相关/蹭热度的垃圾新闻。剩余 {len(final_clean_news)} 篇高纯度干货。")
+
+        return final_clean_news
 
     # ==========================================
     # ⚙️ 核心嗅探引擎 (剥离 REST 请求，纯净路由)
@@ -343,8 +428,16 @@ class FinnhubNewsProvider(BaseComponent):
                         # 🌟 核心替换：直接呼叫全局 REST 引擎拉取数据！自带防封与限流缓冲。
                         raw_data = await self.finnhub_client.rest.get_company_news(finnhub_sym, start_date, end_date)
                         
+                        # 在底层的轮询循环 _news_polling_loop 中自动触发：
+                        clean_data = await self._ai_relevance_filter(
+                            symbol=finnhub_sym, 
+                            raw_news=raw_data, 
+                            session=llm_session, 
+                            chunk_size=15
+                        )
+                        
                         # 2. 通过 Parser 洗出干净的事件列表
-                        parsed_events = self.parser.parse_news(self.plugin_id, symbol, raw_data, self.context.now_ts)
+                        parsed_events = self.parser.parse_news(self.plugin_id, symbol, clean_data, self.context.now_ts)
                         
                         # 3. Provider 执行排重与发布
                         for ev in parsed_events:
