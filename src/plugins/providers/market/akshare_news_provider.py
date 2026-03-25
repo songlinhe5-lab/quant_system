@@ -5,8 +5,11 @@ from pathlib import Path
 import os
 from datetime import datetime, time as dt_time
 import random
+import aiohttp
+import pandas as pd
 import pytz
-from typing import List
+from typing import Any, Dict, List, cast
+from src.plugins.utils.entity_recognizer import NewsEntityRecognizer
 from src.core.component import BaseComponent
 from src.core.models import ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.akshare_news_parser import AKShareNewsParser
@@ -91,56 +94,93 @@ class AKShareNewsProvider(BaseComponent):
     async def _news_polling_loop(self):
         logger.info("🧵 AKShare 东方财富个股嗅探协程已点火...")
         
-        while self.running:
-            if not self.subscribed_symbols:
-                await asyncio.sleep(10)
-                continue
+        async with aiohttp.ClientSession() as llm_session:
+            while self.running:
+                # 获取系统级大模型客户端，供实体风控防线使用
+                llm_client = None
+                if hasattr(self.context, 'llm_clients'):
+                    llm_client = self.context.llm_clients.get("deepseek") or self.context.llm_clients.get("gemini")
 
-            # 🌟 核心调优：情报源无休市！
-            # 如果处于盘中活跃期，采用标准频率 (如60秒)；若在盘外或周末，则降频为 5 倍间隔以保护 API 额度，但绝不关机。
-            current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
-
-            has_new_items = False
-            for symbol in list(self.subscribed_symbols):
-                if not self.running: break
-                
-                # 🌟 第二道防线 (双重保险)：在发车前做最终核验，如果是美股直接无视，根本不发请求！
-                if symbol.startswith("US."):
+                if not self.subscribed_symbols:
+                    await asyncio.sleep(10)
                     continue
+
+                # 🌟 核心调优：情报源无休市！
+                # 如果处于盘中活跃期，采用标准频率 (如60秒)；若在盘外或周末，则降频为 5 倍间隔以保护 API 额度，但绝不关机。
+                current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
+
+                has_new_items = False
+                for symbol in list(self.subscribed_symbols):
+                    if not self.running: break
                 
-                try:
-                    # 1. 客户端精导拉取
-                    raw_df = await self.client.fetch_stock_news(symbol)
-                    
-                    # 2. 解析器清洗
-                    parsed_events = self.parser.parse_em_stock_news(self.plugin_id, symbol, raw_df, self.context.now_ts)
-                    
-                    # 3. 排重与分发
-                    for ev in parsed_events:
-                        content_hash = getattr(ev, "_content_hash", "")
+                    # 🌟 第二道防线 (双重保险)：在发车前做最终核验，如果是美股直接无视，根本不发请求！
+                    if symbol.startswith("US."):
+                        continue
+                
+                    try:
+                        # 1. 客户端精导拉取
+                        raw_data = await self.client.fetch_stock_news(symbol)
                         
-                        if content_hash in self.seen_news_hashes:
+                        # 🛡️ 防御：完美避开 DataFrame 的 __bool__ 判空陷阱
+                        if raw_data is None or (hasattr(raw_data, 'empty') and raw_data.empty) or len(raw_data) == 0:
+                            await asyncio.sleep(1.0)
                             continue
                         
-                        self.seen_news_hashes.append(content_hash)
-                        has_new_items = True
-
-                        self.event_bus.publish(ev)
-                        # 日志里直接读取 translated_title
-                        logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {ev.translated_title}")
+                        # ==================================================
+                        # 🌟 核心防线：实体识别极速物理拦截
+                        # ==================================================
+                        # 🛡️ 格式适配与类型断言：安全转换为 List[Dict]，并强行镇压 Pylance 报错
+                        _raw_list = raw_data.to_dict('records') if hasattr(raw_data, 'to_dict') else (raw_data if isinstance(raw_data, list) else [])
+                        raw_news_list = cast(List[Dict[str, Any]], _raw_list)
                         
-                except Exception as e:
-                    # 拦截超时错误，保持静默，不再疯狂刷屏
-                    if "timed out" in str(e) or "28" in str(e):
-                        logger.debug(f"⏳ [{symbol}] 东财接口响应超时，将在下个周期重试...")
-                    else:
-                        logger.debug(f"⚠️ 无法获取 {symbol} 的东财情报: {e}")
-                
-                # 🌟 核心修复：将固定的 2 秒改为 8~15 秒的随机休眠，完美避开反爬！
-                jitter = random.uniform(8.0, 15.0)
-                await asyncio.sleep(jitter)
+                        pre_clean_data = await NewsEntityRecognizer.filter_news_stream(
+                            symbol=symbol,
+                            raw_news=raw_news_list,
+                            title_key='title',  # 注意：AKShare 获取的字段名可能是 title 而不是 headline
+                            summary_key='content', 
+                            llm_client=llm_client,
+                            session=llm_session
+                        )
+                        
+                        # 🌟 透明化审计日志：查看大网捞到了什么干货
+                        if pre_clean_data:
+                            survived_titles = [str(n.get('title', ''))[:30] for n in pre_clean_data][:3]
+                            if len(pre_clean_data) > 3: 
+                                survived_titles.append(f"...等共 {len(pre_clean_data)} 篇")
+                            logger.info(f"📰 [中文干货放行] {symbol}: {survived_titles}")
+                            
+                        # 🛡️ 格式重组：将过滤后的 List[Dict] 转换回 DataFrame，以满足原版 Parser 的强类型契约
+                        clean_df = pd.DataFrame(pre_clean_data) if pre_clean_data else pd.DataFrame()
+                        
+                        # 2. 解析器清洗
+                        parsed_events = self.parser.parse_em_stock_news(self.plugin_id, symbol, clean_df, self.context.now_ts)
+                        
+                        # 3. 排重与分发
+                        for ev in parsed_events:
+                            content_hash = getattr(ev, "_content_hash", "")
+                            
+                            if content_hash in self.seen_news_hashes:
+                                continue
+                            
+                            self.seen_news_hashes.append(content_hash)
+                            has_new_items = True
 
-            if has_new_items:
-                self._save_state()
+                            self.event_bus.publish(ev)
+                            # 日志里直接读取 translated_title
+                            logger.warning(f"🚨 [中文情报截获] {symbol} | 东财: {ev.translated_title}")
+                            
+                    except Exception as e:
+                        # 拦截超时错误，保持静默，不再疯狂刷屏
+                        if "timed out" in str(e) or "28" in str(e):
+                            logger.debug(f"⏳ [{symbol}] 东财接口响应超时，将在下个周期重试...")
+                        else:
+                            logger.debug(f"⚠️ 无法获取 {symbol} 的东财情报: {e}")
+                    
+                    # 🌟 核心修复：将固定的 2 秒改为 8~15 秒的随机休眠，完美避开反爬！
+                    jitter = random.uniform(8.0, 15.0)
+                    await asyncio.sleep(jitter)
+
+                if has_new_items:
+                    self._save_state()
                 
-            await asyncio.sleep(current_interval)
+                await asyncio.sleep(current_interval)
