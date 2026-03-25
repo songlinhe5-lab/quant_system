@@ -42,7 +42,9 @@ class SystemMonitorEngine(BaseComponent):
         
         self._running = False
         self._monitor_task = None
+        self._memory_task = None
         self._start_time = time.time()
+        self.snapshot1 = None
 
     async def startup(self) -> None:
         self._running = True
