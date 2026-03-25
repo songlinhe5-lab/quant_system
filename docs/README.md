@@ -94,3 +94,59 @@ streamlit run dashboard/app.py
 
 ---
 *Built with ❤️ for the Cyber Wall Street.*
+
+
+docs/
+├── README.md                           # 【主页】导航入口
+├── ROADMAP.md                          # 项目规划
+└── Backlog.mp                          # 需求池（这类项目管理文件放在根目录即可）
+
+├── 1-tutorials/                        # 【教程区：新人上手】
+│   ├── pre_flight.md                   # 部署与启动前的检查清单
+│   └── 05_Development_Guide/           # 你原有的 05 文件夹整体移入（本地环境配置等）
+│
+├── 2-how-to/                           # 【实操区：SOP 与操作指南】
+│   └── SOP_DATA_ROUTING.md             # 你的数据路由标准操作手册
+│   # (未来这里会补充：how-to-add-agent.md, how-to-deploy.md 等)
+│
+├── 3-reference/                        # 【字典区：查询手册】
+│   ├── database_schema_v2.md           # 数据库结构字典
+│   └── 03_Risk_and_Portfolio/
+│       └── ACCOUNT_SCHEMA_DESIGN.md    # 账户数据结构定义
+│
+├── 4-explanation/                      # 【原理区：为什么这么设计】(你的主力军！)
+│   ├── 01_Core_Architecture/
+│   │   ├── ARCHITECTURE_VISION.md
+│   │   ├── SYSTEM_ARCHITECTURE.md
+│   │   ├── DESIGN_PATTERNS.md
+│   │   ├── DUAL_TRACK_ARCHITECTURE.md  # 双轨制架构
+│   │   ├── SYSTEM_TELEMETRY_DESIGN.md
+│   │   ├── ARCHITECTURE_BACKTEST_CLOCK.md
+│   │   └── 宏观市场状态机架构设计.md
+│   │
+│   ├── 02_AI_Agent_Swarm/
+│   │   ├── ARCHITECTURE_AGENTIC_SWARM.md
+│   │   ├── Agentic_Workflow.md
+│   │   ├── RAG_Trading_Architecture.md # RAG 神经进化原理
+│   │   └── AI原子工具箱架构设计.md
+│   │
+│   ├── 03_Risk_and_Portfolio/
+│   │   ├── ARCHITECTURE_ADVANCED_RISK_ENGINE.md
+│   │   ├── risk_management_system.md
+│   │   ├── design_kelly_sizing.md      # 凯利公式仓位控制原理
+│   │   ├── PERFORMANCE_TRACKER.md
+│   │   └── reconciliation_system.md    # 对账系统原理
+│   │
+│   └── 04_Data_And_Gateway/
+│       ├── ARCHITECTURE_DATA_GATEWAY.md
+│       ├── AI_NATIVE_DB_ARCH.md
+│       ├── MARKET_DATA_STRATEGY.md
+│       ├── MARKET_DATA_STREAMING_ARCH.md
+│       ├── US_MARKET_GATEWAY_ARCH.md
+│       ├── NOTIFICATION_GATEWAY.md
+│       └── DASHBOARD_DESIGN.md
+│
+└── adrs/                               # 【决策与病历本区：需求来源溯源】
+    ├── PROVIDER_REFACTOR_BLUEPRINT.md  # Provider 重构蓝图（历史决策）
+    ├── Phase4_Risk_and_RAG_Evolution.md# 第四阶段演进记录
+    └── Phase5_Cross_Market_Arbitrage_and_RAG.md # 第五阶段演进记录
