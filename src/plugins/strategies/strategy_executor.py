@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import json
 import aiohttp
@@ -92,71 +93,93 @@ class StrategyExecutor:
                 payload["tool_choice"] = "auto"
                 
             try:
-                # 发射网络请求
-                async with session.post(api_url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=45)) as resp:
-                    if resp.status != 200:
-                        error_text = await resp.text()
-                        logger.error(f"[{agent_name}] API 请求失败 {resp.status}: {error_text}")
-                        err_ret = f"Interface Error {resp.status}" if agent_lang == "en" else f"接口响应异常 {resp.status}"
-                        return agent_name, err_ret, None
+                # 🌟 核心修复：引入指数退避重连机制，防范 Connection reset by peer 和 ClientPayloadError
+                request_success = False
+                data = None
+                
+                for attempt in range(3):
+                    try:
+                        # 发射网络请求
+                        async with session.post(api_url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=45)) as resp:
+                            if resp.status == 200:
+                                # 💡 此时 payload 仍可能在传输中，使用 json() 会触发流式读取
+                                data = await resp.json()
+                                request_success = True
+                                break
+                            elif resp.status in [429, 500, 502, 503, 504]:
+                                logger.warning(f"[{agent_name}] API 状态异常 ({resp.status})，触发退避重试 ({attempt+1}/3)...")
+                                await asyncio.sleep(2 ** attempt)
+                                continue
+                            else:
+                                error_text = await resp.text()
+                                logger.error(f"[{agent_name}] API 请求失败 {resp.status}: {error_text}")
+                                err_ret = f"Interface Error {resp.status}" if agent_lang == "en" else f"接口响应异常 {resp.status}"
+                                return agent_name, err_ret, None
+                    except (aiohttp.ClientPayloadError, aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
+                        logger.warning(f"[{agent_name}] 网络底座断裂 ({type(e).__name__})，触发退避重试 ({attempt+1}/3)...")
+                        await asyncio.sleep(2 ** attempt)
+                        continue
                         
-                    data = await resp.json()
+                if not request_success or data is None:
+                    logger.error(f"🛑 [{agent_name}] 连续 3 次网络请求失败，强制熔断本轮推理。")
+                    err_msg = "Network Timeout or Connection Reset" if agent_lang == "en" else "网络持续超时或连接被重置"
+                    return agent_name, err_msg, None
                     
-                    # 🌟 审计 Token 消耗
-                    usage = data.get("usage", {})
-                    p_tokens = usage.get("prompt_tokens", 0)
-                    c_tokens = usage.get("completion_tokens", 0)
-                    if token_tracker:
-                        token_tracker(p_tokens, c_tokens, llm_client.model_name)
-                        
-                    message = data["choices"][0]["message"]
-                    messages.append(message) # 记录 AI 的回复入栈
+                # 🌟 审计 Token 消耗
+                usage = data.get("usage", {})
+                p_tokens = usage.get("prompt_tokens", 0)
+                c_tokens = usage.get("completion_tokens", 0)
+                if token_tracker:
+                    token_tracker(p_tokens, c_tokens, llm_client.model_name)
                     
-                    # 🌟 检查是否触发了工具调用 (Function Calling)
-                    tool_calls = message.get("tool_calls")
-                    if not tool_calls:
-                        # 🔴 退出条件：没有工具调用，说明大模型已经得出最终结论
-                        final_report = message.get("content", "").strip()
-                        intent = agent.parse_intent(final_report, features) if hasattr(agent, 'parse_intent') else None
-                        return agent_name, final_report, intent
+                message = data["choices"][0]["message"]
+                messages.append(message) # 记录 AI 的回复入栈
+                
+                # 🌟 检查是否触发了工具调用 (Function Calling)
+                tool_calls = message.get("tool_calls")
+                if not tool_calls:
+                    # 🔴 退出条件：没有工具调用，说明大模型已经得出最终结论
+                    final_report = message.get("content", "").strip()
+                    intent = agent.parse_intent(final_report, features) if hasattr(agent, 'parse_intent') else None
+                    return agent_name, final_report, intent
+                    
+                # 🟢 ReAct Loop: 解析并物理执行工具
+                for tool_call in tool_calls:
+                    tool_name = tool_call["function"]["name"]
+                    tool_id = tool_call["id"]
+                    
+                    try:
+                        tool_args = json.loads(tool_call["function"]["arguments"])
+                    except json.JSONDecodeError:
+                        tool_args = {}
                         
-                    # 🟢 ReAct Loop: 解析并物理执行工具
-                    for tool_call in tool_calls:
-                        tool_name = tool_call["function"]["name"]
-                        tool_id = tool_call["id"]
-                        
-                        try:
-                            tool_args = json.loads(tool_call["function"]["arguments"])
-                        except json.JSONDecodeError:
-                            tool_args = {}
-                            
-                        # 🛡️ 物理防线：越权调用拦截
-                        if tool_name not in allowed_tools:
-                            logger.warning(f"🛡️ [{agent_name}] 企图越权调用 {tool_name}，已被系统拦截！")
-                            deny_msg = (
-                                f"Permission Denied: You do not have permission to use the tool '{tool_name}'."
-                                if agent_lang == "en" else
-                                f"权限拒绝：你未被授权使用工具 '{tool_name}'。"
-                            )
-                            messages.append({
-                                "role": "tool",
-                                "tool_call_id": tool_id,
-                                "name": tool_name,
-                                "content": deny_msg
-                            })
-                            continue
-                            
-                        # 🛠️ 授权通过，深入底层注册中心执行武器库逻辑
-                        logger.info(f"🛠️ [{agent_name}] 正在调用兵器谱: {tool_name} {tool_args}")
-                        tool_result = await tool_registry.execute_tool(tool_name, tool_args)
-                        
-                        # 📝 将执行结果投喂给大模型上下文
+                    # 🛡️ 物理防线：越权调用拦截
+                    if tool_name not in allowed_tools:
+                        logger.warning(f"🛡️ [{agent_name}] 企图越权调用 {tool_name}，已被系统拦截！")
+                        deny_msg = (
+                            f"Permission Denied: You do not have permission to use the tool '{tool_name}'."
+                            if agent_lang == "en" else
+                            f"权限拒绝：你未被授权使用工具 '{tool_name}'。"
+                        )
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tool_id,
                             "name": tool_name,
-                            "content": str(tool_result)
+                            "content": deny_msg
                         })
+                        continue
+                        
+                    # 🛠️ 授权通过，深入底层注册中心执行武器库逻辑
+                    logger.info(f"🛠️ [{agent_name}] 正在调用兵器谱: {tool_name} {tool_args}")
+                    tool_result = await tool_registry.execute_tool(tool_name, tool_args)
+                    
+                    # 📝 将执行结果投喂给大模型上下文
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_id,
+                        "name": tool_name,
+                        "content": str(tool_result)
+                    })
                         
             except Exception as e:
                 logger.error(f"[{agent_name}] 推理循环异常: {e}", exc_info=True)
