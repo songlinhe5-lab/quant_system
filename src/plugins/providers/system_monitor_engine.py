@@ -2,6 +2,7 @@ import logging
 import asyncio
 import os
 import time
+import tracemalloc
 from src.core.component import BaseComponent
 from src.core.models import TickEvent
 from src.plugins.domain_events import SystemTelemetryEvent
@@ -21,7 +22,8 @@ class SystemMonitorEngine(BaseComponent):
     1. 纯粹的 IT 运维监控，独立于所有金融交易逻辑。
     2. 定期轮询 CPU、RAM 负载。
     3. 监听 Tick 评估系统端到端 API 延迟。
-    4. 评估 EventBus 队列拥堵情况，并广播 SystemTelemetryEvent。
+    4. 评估 EventBus 队列拥堵情况，并广播 SystemTelemetryEvent
+    5. 🌟 挂载全局 tracemalloc 探针，防范系统级内存泄露。。
     """
     plugin_id = "SystemMonitorEngine"
 
@@ -55,11 +57,25 @@ class SystemMonitorEngine(BaseComponent):
         
         if not self._monitor_task or self._monitor_task.done():
             self._monitor_task = asyncio.create_task(self._telemetry_loop())
+            
+        # 2. 启动内存追踪（设置捕获深度为 10 帧）
+        tracemalloc.start(10)
+        self.snapshot1 = None
+        # 🌟 核心修复 2：使用独立的 _memory_task 挂载内存巡逻协程
+        if not self._memory_task or self._memory_task.done():
+            self._memory_task = asyncio.create_task(self._memory_diff_loop())
 
     async def shutdown(self) -> None:
         self._running = False
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()
+        
+        if self._memory_task and not self._memory_task.done():
+            self._memory_task.cancel()
+            
+        # 停止 tracemalloc，释放其底层占用的 C 内存！
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
         logger.info("🖥️ 系统遥测引擎已安全静默。")
 
     async def _on_tick_for_latency(self, event: TickEvent):
@@ -128,3 +144,27 @@ class SystemMonitorEngine(BaseComponent):
                 logger.debug(f"遥测监控循环异常: {e}")
                 
             await asyncio.sleep(self.poll_interval)
+            
+    async def _memory_diff_loop(self):
+        """🌟 专门抽离的内存探针守护协程"""
+        while self._running:
+            try:
+                # 生产环境建议设置为 3600 (1小时)，测试期间可改小以加速定位
+                await asyncio.sleep(3600)  
+                
+                snapshot2 = tracemalloc.take_snapshot()
+                if self.snapshot1 is not None:
+                    # 对比快照，提取增量最大的前 10 行代码
+                    top_stats = snapshot2.compare_to(self.snapshot1, 'lineno')
+                    logger.warning("🚨 [内存泄漏侦测] 过去一小时内内存分配增量 TOP 5 代码行:")
+                    for stat in top_stats[:5]:
+                        logger.warning(str(stat))
+                
+                # 更新基准快照
+                self.snapshot1 = snapshot2
+                
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"内存泄漏侦测循环异常: {e}")
+                await asyncio.sleep(60)

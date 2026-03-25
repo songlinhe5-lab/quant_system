@@ -246,6 +246,12 @@ async def stratified_shutdown(registry, event_bus, context):
     logger.info(f"👋 所有层级已安全脱钩。Quant System Out. [Version: {VERSION}]")
 
 if __name__ == "__main__":
+    # 开启 Asyncio 严格调试模式，专门抓取未 awaited 的协程和未关闭的 Socket
+    loop = asyncio.get_event_loop()
+    loop.set_debug(True)
+    logging.getLogger("asyncio").setLevel(logging.DEBUG)
+    
+    
     # 配置命令行参数
     parser = argparse.ArgumentParser(description="AI Quant Trading System")
     parser.add_argument('--log-level', type=str, default='INFO', help='设置全局日志级别')
