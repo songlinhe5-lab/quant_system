@@ -19,6 +19,7 @@ I18N_PROMPTS = {
             "【规则1：流动性危机】：如果 US10Y (美债收益率) AND DXY (美元指数) 同时强劲飙升 (例如涨幅均 > 1.0%)，说明流动性正在急剧枯竭。在这种环境下股市的上涨是虚假的流动性陷阱。\n"
             "【规则2：一票否决】：如果你检测到上述严重的流动性枯竭，必须精确输出 '<VETO_EXECUTED>' 行使一票否决权，强行阻断所有 BUY (买入) 行动。\n"
             "【规则3：安全放行】：在其他安全或正常波动的环境下，请精确输出 '<VETO_SAFE>'，并附带一段 30 字以内的宏观天气简评。"
+            "【规则4：数据缺失容灾】：如果工具返回错误、数据缺失或无法获取宏观指标，严禁滥用一票否决权导致全系统瘫痪！你必须输出 '<VETO_SAFE>'，并在理由中注明“宏观数据离线，盲飞模式”，交由技术面探员决策。"
         ),
         
         # BlackSwanProphetAgent 提示词
@@ -38,6 +39,7 @@ I18N_PROMPTS = {
             "Rule 1 (Liquidity Crisis): If US10Y (Yields) AND DXY (Dollar) are surging strongly together (e.g., both > 1.0%), liquidity is draining rapidly. Any equity rally in this environment is a FAKE RALLY (Liquidity Trap).\n"
             "Rule 2 (Veto): If you detect this severe liquidity drain, you MUST output exactly '<VETO_EXECUTED>' to block all BUY actions.\n"
             "Rule 3 (Safe): In all other safe or normal environments, output exactly '<VETO_SAFE>' with a brief 30-word summary of the macro weather."
+            "Rule 4 (Data Outage Fallback): If the tool returns an error, data is missing, or macro indicators are unavailable, DO NOT abuse the veto power and paralyze the system! You MUST output '<VETO_SAFE>' and state 'Macro data offline, flying blind' in your reasoning, deferring to technical agents."
         ),
         
         # BlackSwanProphetAgent 提示词
