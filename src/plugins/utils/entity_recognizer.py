@@ -3,6 +3,7 @@ import json
 import os
 import asyncio
 import aiohttp
+import re  # 🌟 核心新增：正则库，用于英文单词边界匹配
 from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger("EntityRecognizer")
@@ -73,12 +74,14 @@ class NewsEntityRecognizer:
                 
             logger.info(f"🧠 [实体认知] 发现未知标的 {clean_sym}，正在呼叫大模型请求新闻过滤关键字...")
             
+            # 🌟 核心修改 1：重写 Prompt，套上紧箍咒，严禁大模型发散思维！
             sys_prompt = (
-                "你是一个金融数据工程师。我需要过滤关于特定股票的市场新闻。\n"
-                "请根据给定的股票代码，列出新闻标题和摘要中可能出现的所有强相关【关键字】。\n"
-                "关键字应包含：公司英文全称及常见缩写、中文全称及俗称、知名创始人/CEO名字、最具代表性的核心单品名称。\n"
-                "严格输出 JSON 格式，必须包含 'keywords' 键，值为字符串数组。\n"
-                "例如针对 AAPL 输出：{\"keywords\": [\"APPLE\", \"AAPL\", \"苹果\", \"IPHONE\", \"TIM COOK\", \"库克\"]}"
+                "你是一个严谨的金融数据风控专家。任务：为股票提取用于新闻精确过滤的【严格专有名词】。\n"
+                "必须且只能包含：股票代码、公司中英文全称/简称、知名创始人名字、最具代表性的独有品牌名。\n"
+                "🚨【致命禁忌】：绝不能包含任何泛行业词汇、技术名词或通用概念！\n"
+                "错误示范：绝对不要输出 'AI', '芯片', 'GPU', '自动驾驶', '大模型', '手机', '电商', '机器人', '半导体'。\n"
+                "正确示范 AAPL：{\"keywords\": [\"APPLE\", \"AAPL\", \"苹果\", \"TIM COOK\", \"库克\", \"IPHONE\"]}\n"
+                "严格输出 JSON 格式，必须包含 'keywords' 键，值为字符串数组。"
             )
             user_prompt = f"请生成该股票的新闻过滤关键字: {clean_sym}"
             
@@ -91,9 +94,9 @@ class NewsEntityRecognizer:
                     if clean_sym not in new_kws:
                         new_kws.insert(0, clean_sym)
                         
-                    # 🌟 核心修复 1：严密清洗，拒绝空字符串和极易误杀的短词
+                    # 🌟 核心修改 2：物理封杀一切容易引发误伤的短词和行业通用词
                     cleaned_kws = []
-                    banned_words = {"ai", "us", "inc", "ltd", "corp", "the", "a", "an", "and", "of", "stock"}
+                    banned_words = {"ai", "us", "inc", "ltd", "corp", "the", "a", "an", "and", "of", "stock", "gpu", "cpu", "ev", "car", "chip"}
                     for r in new_kws:
                         k = str(r).lower().strip()
                         if len(k) > 1 and k not in banned_words:
@@ -145,8 +148,23 @@ class NewsEntityRecognizer:
             summary = str(news.get(summary_key, '')).lower()
             full_text = f"{title} {summary}"
             
-            # 只要全文命中任何一个关键字，即判定为有效新闻
-            if any(kw in full_text for kw in safe_kws):
+            is_hit = False
+            for kw in safe_kws:
+                # 🌟 核心修改 3：引入正则单词边界（Word Boundary）防误杀
+                # 如果关键字全是英文字母，必须作为一个独立的单词出现。
+                # 避免 "mac" 匹配到 "machine"，"arm" 匹配到 "farm" 等现象。
+                if kw.isascii() and kw.isalpha():
+                    pattern = r'\b' + re.escape(kw) + r'\b'
+                    if re.search(pattern, full_text):
+                        is_hit = True
+                        break
+                else:
+                    # 中文或混合词，由于没有严格空格分词，直接子串匹配依然最稳妥
+                    if kw in full_text:
+                        is_hit = True
+                        break
+                        
+            if is_hit:
                 filtered_news.append(news)
                 
         discarded = len(raw_news) - len(filtered_news)
