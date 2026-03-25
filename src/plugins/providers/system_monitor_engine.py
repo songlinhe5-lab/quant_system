@@ -1,8 +1,10 @@
+import gc
 import logging
 import asyncio
 import os
 import time
 import tracemalloc
+from typing import Counter
 from src.core.component import BaseComponent
 from src.core.models import TickEvent
 from src.plugins.domain_events import SystemTelemetryEvent
@@ -14,6 +16,62 @@ try:
     HAS_PSUTIL = True
 except ImportError:
     HAS_PSUTIL = False
+    
+                
+async def memory_leak_tracker(interval_seconds=3600):
+    """
+    无侵入式内存探针：定期扫描内存驻留对象与代码分配增量
+    """
+    logger.info("🔍 [内存探针] 已挂载，正在追踪底层内存分配...")
+    tracemalloc.start(10)  # 追踪深度设为 10 层
+    snapshot1 = None
+    
+    while True:
+        try:
+            # 默认每小时（或你可以改成 600 秒测试）打印一次
+            await asyncio.sleep(interval_seconds)
+            
+            # --------------------------------------------------
+            # 🚨 维度 1：扫描到底是什么对象在吃内存 (ObjGraph 原理)
+            # --------------------------------------------------
+            gc.collect()  # 强制回收一波游离的垃圾碎片
+            
+            # 获取当前内存中所有的对象
+            all_objects = gc.get_objects()
+            
+            # 统计对象类型的数量
+            obj_counts = Counter(type(o).__name__ for o in all_objects)
+            
+            logger.warning("📊 ================= [内存对象快照] =================")
+            logger.warning(f"总对象存活数量: {len(all_objects)}")
+            logger.warning("驻留最多的对象 TOP 10:")
+            for obj_type, count in obj_counts.most_common(10):
+                logger.warning(f"  - {obj_type}: {count} 个")
+                
+            # 如果你想专门监控 DataFrame，可以加上这句
+            # df_count = sum(1 for o in all_objects if type(o).__name__ == 'DataFrame')
+            # logger.warning(f"🚨 当前内存中挂起的 DataFrame 数量: {df_count}")
+            
+            # --------------------------------------------------
+            # 🚨 维度 2：追踪是哪行代码在不断分配内存 (Tracemalloc)
+            # --------------------------------------------------
+            snapshot2 = tracemalloc.take_snapshot()
+            if snapshot1 is not None:
+                # 对比上一次快照，看是谁在持续增加
+                top_stats = snapshot2.compare_to(snapshot1, 'lineno')
+                logger.warning("📈 [内存分配增量] 持续吃内存的代码行 TOP 5:")
+                for stat in top_stats[:5]:
+                    logger.warning(f"  - {stat}")
+                    
+            # 更新基准快照
+            snapshot1 = snapshot2
+            logger.warning("====================================================")
+            
+        except asyncio.CancelledError:
+            tracemalloc.stop()
+            break
+        except Exception as e:
+            logger.error(f"内存探针异常: {e}")
 
 class SystemMonitorEngine(BaseComponent):
     """
@@ -65,7 +123,7 @@ class SystemMonitorEngine(BaseComponent):
         self.snapshot1 = None
         # 🌟 核心修复 2：使用独立的 _memory_task 挂载内存巡逻协程
         if not self._memory_task or self._memory_task.done():
-            self._memory_task = asyncio.create_task(self._memory_diff_loop())
+            self._memory_task = asyncio.create_task(memory_leak_tracker(interval_seconds=600))
 
     async def shutdown(self) -> None:
         self._running = False
@@ -146,27 +204,3 @@ class SystemMonitorEngine(BaseComponent):
                 logger.debug(f"遥测监控循环异常: {e}")
                 
             await asyncio.sleep(self.poll_interval)
-            
-    async def _memory_diff_loop(self):
-        """🌟 专门抽离的内存探针守护协程"""
-        while self._running:
-            try:
-                # 生产环境建议设置为 3600 (1小时)，测试期间可改小以加速定位
-                await asyncio.sleep(3600)  
-                
-                snapshot2 = tracemalloc.take_snapshot()
-                if self.snapshot1 is not None:
-                    # 对比快照，提取增量最大的前 10 行代码
-                    top_stats = snapshot2.compare_to(self.snapshot1, 'lineno')
-                    logger.warning("🚨 [内存泄漏侦测] 过去一小时内内存分配增量 TOP 5 代码行:")
-                    for stat in top_stats[:5]:
-                        logger.warning(str(stat))
-                
-                # 更新基准快照
-                self.snapshot1 = snapshot2
-                
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.debug(f"内存泄漏侦测循环异常: {e}")
-                await asyncio.sleep(60)
