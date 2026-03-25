@@ -91,8 +91,15 @@ class NewsEntityRecognizer:
                     if clean_sym not in new_kws:
                         new_kws.insert(0, clean_sym)
                         
-                    # 统一转小写去重，方便后续不区分大小写匹配
-                    cleaned_kws = list(set([str(r).lower().strip() for r in new_kws]))
+                    # 🌟 核心修复 1：严密清洗，拒绝空字符串和极易误杀的短词
+                    cleaned_kws = []
+                    banned_words = {"ai", "us", "inc", "ltd", "corp", "the", "a", "an", "and", "of", "stock"}
+                    for r in new_kws:
+                        k = str(r).lower().strip()
+                        if len(k) > 1 and k not in banned_words:
+                            cleaned_kws.append(k)
+                            
+                    cleaned_kws = list(set(cleaned_kws))
                     
                     # 存入内存并物理落盘
                     kb[clean_sym] = cleaned_kws
@@ -126,6 +133,11 @@ class NewsEntityRecognizer:
         # 1. 确保拿到字典（带缓存自动寻址机制）
         keywords = await cls._ensure_keywords(symbol, llm_client, session)
         
+        # 🌟 核心修复 2：最终安全网，防止非法词汇渗透
+        safe_kws = [k for k in keywords if len(k) > 1]
+        if not safe_kws:
+            safe_kws = [cls._normalize_symbol(symbol).lower()]
+        
         # 2. 本地极速物理匹配
         filtered_news = []
         for news in raw_news:
@@ -134,7 +146,7 @@ class NewsEntityRecognizer:
             full_text = f"{title} {summary}"
             
             # 只要全文命中任何一个关键字，即判定为有效新闻
-            if any(kw in full_text for kw in keywords):
+            if any(kw in full_text for kw in safe_kws):
                 filtered_news.append(news)
                 
         discarded = len(raw_news) - len(filtered_news)
