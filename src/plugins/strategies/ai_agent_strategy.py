@@ -313,7 +313,11 @@ class AIAgentStrategy(BaseComponent):
             # 1. 环境注入
             features["current_ts"] = self.context.now_ts
             features["buying_power"] = getattr(self._get_portfolio(), "global_buying_power", 0.0)
-            features["Macro_Regime"] = self.macro_regime 
+            features["Macro_Regime"] = self.macro_regime
+            if self.context.portfolio:
+                features["Position_Qty"] = self.context.portfolio.get_global_symbol_qty(symbol)
+            else:
+                features["Position_Qty"] = 0 
             
             # 2. NLP 情感物理衰减 (转交 Memory 管家)
             dec_sentiment, valid_mem = self.memory_manager.calculate_decayed_sentiment(symbol, features["current_ts"], self.news_sentiment_memory)

@@ -17,6 +17,7 @@ CIO_PROMPTS = {
             "2. 若 Breakout_Sniper 报告天量资金且顺应趋势，请赋予 BUY 极高的置信度。\n"
             "3. 若 System Memory 警告相似的先前亏损，必须严格服从并覆写为 HOLD。\n\n"
             "4. 💡 算法执行优化：如果希望在买卖时节省手续费和滑点，请指定 \"algo_name\": \"SOR\"。系统会伪装成做市商潜伏在买一/卖一价。\n\n"
+            "5. 🚨 【现货做多限制 (Long-Only)】：若 当前持仓量 (Current Position) 为 0，你【绝对禁止】输出 SELL（因为你没有筹码可卖）。即使技术面极度看跌，此时也必须输出 HOLD（空仓观望）。\n\n"
         ),
         "format": (
             "【最高指令】你必须严格输出纯 JSON 格式。'reason' 字段必须使用专业的纯中文撰写，切勿包含英文翻译。\n"
@@ -45,6 +46,7 @@ CIO_PROMPTS = {
             "2. If Breakout_Sniper reports massive volume matching the trend, assign high confidence to BUY.\n"
             "3. If System Memory warns of a previous loss, strictly override to HOLD.\n\n"
             "4. 💡 Execution Algo: If you want to aggressively buy/sell but save on slippage and fees, set \"algo_name\": \"SOR\". The system will act as a Maker order for 15 seconds.\n\n"
+            "5. 🚨 [Long-Only Restriction]: If Current Position is 0, you are STRICTLY PROHIBITED from outputting SELL, no matter how bearish the setup is. You must output HOLD (stay in cash).\n\n"
         ),
         "format": (
             "【CRITICAL INSTRUCTION】You MUST output strictly in JSON format. The 'reason' field MUST be written in professional English without any translation.\n"
@@ -92,7 +94,11 @@ class CIOJudgeEngine:
             if not res or len(res) < 2: continue
             debate += f"[{res[0]}]: {res[1]}\n\n"
             
-        user_prompt = f"Asset: {symbol}\n{debate}\n[Memory]: {memory_report}"
+        # 🌟 核心优化：从特征中提取当前持仓量，大字加粗告诉 AI 当前是否有货！
+        # 若特征中未传入，则默认显示“未知”，不干扰原有逻辑
+        pos_qty = features.get("Position_Qty", "未知") 
+        
+        user_prompt = f"Asset: {symbol}\n【当前持仓 (Current Position)】: {pos_qty} 股\n\n{debate}\n[Memory]: {memory_report}"
         
         try:
             cio_res = await llm_client.generate(
