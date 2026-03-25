@@ -108,9 +108,9 @@ class SmartOrderRouter(BaseComponent):
         # 状态 4：超时未满仓，撤单转市价追击
         # ==========================================
         state = self.active_makers.get(sor_order_id)
-        if state:
-            remaining_qty = state["target_qty"] - state["filled_qty"]
-            logger.warning(f"⏳ [SOR 超时] {symbol} 潜伏 15 秒未完全成交。撤销限价单，剩余 {remaining_qty} 股转入市价 (MARKET) 追击！")
+        if state and state["filled_qty"] < qty:
+            # 💡 [修复] 仅作初判，不要提前计算 remaining_qty，因为在撤单宽限期内可能还有成交
+            logger.warning(f"⏳ [SOR 超时] {symbol} 潜伏 15 秒未完全成交。发起撤单并准备市价 (MARKET) 追击...")
             
             # 1. 物理撤销挂在盘口的残单
             market = "HK" if symbol.startswith("HK.") else "US"
@@ -119,8 +119,21 @@ class SmartOrderRouter(BaseComponent):
                 symbol=symbol, order_id=sor_order_id, market=market
             ))
             
-            # 留给券商处理撤单的时间缓冲
-            await asyncio.sleep(1.0)
+            # 留给券商处理撤单的时间缓冲，并让在途的 FillEvent 飞一会儿
+            await asyncio.sleep(1.5)
+            
+            # 🚨 [核心修复：防双花陷阱] 睡醒之后，【必须再次核实】订单状态！
+            state_after_sleep = self.active_makers.get(sor_order_id)
+            
+            # 如果宽限期内刚好满仓，或者字典被清空，则果断终止追击
+            if not state_after_sleep or state_after_sleep["filled_qty"] >= qty:
+                logger.info(f"✅ [SOR 虚惊一场] {symbol} 在撤单宽限期内刚好收到完整成交回报，取消追击！")
+                self.active_makers.pop(sor_order_id, None)
+                return
+                
+            # 确认真没成交，计算最终的真实残余数量
+            remaining_qty = qty - state_after_sleep["filled_qty"]
+            logger.warning(f"🚀 [SOR 追击] {symbol} 确认仍有 {remaining_qty} 股未成交，正式发射 MARKET 兜底单！")
             
             # 2. 发射 MARKET 兜底单保证成交
             taker_event = OrderEvent(
@@ -134,6 +147,8 @@ class SmartOrderRouter(BaseComponent):
                 signal_id=event.signal_id, 
                 algo_name="NONE"
             )
+            # 添加追击前缀，便于后期核对
+            taker_event.event_id = f"CHASE_{sor_order_id}"
             self.event_bus.publish(taker_event)
             
             self.active_makers.pop(sor_order_id, None)
