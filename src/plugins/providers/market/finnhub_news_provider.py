@@ -435,6 +435,24 @@ class FinnhubNewsProvider(BaseComponent):
                         raw_data = await self.finnhub_client.rest.get_company_news(finnhub_sym, start_date, end_date)
                         
                         # ==================================================
+                        # 🚨 核心修复：排重逻辑绝对前置，堵住 Token 燃烧黑洞！
+                        # ==================================================
+                        new_raw_data = []
+                        for item in raw_data:
+                            news_id = str(item.get('id', ''))
+                            if news_id and news_id in self.seen_news_ids:
+                                continue
+                            # 无论后续是否被 AI 拦截，先标记为已阅，杜绝下次循环重复审查！
+                            self.seen_news_ids.append(news_id)
+                            new_raw_data.append(item)
+                            has_new_items = True
+                            
+                        if not new_raw_data:
+                            # 没有新新闻，直接跳过本轮，免去后续所有的物理提纯和大模型算力消耗
+                            await asyncio.sleep(1.5)
+                            continue
+                        
+                        # ==================================================
                         # 🌟 构建双重防线拦截网
                         # ==================================================
                         # 1. 物理极速提纯 (JIT 智能过滤器，0 成本拦截纯噪音)
@@ -468,12 +486,6 @@ class FinnhubNewsProvider(BaseComponent):
                         
                         # 3. Provider 执行排重与发布
                         for ev in parsed_events:
-                            news_id = getattr(ev, "_raw_news_id", "")
-                            if news_id in self.seen_news_ids:
-                                continue
-                            
-                            self.seen_news_ids.append(news_id)
-                            has_new_items = True
                             
                             # 高效合并翻译：传给独立的大模型 Session
                             trans_title, trans_content = await self._translate_news_item(ev.title, ev.content, llm_session)
