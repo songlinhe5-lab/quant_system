@@ -1,7 +1,9 @@
+import ctypes
 import gc
 import logging
 import asyncio
 import os
+import platform
 import time
 import tracemalloc
 from typing import Counter
@@ -117,6 +119,10 @@ class SystemMonitorEngine(BaseComponent):
         
         if not self._monitor_task or self._monitor_task.done():
             self._monitor_task = asyncio.create_task(self._telemetry_loop())
+           
+        # 🌟 点火：启动物理内存抽水机
+        self._trim_task = asyncio.create_task(self._memory_trim_loop())
+        logger.info("🖥️ MISSION CONTROL - 物理内存强制回收引擎已点火！") 
             
         # # 2. 启动内存追踪（设置捕获深度为 10 帧）
         # tracemalloc.start(10)
@@ -130,6 +136,9 @@ class SystemMonitorEngine(BaseComponent):
         self._running = False
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()
+            
+        if getattr(self, '_trim_task', None):
+            self._trim_task.cancel()
         
         # if self._memory_task and not self._memory_task.done():
         #     self._memory_task.cancel()
@@ -138,6 +147,27 @@ class SystemMonitorEngine(BaseComponent):
         # if tracemalloc.is_tracing():
         #     tracemalloc.stop()
         logger.info("🖥️ 系统遥测引擎已安全静默。")
+        
+    # ==========================================
+    # 🌟 核心新增：物理级内存强制归还循环
+    # ==========================================
+    async def _memory_trim_loop(self):
+        """每 5 分钟执行一次深度 GC 与底层内存强制释放"""
+        while self._running:
+            await asyncio.sleep(300)  # 5 分钟抽水一次
+            try:
+                # 第一步：强制 Python 虚拟机进行深度垃圾回收
+                freed_objects = gc.collect(generation=2)
+                
+                # 第二步：调用底层 C 库，强制把 Python 留存的碎片内存还给 VPS 操作系统！
+                if platform.system() == "Linux":
+                    libc = ctypes.CDLL("libc.so.6")
+                    libc.malloc_trim(0)
+                    logger.debug(f"🧹 [内存清洗] 深度 GC 释放了 {freed_objects} 个无用对象，已强制向 Linux 归还底层内存池空间！")
+                else:
+                    logger.debug(f"🧹 [内存清洗] 深度 GC 释放了 {freed_objects} 个无用对象 (非 Linux 环境跳过 malloc_trim)。")
+            except Exception as e:
+                logger.debug(f"⚠️ 内存清洗微异常 (可忽略): {e}")
 
     async def _on_tick_for_latency(self, event: TickEvent):
         """计算底层 API 传输到总线的物理延迟 (Tick 级)"""

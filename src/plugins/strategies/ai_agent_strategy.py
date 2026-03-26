@@ -1,3 +1,4 @@
+from collections import deque
 import logging
 import json
 import os
@@ -68,8 +69,8 @@ class AIAgentStrategy(BaseComponent):
         self.latest_features: Dict[str, dict] = {sym: {} for sym in self.watch_list}
         self.is_thinking: Dict[str, bool] = {sym: False for sym in self.watch_list}
         
-        self.news_sentiment_memory: Dict[str, List[Dict[str, Any]]] = {sym: [] for sym in self.watch_list}
-        self.news_buffer: Dict[str, List[str]] = {sym: [] for sym in self.watch_list}
+        self.news_sentiment_memory: Dict[str, deque] = {sym: deque(maxlen=50) for sym in self.watch_list}
+        self.news_buffer: Dict[str, deque] = {sym: deque(maxlen=20) for sym in self.watch_list}
         
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
@@ -290,7 +291,7 @@ class AIAgentStrategy(BaseComponent):
             
         has_news = False
         if self.news_buffer.get(symbol):
-            features["Latest_News"] = "\n".join(self.news_buffer[symbol][-5:])
+            features["Latest_News"] = "\n".join(list(self.news_buffer[symbol])[-5:])
             self.news_buffer[symbol].clear()
             has_news = True
         
@@ -339,7 +340,7 @@ class AIAgentStrategy(BaseComponent):
                 if ctx.is_rejected: return
                 
         features_copy = features.copy()
-        features_copy["Latest_News"] = "\n".join(self.news_buffer[symbol][-5:])
+        features_copy["Latest_News"] = "\n".join(list(self.news_buffer[symbol])[-5:])
         self.news_buffer[symbol].clear()
         self.last_news_time[symbol] = now
         self.last_meeting_time[symbol] = now
@@ -411,8 +412,8 @@ class AIAgentStrategy(BaseComponent):
                 features["Position_Qty"] = 0 
             
             # 2. NLP 情感物理衰减 (转交 Memory 管家)
-            dec_sentiment, valid_mem = self.memory_manager.calculate_decayed_sentiment(symbol, features["current_ts"], self.news_sentiment_memory)
-            self.news_sentiment_memory[symbol] = valid_mem
+            dec_sentiment, valid_mem = self.memory_manager.calculate_decayed_sentiment(symbol, features["current_ts"], {sym: list(dq) for sym, dq in self.news_sentiment_memory.items()})
+            self.news_sentiment_memory[symbol] = deque(valid_mem, maxlen=50)
             features["NLP_Decayed_Sentiment"] = dec_sentiment
             
             # 3. 提取 RAG 记忆 (转交 Memory 管家)
