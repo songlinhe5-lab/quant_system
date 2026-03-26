@@ -149,7 +149,7 @@ async def backfill(target_market: str):
     BASE_DELAY = 8.5
 
     # 🌟 采用 aiosqlite 进行全异步查写
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=15.0) as db:
         # 🌟 核心修复：自动检查并挂载缺失的 RAG 记忆字段
         try:
             await db.execute("ALTER TABLE ai_decision_memory ADD COLUMN post_reflection TEXT")

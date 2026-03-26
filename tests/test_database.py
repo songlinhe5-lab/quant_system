@@ -214,7 +214,7 @@ class TestDatabaseManager(unittest.IsolatedAsyncioTestCase):
     async def test_database_auto_bootstrap_on_error(self):
         """测试场景：模拟表丢失时，执行写操作是否能触发自动补齐建表"""
         # 1. 物理删除一个表
-        async with aiosqlite.connect(self.test_db_path) as db:
+        async with aiosqlite.connect(self.test_db_path, timeout=15.0) as db:
             await db.execute("DROP TABLE broker_accounts")
             await db.commit()
             

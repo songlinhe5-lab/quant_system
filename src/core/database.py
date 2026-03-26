@@ -23,7 +23,7 @@ class DatabaseManager:
     async def init_tables(self):
         """初始化数据库表结构，包含 V5 到 V6.5 的热迁移保护逻辑"""
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 # 开启 WAL 模式，极大降低并发锁死概率
                 await db.execute("PRAGMA journal_mode=WAL;")
                 
@@ -248,7 +248,7 @@ class DatabaseManager:
         """
         import aiosqlite
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(query, params)
                 await db.commit()
             return True
@@ -333,7 +333,7 @@ class DatabaseManager:
             currency=excluded.currency, total_assets=excluded.total_assets, securities_assets=excluded.securities_assets, cash=excluded.cash, power=excluded.power, net_cash_power=excluded.net_cash_power, frozen_cash=excluded.frozen_cash, market_val=excluded.market_val, unrealized_pl=excluded.unrealized_pl, realized_pl=excluded.realized_pl, risk_level=excluded.risk_level, updated_at=CURRENT_TIMESTAMP
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 
                 # 写入账户元数据
                 await db.execute(sql_meta, (
@@ -381,7 +381,7 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 values = [
                     (str(c.get('cashflow_id')), str(c.get('acc_id')), str(c.get('clearing_date')), 
                      str(c.get('settlement_date')), str(c.get('currency', 'USD')), str(c.get('cashflow_type', '')),
@@ -406,7 +406,7 @@ class DatabaseManager:
     # ==========================================
     async def upsert_account_positions(self, account_id: str, positions: List[Dict[str, Any]]) -> bool:
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute("DELETE FROM account_positions WHERE acc_id = ?", (account_id,))
                 
                 if positions:
@@ -455,7 +455,7 @@ class DatabaseManager:
             long_required_im=excluded.long_required_im, updated_at=CURRENT_TIMESTAMP
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 values = [
                     (acc_id, str(l.get('symbol')), float(l.get('price_ref', 0.0)), float(l.get('max_cash_buy', 0.0)),
                      float(l.get('max_margin_buy', 0.0)), float(l.get('max_position_sell', 0.0)), 
@@ -492,7 +492,7 @@ class DatabaseManager:
             mm_long_ratio=excluded.mm_long_ratio, updated_at=CURRENT_TIMESTAMP
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 values = [
                     (str(r.get('symbol')), bool(r.get('is_long_permit', True)), bool(r.get('is_short_permit', False)),
                      float(r.get('short_pool_remain', 0.0)), float(r.get('short_fee_rate', 0.0)),
@@ -522,7 +522,7 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?, ?)
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (
                     str(history_data.get('account_id') or history_data.get('acc_id')), 
                     history_data.get('timestamp'), float(history_data.get('total_assets', 0.0)),
@@ -548,7 +548,7 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (
                     str(trade_data.get('order_id')), str(trade_data.get('account_id') or trade_data.get('acc_id')), 
                     str(trade_data.get('symbol')), str(trade_data.get('action')), 
@@ -578,7 +578,7 @@ class DatabaseManager:
             features = memory_data.get('features', {})
             features_json = json.dumps(features, ensure_ascii=False) if isinstance(features, dict) else str(features)
             
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (
                     str(memory_data.get('event_id')), str(memory_data.get('symbol')), str(memory_data.get('action')),
                     float(memory_data.get('confidence', 0.0)), 
@@ -606,7 +606,7 @@ class DatabaseManager:
             WHERE event_id = ?
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (str(account_id), str(order_id), str(event_id)))
                 await db.commit()
             return True
@@ -629,7 +629,7 @@ class DatabaseManager:
             WHERE executed_order_id = ?
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (pnl_pct, executed_order_id))
                 await db.commit()
             return True
@@ -655,7 +655,7 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (
                     str(news_data.get('symbol')), str(news_data.get('title')), str(news_data.get('content', '')),
                     str(news_data.get('translated_title', '')), str(news_data.get('translated_content', '')),
@@ -680,7 +680,7 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (
                     float(data.get('timestamp', 0.0)), float(data.get('cpu_usage', 0.0)), 
                     float(data.get('ram_usage', 0.0)),
@@ -704,7 +704,8 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?, ?)
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            # 🌟 核心修复：增加 timeout=15.0，让瞬间爆发的高并发 Token 写入请求自动排队，防止 SQLite 写锁崩溃！
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute(sql, (
                     float(data.get('timestamp', 0.0)), str(data.get('source_plugin', '')),
                     str(data.get('model_name', '')), int(data.get('prompt_tokens', 0)),
@@ -728,7 +729,7 @@ class DatabaseManager:
     async def get_account_positions(self, account_id: str) -> List[Dict[str, Any]]:
         sql = "SELECT symbol, qty, can_sell_qty, cost_price as avg_cost, market_val FROM account_positions WHERE acc_id = ?"
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 db.row_factory = aiosqlite.Row
                 async with db.execute(sql, (str(account_id),)) as cursor:
                     rows = await cursor.fetchall()
@@ -783,7 +784,7 @@ class DatabaseManager:
         提供给通用分析组件 (如 Dashboard, PerformanceTracker) 的只读聚合查询接口。
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 db.row_factory = aiosqlite.Row
                 async with db.execute(query, parameters) as cursor:
                     rows = await cursor.fetchall()
