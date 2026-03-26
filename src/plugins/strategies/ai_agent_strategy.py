@@ -208,7 +208,9 @@ class AIAgentStrategy(BaseComponent):
         symbol = event.entity.symbol
         if symbol not in self.watch_list: return
         if event.entity.price <= 0: return
-        features = self.feature_engine.push_and_extract(event.entity)
+        
+        # 🌟 核心物理提速 1：将繁重的增量特征计算交由后台线程处理，让出主循环！
+        features = await asyncio.to_thread(self.feature_engine.push_and_extract, event.entity)
         if not features: return
             
         features["current_price"] = event.entity.price
@@ -268,10 +270,16 @@ class AIAgentStrategy(BaseComponent):
 
     async def on_market_history(self, event: MarketHistoryEvent):
         if event.symbol not in self.watch_list: return
-        self.feature_engine.bulk_load(event.symbol, event.data)
+        
+        # 🌟 核心物理提速 2：将启动时大批量 K 线的装载与特征预热交由后台线程！
+        await asyncio.to_thread(self.feature_engine.bulk_load, event.symbol, event.data)
+        
         if event.data:
             mock_tick = StockEntity(timestamp=event.data[-1].get("timestamp", 0), symbol=event.symbol, price=event.data[-1].get("close_price", 0.0), volume=event.data[-1].get("volume", 0))
-            features = self.feature_engine.push_and_extract(mock_tick)
+            
+            # 这里也是 Pandas 运算，同样踢进线程池
+            features = await asyncio.to_thread(self.feature_engine.push_and_extract, mock_tick)
+            
             if features:
                 features["current_price"] = mock_tick.price
                 self.latest_features[event.symbol] = features
@@ -282,9 +290,10 @@ class AIAgentStrategy(BaseComponent):
             self._macro_ready = True
 
     async def on_corporate_action(self, event: CorporateActionEvent) -> None:
-        self.feature_engine.apply_corporate_action(event)
+        # 🌟 核心物理提速 3：将除权除息导致的全局 K 线数据清洗踢入后台线程！
+        await asyncio.to_thread(self.feature_engine.apply_corporate_action, event)
         if event.symbol in self.latest_features: self.latest_features[event.symbol].clear()
-            
+           
     async def on_agent_wakeup(self, event: AgentWakeUpEvent):
         symbol = event.symbol
         target_agent = next((a for a in self.agents if a.name == event.agent_name), None)
