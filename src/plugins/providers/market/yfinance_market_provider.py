@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import asyncio
+import os
 import pandas as pd
 import yfinance as yf
 from typing import List, Dict, Any, Optional, cast
@@ -92,8 +93,8 @@ class YFinanceMarketProvider(BaseComponent):
             
         return "max"
             
-    # ==========================================
-    # 🌟 核心新增：处理历史 K 线预热请求
+# ==========================================
+    # 🌟 核心新增：处理历史 K 线预热请求 (极速缓存增量版)
     # ==========================================
     async def on_history_request(self, event: HistoryDataRequestEvent):
         logger.debug(f"📦 [历史预热] 收到请求: {event.symbol} 时间框架: {event.timeframe} 请求量: {event.limit}")
@@ -110,11 +111,54 @@ class YFinanceMarketProvider(BaseComponent):
         
         logger.info(f"📦 [历史预热] {symbol} ➔ 索要 {period} 跨度以提取最新 {target_limit} 根有效 K 线。")
         
+        # 🌟 核心缓存防线 1：建立本地存储路径
+        cache_dir = os.path.join(os.getcwd(), "data", "kline_cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        cache_file = os.path.join(cache_dir, f"{yf_symbol}_{interval}.parquet")
+        
+        cached_df = pd.DataFrame()
+        try:
+            if os.path.exists(cache_file):
+                cached_df = pd.read_parquet(cache_file)
+        except Exception as e:
+            logger.debug(f"⚠️ 读取本地缓存失败，将执行全量拉取: {e}")
+
+        # 🌟 核心缓存防线 2：智能判断全量还是增量
+        fetch_kwargs = {"period": period, "interval": interval}
+        if not cached_df.empty:
+            # 取本地最后一条数据的时间戳，往前推 5 天作为容错重叠区（应对财报后复权调整）
+            last_date = cached_df.index[-1]
+            start_date_str = (last_date - pd.Timedelta(days=5)).strftime('%Y-%m-%d')
+            fetch_kwargs = {"start": start_date_str, "interval": interval}
+            logger.info(f"♻️ [缓存命中] {symbol} 本地已有 {len(cached_df)} 根K线，增量拉取 {start_date_str} 至今的数据...")
+        else:
+            logger.info(f"📦 [全量预热] {symbol} ➔ 索要 {period} 跨度以提取最新 {target_limit} 根有效 K 线。")
+            
         try:
             # 放到后台线程防止阻塞事件循环
             # 🌟 核心修复：拿到排队号码牌后，才允许进入线程池执行繁重的 Pandas 运算
             async with self._history_semaphore:
-                df = await asyncio.to_thread(self._fetch_yfinance_history, yf_symbol, period, interval)
+                new_df = await asyncio.to_thread(self._fetch_yfinance_history, yf_symbol, **fetch_kwargs)
+            # 🌟 核心缓存防线 3：数据缝合与去重
+            if new_df is not None and not new_df.empty:
+                if not cached_df.empty:
+                    # 拼接历史与新增数据
+                    df = pd.concat([cached_df, new_df])
+                    # 以 index (时间戳) 为基准去重，保留最新拉取的数据（keep='last' 确保包含最近的除权复权修复）
+                    df = df[~df.index.duplicated(keep='last')]
+                    df.sort_index(inplace=True)
+                else:
+                    df = new_df
+                    
+                # 将合并后的新数据静默落盘（放入独立线程，不阻塞当前流程）
+                def save_cache(d):
+                    try:
+                        if len(d) > 5000: d = d.tail(5000) # 截断防止文件无限膨胀
+                        d.to_parquet(cache_file)
+                    except Exception: pass
+                asyncio.create_task(asyncio.to_thread(save_cache, df.copy()))
+            else:
+                df = cached_df
             # 🛡️ 防御 4：增加 hasattr 检查，彻底阻绝 AttributeError
             if df is not None and hasattr(df, 'empty') and not df.empty:
                 logger.debug(f"📊 [历史预热] {symbol} {period} {interval} 拉取到 {len(df)} 条数据，正在截取至 {target_limit} 条...")
@@ -148,12 +192,13 @@ class YFinanceMarketProvider(BaseComponent):
         except Exception as e:
             logger.error(f"❌ [预热失败] {symbol} 提取异常: {e}")
             
-    def _fetch_yfinance_history(self, symbol, period, interval):
+    def _fetch_yfinance_history(self, symbol, **kwargs):
         """同步执行 Yahoo 数据抓取 (包含跳空断层防范)"""
         try:
             ticker = yf.Ticker(symbol)
+            kwargs['prepost'] = True
             # 🌟 prepost=True 防盘前盘后跳空导致 RSI 失真
-            df = ticker.history(period=period, interval=interval, prepost=True)
+            df = ticker.history(**kwargs)
             # 🛡️ 防御 3：确保始终返回合法的 DataFrame
             return df if df is not None else pd.DataFrame()
         except Exception:
