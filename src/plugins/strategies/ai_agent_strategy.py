@@ -79,6 +79,9 @@ class AIAgentStrategy(BaseComponent):
         self.last_feature_calc_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.feature_calc_interval = strategy_config.get("feature_calc_interval", 10.0)
         
+        # 🌟 终极防线：只有在 这里 == True 的标的，才允许处理 Tick！
+        self._history_ready: Dict[str, bool] = {sym: False for sym in self.watch_list}
+        
         self.macro_regime = "MACRO_TRANSITION" 
         self._macro_ready = False 
         self.is_running = False
@@ -243,6 +246,22 @@ class AIAgentStrategy(BaseComponent):
         if symbol not in self.watch_list: return
         if event.entity.price <= 0: return
         
+        # 🚨 终极防线：如果历史数据（250根）还没装载完毕，任何抢跑的 Tick 统统击毙！
+        if not self._history_ready.get(symbol, False):
+            return
+        
+        now = self.context.now_ts
+
+        if symbol in self.latest_features:
+            self.latest_features[symbol]["current_price"] = event.entity.price
+        else:
+            self.latest_features[symbol] = {"current_price": event.entity.price}
+
+        if now - self.last_feature_calc_time.get(symbol, 0) < self.feature_calc_interval:
+            return
+
+        self.last_feature_calc_time[symbol] = now
+        
         # 🌟 核心物理提速 1：将繁重的增量特征计算交由后台线程处理，让出主循环！
         features = await asyncio.to_thread(self.feature_engine.push_and_extract, event.entity)
         if not features: return
@@ -278,10 +297,20 @@ class AIAgentStrategy(BaseComponent):
     async def on_news_received(self, event: NewsEvent) -> None:
         symbol = event.symbol
         if symbol not in self.watch_list: return
+        
+        # 🌟 方案二：物理剔除过期新闻 (大于 6 小时 / 21600 秒)
+        delay_seconds = self.context.now_ts - event.published_ts
+        if delay_seconds > 21600:
+            logger.debug(f"🗑️ [新闻保鲜拦截] {symbol} 新闻延迟 {int(delay_seconds)} 秒，已超 6 小时保质期，被物理抛弃。")
+            return
+        
         features = self.latest_features.get(symbol, {})
         
         time_str = datetime.fromtimestamp(event.published_ts).strftime('%H:%M')
-        self.news_buffer[symbol].append(f"[{time_str}] {event.title} - {event.content}")
+        # 🌟 优化：优先使用汉化后的标题和摘要喂给大模型
+        display_title = getattr(event, 'translated_title', event.title)
+        display_content = getattr(event, 'translated_content', event.content)
+        self.news_buffer[symbol].append(f"[{time_str}] {display_title} - {display_content}")
         self.news_sentiment_memory[symbol].append({"ts": event.published_ts, "score": getattr(event, 'sentiment_score', 0.0), "title": event.title})
         
         now = self.context.now_ts
@@ -307,6 +336,9 @@ class AIAgentStrategy(BaseComponent):
         
         # 🌟 核心物理提速 2：将启动时大批量 K 线的装载与特征预热交由后台线程！
         await asyncio.to_thread(self.feature_engine.bulk_load, event.symbol, event.data)
+        
+        # 🌟 核心防弹衣：装填完毕后，正式颁发“实盘许可证”！
+        self._history_ready[event.symbol] = True
         
         if event.data:
             mock_tick = StockEntity(timestamp=event.data[-1].get("timestamp", 0), symbol=event.symbol, price=event.data[-1].get("close_price", 0.0), volume=event.data[-1].get("volume", 0))

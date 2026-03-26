@@ -24,6 +24,7 @@ class MarketDataGateway(BaseComponent):
     3. 降级数据自愈：备机接管时自动触发历史回填，防止下游 FeatureEngine 数据饥饿。
     1. K线行情流 (Tick/Price): 主备容灾互斥路由 (例如 Futu 崩了切 YFinance)。
     2. 🌟 突发情报流 (News/NLP): 全域广播路由 (发现新闻泵即派发任务)。
+    3. 🌟 历史预热物理锁：严格管控底层券商的数据流，只有预热完毕的标的才允许接入实盘 Tick！
     """
     def on_init(self) -> None:
         self.streaming_providers: Dict[str, IStreamingProvider] = {}
@@ -49,6 +50,8 @@ class MarketDataGateway(BaseComponent):
             # "CRYPTO": ["BinanceMarketProvider"] # 预留
         }
         self.initial_scan_done = False
+        # 🌟 核心新增：预热状态追踪表 {symbol: is_warmed_up}
+        self._history_warmed_up: Dict[str, bool] = {}
 
     async def startup(self):
         logger.info("🌌 行情路由网关 (MarketDataGateway v6.0) 接管请求流，启动智能路由矩阵...")
@@ -109,11 +112,14 @@ class MarketDataGateway(BaseComponent):
         self.event_bus.subscribe(SubscribeRequestEvent, self.on_subscribe_request)
         self.event_bus.subscribe(HistoryDataRequestEvent, self.on_history_request)
         self.event_bus.subscribe(ProviderStatusEvent, self.on_provider_status)
+        # 🌟 核心新增：订阅历史捷报，用于解锁实盘阀门
+        self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history_received)
 
     async def shutdown(self):
         self.event_bus.unsubscribe(SubscribeRequestEvent, self.on_subscribe_request)
         self.event_bus.unsubscribe(HistoryDataRequestEvent, self.on_history_request)
         self.event_bus.unsubscribe(ProviderStatusEvent, self.on_provider_status)
+        self.event_bus.unsubscribe(MarketHistoryEvent, self.on_market_history_received)
         logger.info("🌌 行情路由网关已休眠。")
         
     # ==========================================
@@ -178,6 +184,11 @@ class MarketDataGateway(BaseComponent):
         logger.info(f"🚦 [网关路由] 接收实盘监控清单: {event.symbols}")
         self.active_symbols.update(event.symbols)
         
+        # 🌟 核心新增：初始化所有新标的的预热状态为 False
+        for sym in event.symbols:
+            if sym not in self._history_warmed_up:
+                self._history_warmed_up[sym] = False
+        
         # 触发一次全盘流量再平衡
         await self._rebalance_routing()
 
@@ -210,6 +221,25 @@ class MarketDataGateway(BaseComponent):
                 logger.info(f"🛡️ [防线恢复] 节点 {name} 重新上线，参与高优流量抢占计算...")
             
             await self._rebalance_routing()
+            
+    # ==========================================
+    # 🌟 核心拦截机制：历史捷报解锁实盘阀门
+    # ==========================================
+    async def on_market_history_received(self, event: MarketHistoryEvent):
+        """接收到历史预热完毕的信号，通知底层流引擎放行该标的的 Tick"""
+        symbol = event.symbol
+        if not self._history_warmed_up.get(symbol, False):
+            self._history_warmed_up[symbol] = True
+            logger.info(f"🟢 [网关开闸] {symbol} 历史数据已就绪，正式接通底层实盘数据流！")
+            
+            # 寻找负责该标的的底层节点，正式下发流式订阅指令
+            for p_name, allocated_symbols in self.provider_allocations.items():
+                if symbol in allocated_symbols:
+                    provider = self.streaming_providers.get(p_name)
+                    if provider:
+                        # 只下发该节点下已经完成预热的标的
+                        ready_symbols = {s for s in allocated_symbols if self._history_warmed_up.get(s, False)}
+                        asyncio.create_task(provider.subscribe(list(ready_symbols)))
 
     async def _rebalance_routing(self):
         """
@@ -261,6 +291,13 @@ class MarketDataGateway(BaseComponent):
             if old_symbols != new_symbols:
                 added_symbols = new_symbols - old_symbols
                 removed_symbols = old_symbols - new_symbols
+                # 🌟 核心拦截逻辑：扣留未预热标的，只放行已预热标的
+                ready_symbols = {s for s in new_symbols if self._history_warmed_up.get(s, False)}
+                waiting_symbols = new_symbols - ready_symbols
+                
+                if waiting_symbols:
+                    logger.info(f"⏳ [网关锁流] 暂扣 {p_name} 针对 {waiting_symbols} 的实盘通道，等待历史装填完毕...")
+                    
                 added = len(added_symbols)
                 removed = len(removed_symbols)
                 logger.info(f"🔄 [运力调拨] {p_name:22s} | 最新承载量: {len(new_symbols):3d} (新增: {added}, 移除: {removed})")
