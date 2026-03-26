@@ -192,20 +192,41 @@ class AIAgentStrategy(BaseComponent):
             self.event_bus.publish(sig)
     
     async def _init_calendar_and_scheduler(self):
+        import os, json, time
+        cache_file = "data/earnings_cache.json"
+        # 1. 尝试读取本地缓存 (有效期 7 天)
+        earnings_cache = {}
+        if os.path.exists(cache_file) and time.time() - os.path.getmtime(cache_file) < 86400 * 7:
+            with open(cache_file, "r") as f:
+                earnings_cache = json.load(f)
+        
         for sym in self.watch_list:
             # 🌟 强化过滤：屏蔽宏观指数(^)、ETF(SPY/QQQ)、期货(=)及加密货币(-)的财报查询，防止 yfinance 污染控制台
             if "^" in sym or sym.endswith("SPY") or sym.endswith("QQQ") or "=" in sym or "-" in sym or sym.startswith("CRYPTO."): continue
             try:
                 yf_sym = format_to_yf_symbol(sym)
-                def fetch_date():
-                    tk = yf.Ticker(yf_sym)
-                    dates = tk.earnings_dates
-                    if dates is not None and not dates.empty:
-                        now_utc = pd.Timestamp.now(tz='UTC')
-                        future = dates[dates.index > now_utc].sort_index()
-                        if not future.empty: return future.index[0].timestamp()
-                    return None
-                earnings_ts = await asyncio.to_thread(fetch_date)
+                
+                # 2. 如果缓存有，直接用，瞬间完成，0 CPU 消耗！
+                if yf_sym in earnings_cache:
+                    earnings_ts = earnings_cache[yf_sym]
+                else:
+                    def fetch_date():
+                        tk = yf.Ticker(yf_sym)
+                        dates = tk.earnings_dates
+                        if dates is not None and not dates.empty:
+                            now_utc = pd.Timestamp.now(tz='UTC')
+                            future = dates[dates.index > now_utc].sort_index()
+                            if not future.empty: return future.index[0].timestamp()
+                        return None
+                    earnings_ts = await asyncio.to_thread(fetch_date)
+                    
+                    if earnings_ts:
+                        earnings_cache[yf_sym] = earnings_ts
+                        # 更新缓存文件
+                        os.makedirs("data", exist_ok=True)
+                        with open(cache_file, "w") as f:
+                            json.dump(earnings_cache, f)
+                            
                 if earnings_ts:
                     earnings_dt = datetime.fromtimestamp(earnings_ts)
                     delay = (earnings_ts - 86400) - self.context.now_ts
@@ -214,7 +235,8 @@ class AIAgentStrategy(BaseComponent):
                             timestamp=self.context.now_ts, source_plugin="AIAgentStrategy", agent_name="Earnings_Hacker", symbol=sym, delay_seconds=delay,
                             context_data={"phase": "pre_earnings", "track_day": 0, "target_date": str(earnings_dt.date())}
                         ))
-            except Exception: pass
+            except Exception:
+                logger.warning(f"⚠️ 无法获取 {sym} 的财报日期，可能是因为该标的不存在或 yfinance 数据源问题。")
 
     async def on_tick(self, event: TickEvent) -> None:
         symbol = event.entity.symbol
