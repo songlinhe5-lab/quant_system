@@ -334,6 +334,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 
                 # 写入账户元数据
                 await db.execute(sql_meta, (
@@ -382,6 +384,10 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
+                
                 values = [
                     (str(c.get('cashflow_id')), str(c.get('acc_id')), str(c.get('clearing_date')), 
                      str(c.get('settlement_date')), str(c.get('currency', 'USD')), str(c.get('cashflow_type', '')),
@@ -407,6 +413,8 @@ class DatabaseManager:
     async def upsert_account_positions(self, account_id: str, positions: List[Dict[str, Any]]) -> bool:
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute("DELETE FROM account_positions WHERE acc_id = ?", (account_id,))
                 
                 if positions:
@@ -456,6 +464,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 values = [
                     (acc_id, str(l.get('symbol')), float(l.get('price_ref', 0.0)), float(l.get('max_cash_buy', 0.0)),
                      float(l.get('max_margin_buy', 0.0)), float(l.get('max_position_sell', 0.0)), 
@@ -493,6 +503,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 values = [
                     (str(r.get('symbol')), bool(r.get('is_long_permit', True)), bool(r.get('is_short_permit', False)),
                      float(r.get('short_pool_remain', 0.0)), float(r.get('short_fee_rate', 0.0)),
@@ -523,6 +535,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (
                     str(history_data.get('account_id') or history_data.get('acc_id')), 
                     history_data.get('timestamp'), float(history_data.get('total_assets', 0.0)),
@@ -549,6 +563,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (
                     str(trade_data.get('order_id')), str(trade_data.get('account_id') or trade_data.get('acc_id')), 
                     str(trade_data.get('symbol')), str(trade_data.get('action')), 
@@ -579,6 +595,8 @@ class DatabaseManager:
             features_json = json.dumps(features, ensure_ascii=False) if isinstance(features, dict) else str(features)
             
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (
                     str(memory_data.get('event_id')), str(memory_data.get('symbol')), str(memory_data.get('action')),
                     float(memory_data.get('confidence', 0.0)), 
@@ -607,6 +625,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (str(account_id), str(order_id), str(event_id)))
                 await db.commit()
             return True
@@ -630,6 +650,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (pnl_pct, executed_order_id))
                 await db.commit()
             return True
@@ -656,6 +678,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (
                     str(news_data.get('symbol')), str(news_data.get('title')), str(news_data.get('content', '')),
                     str(news_data.get('translated_title', '')), str(news_data.get('translated_content', '')),
@@ -681,6 +705,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (
                     float(data.get('timestamp', 0.0)), float(data.get('cpu_usage', 0.0)), 
                     float(data.get('ram_usage', 0.0)),
@@ -706,6 +732,8 @@ class DatabaseManager:
         try:
             # 🌟 核心修复：增加 timeout=15.0，让瞬间爆发的高并发 Token 写入请求自动排队，防止 SQLite 写锁崩溃！
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 await db.execute(sql, (
                     float(data.get('timestamp', 0.0)), str(data.get('source_plugin', '')),
                     str(data.get('model_name', '')), int(data.get('prompt_tokens', 0)),
@@ -730,6 +758,8 @@ class DatabaseManager:
         sql = "SELECT symbol, qty, can_sell_qty, cost_price as avg_cost, market_val FROM account_positions WHERE acc_id = ?"
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 db.row_factory = aiosqlite.Row
                 async with db.execute(sql, (str(account_id),)) as cursor:
                     rows = await cursor.fetchall()
@@ -785,6 +815,8 @@ class DatabaseManager:
         """
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 🌟 核心优化：每次连接时显式宣告以 WAL 模式运行，极大缓解锁冲突
+                await db.execute("PRAGMA journal_mode=WAL;")
                 db.row_factory = aiosqlite.Row
                 async with db.execute(query, parameters) as cursor:
                     rows = await cursor.fetchall()

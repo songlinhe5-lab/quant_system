@@ -3,6 +3,7 @@ import asyncio
 from asyncio.log import logger
 from logging.handlers import TimedRotatingFileHandler
 import signal
+import time
 from typing import Any, Dict
 import yaml
 import logging
@@ -133,10 +134,16 @@ async def main():
     # 3. 插件注册与生命周期管理
     reg = PluginRegistry(bus, ctx) 
     
+    last_tick_log_time = {}
     # 注册一个简单的控制台行情监听器用于可视化调试
     async def on_tick_debug(event: TickEvent):
-        e = event.entity
-        logging.debug(f"⚡ [行情流] {e.symbol:5} |现价: {e.price:8.2f} | 引擎: {e.engine:5} | 时间: {e.datetime_str}")
+        now = time.time()
+        last_time = last_tick_log_time.get(event.entity.symbol, 0)
+        # 🚨 节流阀：同一个标的，每隔 5 秒才允许打印一次 Tick 日志
+        if now - last_time > 5.0:
+            e = event.entity
+            logging.debug(f"⚡ [行情流] {e.symbol:5} |现价: {e.price:8.2f} | 引擎: {e.engine:5} | 时间: {e.datetime_str}")
+            last_tick_log_time[event.entity.symbol] = now
     
     bus.subscribe(TickEvent, on_tick_debug)
 
