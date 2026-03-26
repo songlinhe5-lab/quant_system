@@ -320,7 +320,7 @@ class FinnhubNewsProvider(BaseComponent):
     # ==========================================
     # 🤖 第一道防线：AI 门卫分块并发审查 (Chunked LLM Bouncer)
     # ==========================================
-    async def _ai_relevance_filter(self, symbol: str, raw_news: List[Dict[str, Any]], session: aiohttp.ClientSession, llm_client: Any, chunk_size: int = 15) -> List[Dict[str, Any]]:
+    async def _ai_relevance_filter(self, symbol: str, raw_news: List[Dict[str, Any]], session: aiohttp.ClientSession, llm_client: Any, chunk_size: int = 5) -> List[Dict[str, Any]]:
         """
         核心分块逻辑：将海量新闻切分为小块，避免大模型“迷失在中间”或输出截断。
         """
@@ -507,7 +507,9 @@ class FinnhubNewsProvider(BaseComponent):
                             
                             pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')
                             logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {getattr(ev, 'translated_title', ev.title)}")
-
+                            # 🌟 方案三：翻译节流阀！每翻译并推送完一条新闻，强制让事件循环挂起 1 秒。
+                            # 彻底杜绝 DeepSeek/Gemini 因瞬间并发过高而导致的拒绝服务 (429/Timeout)。
+                            await asyncio.sleep(1.0)
                     except Exception as e:
                         # 🌟 底层 429 已经被单例防线拦截并排队处理。
                         # 若抛到此处，多为真断网或极端异常，轻量化抓取异常即可
