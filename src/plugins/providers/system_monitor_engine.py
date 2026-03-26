@@ -118,12 +118,12 @@ class SystemMonitorEngine(BaseComponent):
         if not self._monitor_task or self._monitor_task.done():
             self._monitor_task = asyncio.create_task(self._telemetry_loop())
             
-        # 2. 启动内存追踪（设置捕获深度为 10 帧）
-        tracemalloc.start(10)
-        self.snapshot1 = None
-        # 🌟 核心修复 2：使用独立的 _memory_task 挂载内存巡逻协程
-        if not self._memory_task or self._memory_task.done():
-            self._memory_task = asyncio.create_task(memory_leak_tracker(interval_seconds=600))
+        # # 2. 启动内存追踪（设置捕获深度为 10 帧）
+        # tracemalloc.start(10)
+        # self.snapshot1 = None
+        # # 🌟 核心修复 2：使用独立的 _memory_task 挂载内存巡逻协程
+        # if not self._memory_task or self._memory_task.done():
+        #     self._memory_task = asyncio.create_task(memory_leak_tracker(interval_seconds=600))
 
     async def shutdown(self) -> None:
         self.event_bus.unsubscribe(TickEvent, self._on_tick_for_latency)
@@ -131,12 +131,12 @@ class SystemMonitorEngine(BaseComponent):
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()
         
-        if self._memory_task and not self._memory_task.done():
-            self._memory_task.cancel()
+        # if self._memory_task and not self._memory_task.done():
+        #     self._memory_task.cancel()
             
-        # 停止 tracemalloc，释放其底层占用的 C 内存！
-        if tracemalloc.is_tracing():
-            tracemalloc.stop()
+        # # 停止 tracemalloc，释放其底层占用的 C 内存！
+        # if tracemalloc.is_tracing():
+        #     tracemalloc.stop()
         logger.info("🖥️ 系统遥测引擎已安全静默。")
 
     async def _on_tick_for_latency(self, event: TickEvent):

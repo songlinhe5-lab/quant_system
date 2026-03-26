@@ -265,6 +265,11 @@ class FinnhubNewsProvider(BaseComponent):
         return text
     
     async def _translate_news_item(self, title: str, content: str, session: aiohttp.ClientSession) -> tuple[str, str]:
+        # TODO 这里关闭翻译功能，直接返回原文，节省大量 Token！后续可以改成一个独立的翻译工具类，提供按需翻译的接口。
+        # 💰 物理断油：彻底关闭翻译功能，节省海量 Output Token！
+        # 直接把原汁原味的英文喂给下游的 AI 探员，它们的英文理解力更好！
+        return title, content
+    
         if not title.strip() and not content.strip(): 
             return title, content
             
@@ -474,14 +479,17 @@ class FinnhubNewsProvider(BaseComponent):
                             session=llm_session
                         )  
                         
-                        # 2. AI 门卫深度审查 (二次排雷语义解析，杜绝蹭热度)
-                        clean_data = await self._ai_relevance_filter(
-                            symbol=symbol, 
-                            raw_news=pre_clean_data, 
-                            session=llm_session,
-                            llm_client=llm_client,
-                            chunk_size=5
-                        )
+                        # TODO 这里可以考虑增加一个本地的关键词黑名单过滤，作为物理提纯的第一道防线，进一步减轻 AI 门卫的压力！例如直接丢弃标题和摘要中包含 "earnings miss", "lawsuit", "SEC investigation" 等明显利空但与公司核心业务无关的新闻。
+                        # 💰 物理断油：直接把物理清洗后的数据当作最终数据，绕过大模型门卫！
+                        clean_data = pre_clean_data
+                        # # 2. AI 门卫深度审查 (二次排雷语义解析，杜绝蹭热度)
+                        # clean_data = await self._ai_relevance_filter(
+                        #     symbol=symbol, 
+                        #     raw_news=pre_clean_data, 
+                        #     session=llm_session,
+                        #     llm_client=llm_client,
+                        #     chunk_size=5
+                        # )
                                                 
                         # 🌟 补充诊断功能：透明化展示防线放行了哪些新闻
                         if clean_data:

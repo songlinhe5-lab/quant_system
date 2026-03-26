@@ -73,6 +73,10 @@ class AIAgentStrategy(BaseComponent):
         
         self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        # 🌟 新增：记录上一次唤醒大模型时的价格
+        self.last_meeting_price: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        # 🌟 新增：触发 AI 思考的最小价格波动率 (比如 0.3%)
+        self.ai_wakeup_threshold = 0.003
         self.last_news_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         
         # 🌟 新增：特征计算节流阀时钟，默认 10 秒算一次
@@ -289,8 +293,20 @@ class AIAgentStrategy(BaseComponent):
             features["Latest_News"] = "\n".join(self.news_buffer[symbol][-5:])
             self.news_buffer[symbol].clear()
             has_news = True
+        
+        # 🌟 核心防线：价格未发生有效异动，禁止花钱唤醒大模型！
+        current_price = event.entity.price
+        last_price = self.last_meeting_price.get(symbol, 0.0)
+        
+        # 如果不是第一次开会，且价格波动不到 0.3%，直接物理退回！
+        if last_price > 0:
+            price_change_pct = abs(current_price - last_price) / last_price
+            if price_change_pct < self.ai_wakeup_threshold and not has_news:
+                # 只有当来了重大新闻，或者价格波动超过阈值，才放行
+                return
             
         self.last_meeting_time[symbol] = self.context.now_ts
+        self.last_meeting_price[symbol] = current_price # 🌟 更新最后一次开会的价格
         self.is_thinking[symbol] = True
         asyncio.create_task(self._think_and_act(symbol, features.copy(), has_news=has_news))
 
