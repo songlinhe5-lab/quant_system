@@ -35,6 +35,9 @@ class YFinanceMarketProvider(BaseComponent):
         self._corporate_scanner_task = None # 🌟 独立除权除息雷达
         self.processed_actions = set()      # 🌟 防止重复发送复权事件
         self._yf_lock = asyncio.Lock()      # 🌟 救命神器：雅虎 API 串行锁
+        # 🌟 核心物理降温装甲：设置最大并发数为 2。
+        # 保护单核/双核 VPS 不被 Pandas 瞬间压垮，消除惊群效应！
+        self._history_semaphore = asyncio.Semaphore(2)
         
     async def startup(self):
         self.running = True
@@ -108,9 +111,11 @@ class YFinanceMarketProvider(BaseComponent):
         
         try:
             # 放到后台线程防止阻塞事件循环
-            df = await asyncio.to_thread(self._fetch_yfinance_history, yf_symbol, period, interval)
-            
-            if df is not None and not df.empty:
+            # 🌟 核心修复：拿到排队号码牌后，才允许进入线程池执行繁重的 Pandas 运算
+            async with self._history_semaphore:
+                df = await asyncio.to_thread(self._fetch_yfinance_history, yf_symbol, period, interval)
+            # 🛡️ 防御 4：增加 hasattr 检查，彻底阻绝 AttributeError
+            if df is not None and hasattr(df, 'empty') and not df.empty:
                 logger.debug(f"📊 [历史预热] {symbol} {period} {interval} 拉取到 {len(df)} 条数据，正在截取至 {target_limit} 条...")
                 
                 # 精准截取所需长度

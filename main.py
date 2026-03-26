@@ -255,8 +255,9 @@ async def stratified_shutdown(registry, event_bus, context):
 if __name__ == "__main__":
     # 开启 Asyncio 严格调试模式，专门抓取未 awaited 的协程和未关闭的 Socket
     loop = asyncio.get_event_loop()
-    loop.set_debug(True)
-    logging.getLogger("asyncio").setLevel(logging.DEBUG)
+    # 🚨 核心雷达：任何连续霸占 CPU 超过 0.1 秒 (100毫秒) 的函数，都会被立刻打印到日志中！
+    loop.slow_callback_duration = 0.1  
+    logging.getLogger("asyncio").setLevel(logging.WARNING)
     
     
     # 配置命令行参数
