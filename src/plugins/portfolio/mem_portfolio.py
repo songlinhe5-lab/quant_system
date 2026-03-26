@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from typing import Dict, Any
+from typing import Dict, Any, List, Set
 from src.core.component import BaseComponent
 from src.plugins.portfolio.fee_models import FeeEngine
 # 注意：业务事件从 domain_events 导入，核心事件从 models 导入
@@ -29,16 +29,19 @@ class MemoryPortfolio(BaseComponent):
         
         # 🟢 核心内存状态
         self.account_data: Dict[str, Any] = {}          # 包含 cash, total_assets 等
-        self.positions: Dict[str, int] = {}             # 持仓字典 {symbol: qty}
+        self.positions: Dict[str, float] = {}             # 持仓字典 {symbol: qty}
         self.current_prices: Dict[str, float] = {}      # 最新成交价缓存
                 
         # 🔒 冻结账本：用于控制挂单途中的物理敞口
-        self.frozen_positions: Dict[str, int] = {}      # 挂出卖单但尚未成交的股票数
+        self.frozen_positions: Dict[str, float] = {}      # 挂出卖单但尚未成交的股票数
         
         # 🌟 订单委托价缓存：用于精准解冻限价单资金
         self.order_price_cache: Dict[str, float] = {}   # {local_order_id: original_price}
         
         self.fee_engine = FeeEngine()
+        
+        # 🌟 幽灵猎杀清单：记录已经被彻底平仓的标的，等待向下游进行“死亡宣告”
+        self.closed_symbols: Set[str] = set()
 
     async def startup(self) -> None:
         # 🌟 依赖倒置核心：主动将自己暴露给上下文的抽象槽位
@@ -70,7 +73,7 @@ class MemoryPortfolio(BaseComponent):
     # 只要有了下面这些属性，系统里的任何探员都能“闻”出它是资管网关！
     # ==========================================
     @property
-    def global_positions(self) -> Dict[str, int]:
+    def global_positions(self) -> Dict[str, float]:
         """获取全域标的持仓聚合字典"""
         return self.positions
         
@@ -87,7 +90,7 @@ class MemoryPortfolio(BaseComponent):
         frozen = float(self.account_data.get("frozen_cash", 0.0))
         return max(0.0, cash - frozen)
 
-    def get_global_symbol_qty(self, symbol: str) -> int:
+    def get_global_symbol_qty(self, symbol: str) -> float:
         """🌟 真实可卖数量 = 总持仓 - 挂单冻结持仓"""
         total_qty = self.positions.get(symbol, 0)
         frozen_qty = self.frozen_positions.get(symbol, 0)
@@ -155,6 +158,11 @@ class MemoryPortfolio(BaseComponent):
                 for sym, qty in self.positions.items() if qty > 0
             ]
             
+            # 2. 🌟 致命一击：把被平仓的标的带上 qty=0 硬塞进广播列表，逼迫下游删库！
+            for sym in self.closed_symbols:
+                if sym not in self.positions:
+                    pos_list.append({"symbol": sym, "qty": 0.0})
+            
             # 封装对齐事件并重新抛回总线
             sync_event = PositionSyncEvent(
                 timestamp=self.context.now_ts,
@@ -189,6 +197,12 @@ class MemoryPortfolio(BaseComponent):
             qty = pos.get("qty", 0)
             if qty > 0:
                 new_positions[sym] = qty
+                
+        # 🌟 寻找幽灵：看看有哪些老标的，在券商发来的新列表里消失了
+        for old_sym in list(self.positions.keys()):
+            if old_sym not in new_positions:
+                self.closed_symbols.add(old_sym)
+                logger.warning(f"🧹 [内存清洗] 券商端已无 {old_sym} 持仓，已列入『死亡宣告』广播名单！")
                 
         self.positions.clear()
         self.positions.update(new_positions)
@@ -234,8 +248,12 @@ class MemoryPortfolio(BaseComponent):
             
             if self.positions[symbol] <= 0: 
                 self.positions.pop(symbol, None)
+                # 🌟 加入幽灵名单，下次同步时就会发送 qty=0 广播杀掉它！
+                self.closed_symbols.add(symbol) 
+                
         logger.debug(f"🧾 [内存增量更新] {symbol} {action.name} 成交，现金变动: {net_flow:,.2f}")
 
     async def on_tick(self, event: TickEvent):
         """更新价格缓存，用于后续扩展的市值折算"""
         self.current_prices[event.entity.symbol] = event.entity.price
+        

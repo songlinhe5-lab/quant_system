@@ -91,7 +91,7 @@ class IPortfolioService(Protocol):
     遵循依赖倒置原则，消除 AI 和 风控 对具体内存资管类的强耦合。
     """
     @property
-    def global_positions(self) -> Dict[str, int]:
+    def global_positions(self) -> Dict[str, float]:
         """获取全域标的持仓聚合字典"""
         ...
         
@@ -105,7 +105,7 @@ class IPortfolioService(Protocol):
         """获取全域可用购买力"""
         ...
 
-    def get_global_symbol_qty(self, symbol: str) -> int:
+    def get_global_symbol_qty(self, symbol: str) -> float:
         """快速查询单一标的的全域持有量"""
         ...
         

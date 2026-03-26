@@ -64,7 +64,7 @@ class FeeEngine:
         }
         self.default_model = HKFutuFeeModel()
 
-    def compute(self, symbol: str, price: float, qty: int, action_name: str) -> FeeResult:
+    def compute(self, symbol: str, price: float, qty: float, action_name: str) -> FeeResult:
         prefix = symbol.split(".")[0] if "." in symbol else "HK"
         model = self.models.get(prefix.upper(), self.default_model)
         is_buy = (action_name.upper() == "BUY")

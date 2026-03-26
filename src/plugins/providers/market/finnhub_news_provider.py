@@ -479,7 +479,7 @@ class FinnhubNewsProvider(BaseComponent):
                             survived_titles = [str(n.get('headline', '')).replace('\n', ' ') for n in clean_data][:5]
                             if len(clean_data) > 5:
                                 survived_titles.append(f"...等共 {len(clean_data)} 篇")
-                            logger.info(f"📰 [高纯度干货预览] {symbol} AI门卫放行清单: {survived_titles}")
+                            logger.debug(f"📰 [高纯度干货预览] {symbol} AI门卫放行清单: {survived_titles}")
                         
                         # 2. 通过 Parser 洗出干净的事件列表
                         parsed_events = self.parser.parse_news(self.plugin_id, symbol, clean_data, self.context.now_ts)
