@@ -422,9 +422,13 @@ class FinnhubNewsProvider(BaseComponent):
                 current_interval = self.poll_interval if self._is_market_open() else self.poll_interval * 5
 
                 now = datetime.now()
-                days_back = 3 if now.weekday() == 0 else 1
-                start_date = (now - timedelta(days=days_back)).strftime('%Y-%m-%d')
+                # 🌟 API 请求层：只拉取昨天和今天的数据，覆盖跨天的情况
+                start_date = (now - timedelta(days=1)).strftime('%Y-%m-%d')
                 end_date = now.strftime('%Y-%m-%d')
+                
+                # 🌟 核心防线：计算 12 小时（43200 秒）前的物理时间戳底线
+                twelve_hours_ago_ts = int(now.timestamp()) - 43200
+                
                 has_new_items = False
 
                 for symbol in list(self.subscribed_symbols):
@@ -439,6 +443,11 @@ class FinnhubNewsProvider(BaseComponent):
                         # ==================================================
                         new_raw_data = []
                         for item in raw_data:
+                            # 1. 物理时间切割：直接抛弃 12 小时前的新闻 (Finnhub 时间戳字段为 datetime)
+                            news_ts = int(item.get('datetime', 0))
+                            if news_ts < twelve_hours_ago_ts:
+                                continue
+                            
                             news_id = str(item.get('id', ''))
                             if news_id and news_id in self.seen_news_ids:
                                 continue
@@ -470,7 +479,8 @@ class FinnhubNewsProvider(BaseComponent):
                             symbol=symbol, 
                             raw_news=pre_clean_data, 
                             session=llm_session,
-                            llm_client=llm_client
+                            llm_client=llm_client,
+                            chunk_size=5
                         )
                                                 
                         # 🌟 补充诊断功能：透明化展示防线放行了哪些新闻

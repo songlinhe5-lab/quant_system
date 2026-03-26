@@ -39,6 +39,8 @@ class YFinanceMarketProvider(BaseComponent):
         # 🌟 核心物理降温装甲：设置最大并发数为 2。
         # 保护单核/双核 VPS 不被 Pandas 瞬间压垮，消除惊群效应！
         self._history_semaphore = asyncio.Semaphore(2)
+        # 🌟 核心新增：历史预热请求防抖冷却字典 {symbol: last_request_timestamp}
+        self._history_request_cooldown: Dict[str, float] = {}
         
     async def startup(self):
         self.running = True
@@ -100,6 +102,18 @@ class YFinanceMarketProvider(BaseComponent):
         logger.debug(f"📦 [历史预热] 收到请求: {event.symbol} 时间框架: {event.timeframe} 请求量: {event.limit}")
         
         symbol = event.symbol
+        # 🌟 核心防抖拦截：如果 60 秒内已经处理过该标的的历史请求，直接静默丢弃！
+        now = self.context.now_ts
+        last_req_time = self._history_request_cooldown.get(symbol, 0.0)
+        if now - last_req_time < 60.0:
+            logger.debug(f"⏳ [防抖拦截] {symbol} 在 60 秒内已处理过预热请求，直接跳过以节省算力。")
+            return
+    
+        # 记录本次成功放行的请求时间戳
+        self._history_request_cooldown[symbol] = now
+        
+        logger.debug(f"📦 [历史预热] 收到请求: {event.symbol} 时间框架: {event.timeframe} 请求量: {event.limit}")
+        
         yf_symbol = format_to_yf_symbol(symbol)
         interval = event.timeframe.lower()
         
@@ -108,8 +122,6 @@ class YFinanceMarketProvider(BaseComponent):
         
         # 2. 动态获取最稳妥的 API 拉取跨度
         period = self._get_safe_period(interval, target_limit)
-        
-        logger.info(f"📦 [历史预热] {symbol} ➔ 索要 {period} 跨度以提取最新 {target_limit} 根有效 K 线。")
         
         # 🌟 核心缓存防线 1：建立本地存储路径
         cache_dir = os.path.join(os.getcwd(), "data", "kline_cache")
