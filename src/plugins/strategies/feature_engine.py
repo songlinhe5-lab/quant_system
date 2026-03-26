@@ -43,6 +43,12 @@ class FeatureEngine:
         """
         if not history_data:
             return
+        
+        for bar in history_data:
+            # 兼容各种上游 API 传来的古怪时间键名
+            ts = bar.get('timestamp') or bar.get('time') or bar.get('Date') or bar.get('date')
+            if ts:
+                bar['timestamp'] = ts
             
         df = pd.DataFrame(history_data)
         
@@ -137,7 +143,7 @@ class FeatureEngine:
         # 1. 极速 K 线合成逻辑
         # ==========================================
         # 场景 A：如果是一根全新的 K 线（跨越了设定的周期边界或首次运行）
-        if current_bar is None or current_bar['timestamp'] != candle_time:
+        if current_bar is None or current_bar.get('timestamp') != candle_time:
             if current_bar is not None:
                 closed_time = current_bar.pop('timestamp')
                 self.market_data[symbol].loc[closed_time] = current_bar

@@ -75,6 +75,10 @@ class AIAgentStrategy(BaseComponent):
         self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.last_news_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         
+        # 🌟 新增：特征计算节流阀时钟，默认 10 秒算一次
+        self.last_feature_calc_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        self.feature_calc_interval = strategy_config.get("feature_calc_interval", 10.0)
+        
         self.macro_regime = "MACRO_TRANSITION" 
         self._macro_ready = False 
         self.is_running = False
