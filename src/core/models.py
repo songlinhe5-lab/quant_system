@@ -120,7 +120,7 @@ class OrderEvent(BaseEvent):
     signal_id: str  
     symbol: str
     action: ActionType
-    quantity: int
+    quantity: float
     state: OrderState = OrderState.PENDING
     price: float = 0.0  
     broker_order_id: Optional[str] = None

@@ -129,7 +129,7 @@ class LogicPositionRule(BaseRule):
 class OrderContext:
     """运行于 RiskPipeline 的绝对物理上下文"""
     def __init__(self, request: OrderRequestEvent, cash: float, total_assets: float, 
-                 positions: Dict[str, int], lot_sizes: Dict[str, int], current_time: float,
+                 positions: Dict[str, float], lot_sizes: Dict[str, int], current_time: float,
                  daily_pnl_pct: float = 0.0, portfolio_var: float = 0.0,
                  cpu_usage: float = 0.0, ram_usage: float = 0.0, api_latency: float = 0.0):
         self.request = request
@@ -138,7 +138,7 @@ class OrderContext:
         self.positions = positions
         self.lot_sizes = lot_sizes
         self.current_time = current_time
-        self.approved_shares: int = 0
+        self.approved_shares: float = 0
         self.is_rejected: bool = False
         self.reject_reason: str = ""
         self.daily_pnl_pct = daily_pnl_pct # 🌟 新增：今日累计盈亏比
