@@ -45,6 +45,8 @@ class KellyPositionSizer(BaseComponent):
         logger.info(f"🧮 凯利引擎已挂载 | 预估盈亏比: {self.win_loss_ratio}")
     
     async def shutdown(self):
+        self.event_bus.unsubscribe(SignalEvent, self.on_signal)
+        self.event_bus.unsubscribe(MacroRegimeChangeEvent, self.on_macro_change) # 🌟 订阅大局观
         logger.info("🧮 凯利资金分配引擎已下线。")
         
     async def on_macro_change(self, event: MacroRegimeChangeEvent) -> None:
@@ -176,7 +178,7 @@ class KellyPositionSizer(BaseComponent):
         except Exception as e:
             logger.error(f"💥 [KellySizer 崩溃] 处理信号时发生未捕获异常: {e}", exc_info=True)
         
-    def _emit_order(self, signal_event: SignalEvent, quantity: int) -> None:
+    def _emit_order(self, signal_event: SignalEvent, quantity: float) -> None:
         """封装并下发最终订单请求"""
         order_req = OrderRequestEvent(
             timestamp=self.context.now_ts,

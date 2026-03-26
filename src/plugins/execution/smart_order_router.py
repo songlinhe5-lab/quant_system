@@ -33,6 +33,8 @@ class SmartOrderRouter(BaseComponent):
         logger.info("🔀 智能订单路由 (SOR) 引擎已点火，微观结构猎手上线！")
 
     async def shutdown(self) -> None:
+        self.event_bus.unsubscribe(OrderEvent, self.on_order_event)
+        self.event_bus.unsubscribe(FillEvent, self.on_fill_event)
         self._running = False
         logger.info("🔀 智能订单路由引擎已静默。")
 

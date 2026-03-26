@@ -33,6 +33,7 @@ class AlgoExecutionEngine(BaseComponent):
 
     async def shutdown(self) -> None:
         self.running = False
+        self.event_bus.unsubscribe(OrderRequestEvent, self.on_order_request)
         # 优雅关机：取消所有仍在执行的冰山切片任务
         for task_id, task in list(self.active_algos.items()):
             if not task.done():

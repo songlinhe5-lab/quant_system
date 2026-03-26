@@ -257,6 +257,24 @@ class FutuBroker(BaseComponent):
             logger.error(f"❌ 富途启动失败: {e}")
             raise
     
+    async def shutdown(self):
+        for h in self._timers:
+            h.cancel()
+        self._timers.clear()
+        
+        self.event_bus.unsubscribe(OrderEvent, self._handle_order_event)
+        self.event_bus.unsubscribe(EODSyncRequestEvent, self.on_eod_sync)
+        self.event_bus.unsubscribe(CashFlowSyncRequestEvent, self.on_cashflow_sync_request)
+        self.event_bus.unsubscribe(TradingLimitQueryRequestEvent, self.on_trading_limit_query)
+        self.event_bus.unsubscribe(MarginRatioSyncRequestEvent, self.on_margin_ratio_query)
+        self.event_bus.unsubscribe(CancelOrderEvent, self._handle_cancel_order)
+        
+        for market, ctx in self.trd_ctxs.items():
+            try:
+                ctx.close()
+                logger.info(f"🛑 Futu [{market}] 通道已关闭")
+            except: pass
+    
     async def _initial_sync_delay(self):
         """[启动对账] 避开连接瞬间的 CPU/网络高峰"""
         await asyncio.sleep(2.5)
@@ -752,14 +770,3 @@ class FutuBroker(BaseComponent):
 
     async def on_margin_ratio_query(self, event: MarginRatioSyncRequestEvent):
         await asyncio.to_thread(self._sync_margin_ratios, event.symbols)
-
-    async def shutdown(self):
-        for h in self._timers:
-            h.cancel()
-        self._timers.clear()
-        
-        for market, ctx in self.trd_ctxs.items():
-            try:
-                ctx.close()
-                logger.info(f"🛑 Futu [{market}] 通道已关闭")
-            except: pass

@@ -39,6 +39,8 @@ class NotificationProvider(BaseComponent):
             logger.warning("⚠️ 移动端指挥室缺少 Webhook URL 配置，推送功能处于休眠状态。")
 
     async def shutdown(self):
+        self.event_bus.unsubscribe(FillEvent, self.on_fill)
+        self.event_bus.unsubscribe(NotificationEvent, self.on_notification)
         if self.session:
             await self.session.close()
         logger.info("📱 移动端网关连接已断开。")

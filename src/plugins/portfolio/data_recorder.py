@@ -65,6 +65,29 @@ class DataRecorder(BaseComponent):
         logger.info("💽 数据刻录机 (DataRecorder v3.0) 已点火！全事件驱动读写分离管道已就绪。")
 
     async def shutdown(self):
+        # 1. 订阅时序流事件 (Stream - 写入)
+        self.event_bus.unsubscribe(SignalEvent, self.on_signal)
+        self.event_bus.unsubscribe(AIDecisionEvent, self.on_ai_decision)
+        self.event_bus.unsubscribe(OrderEvent, self.on_order)               # 🌟 新增：监听订单生成以捕获血缘
+        self.event_bus.unsubscribe(FillEvent, self.on_fill)
+        self.event_bus.unsubscribe(PortfolioSnapshotEvent, self.on_snapshot)
+        
+        # 2. 订阅绝对真理状态同步事件 (State - 写入)
+        self.event_bus.unsubscribe(AccountSyncEvent, self.on_account_sync)
+        self.event_bus.unsubscribe(PositionSyncEvent, self.on_position_sync)
+        
+        # 🌟 3. 订阅业务层发来的异步查询请求 (RPC Query - 读取)
+        self.event_bus.unsubscribe(MemoryQueryRequestEvent, self.on_memory_query_request)
+        self.event_bus.unsubscribe(NewsEvent, self.on_news) # 🌟 订阅情报流落盘
+        
+        self.event_bus.unsubscribe(SystemTelemetryEvent, self.on_telemetry) # 🖥️ 订阅硬件监控流
+        self.event_bus.unsubscribe(AITokenUsageEvent, self.on_token_usage)  # 🌟 新增监听
+        self.event_bus.unsubscribe(DecisionPnLUpdateEvent, self.on_decision_pnl) # 🌟 挂载监听
+        
+        # 🌟 3. 挂载 V6.5 专属财务与风控监听器
+        self.event_bus.unsubscribe(CashFlowSyncEvent, self.on_cashflow_sync)
+        self.event_bus.unsubscribe(TradingLimitSyncEvent, self.on_trading_limit_sync)
+        self.event_bus.unsubscribe(MarginRatioSyncEvent, self.on_margin_ratio_sync)
         logger.info("💽 数据刻录机已安全脱钩。")
         
     async def on_news(self, event: NewsEvent):

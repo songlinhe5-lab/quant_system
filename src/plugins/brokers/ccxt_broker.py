@@ -35,6 +35,8 @@ class CCXTBroker(BaseComponent):
 
     async def shutdown(self) -> None:
         self._running = False
+        self.event_bus.unsubscribe(OrderEvent, self._handle_order)
+        self.event_bus.unsubscribe(CancelOrderEvent, self._handle_cancel)
         if self._risk_task and not self._risk_task.done():
             self._risk_task.cancel()
         logger.info("🔌 CCXT 物理交易网关已安全下线。")

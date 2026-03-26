@@ -108,6 +108,10 @@ class SettlementEngine(BaseComponent):
             self._eod_cron_task = asyncio.create_task(self._eod_sync_cron_loop())
 
     async def shutdown(self) -> None:
+        # 🌟 核心订阅：实时监听所有物理交割单，触发纯内存撮合引擎
+        self.event_bus.unsubscribe(FillEvent, self.on_fill)
+        # 🌟 核心修复：挂载持仓同步事件，防止底仓失忆
+        self.event_bus.unsubscribe(PositionSyncEvent, self.on_position_sync)
         self.is_running = False
         if self._eod_cron_task and not self._eod_cron_task.done():
             self._eod_cron_task.cancel()

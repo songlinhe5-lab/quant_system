@@ -34,6 +34,7 @@ class CrossMarketArbitrageStrategy(BaseComponent):
         logger.info("🌍 [Phase 5] 跨市场联动套利策略引擎已点火！已开始收集加密市场势能。")
 
     async def shutdown(self) -> None:
+        self.event_bus.unsubscribe(TickEvent, self.on_tick)
         self._running = False
         if self._radar_task and not self._radar_task.done():
             self._radar_task.cancel()

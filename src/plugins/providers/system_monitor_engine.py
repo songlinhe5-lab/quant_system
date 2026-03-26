@@ -126,6 +126,7 @@ class SystemMonitorEngine(BaseComponent):
             self._memory_task = asyncio.create_task(memory_leak_tracker(interval_seconds=600))
 
     async def shutdown(self) -> None:
+        self.event_bus.unsubscribe(TickEvent, self._on_tick_for_latency)
         self._running = False
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()

@@ -104,6 +104,8 @@ class RAGReflectionEngine(BaseComponent):
         logger.info(f"🧠 灵魂觉醒：RAG 冥想与反思引擎已点火就绪！(执行引擎: {type(client).__name__} | 语言: {self.language.upper()})")
 
     async def shutdown(self) -> None:
+        
+        self.event_bus.unsubscribe(DecisionPnLUpdateEvent, self.on_pnl_updated)
         self._running = False
         if self.session and not self.session.closed:
             await self.session.close()

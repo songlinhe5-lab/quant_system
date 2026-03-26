@@ -130,6 +130,8 @@ class MacroRegimeEngine(BaseComponent):
             self._check_task = asyncio.create_task(self._regime_pulse_loop())
 
     async def shutdown(self) -> None:
+        self.event_bus.unsubscribe(TickEvent, self.on_tick)
+        self.event_bus.unsubscribe(MarketHistoryEvent, self.on_market_history)
         self.running = False
         if self._check_task:
             self._check_task.cancel()

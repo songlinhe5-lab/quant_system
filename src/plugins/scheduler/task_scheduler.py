@@ -40,6 +40,7 @@ class TaskScheduler(BaseComponent):
             self._monitor_task = asyncio.create_task(self._cron_loop())
 
     async def shutdown(self):
+        self.event_bus.unsubscribe(TaskScheduleRequestEvent, self.on_schedule_request)
         self._running = False
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()

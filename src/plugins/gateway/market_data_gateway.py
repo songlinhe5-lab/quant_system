@@ -111,6 +111,9 @@ class MarketDataGateway(BaseComponent):
         self.event_bus.subscribe(ProviderStatusEvent, self.on_provider_status)
 
     async def shutdown(self):
+        self.event_bus.unsubscribe(SubscribeRequestEvent, self.on_subscribe_request)
+        self.event_bus.unsubscribe(HistoryDataRequestEvent, self.on_history_request)
+        self.event_bus.unsubscribe(ProviderStatusEvent, self.on_provider_status)
         logger.info("🌌 行情路由网关已休眠。")
         
     # ==========================================

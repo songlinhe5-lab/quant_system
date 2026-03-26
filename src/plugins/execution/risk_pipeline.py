@@ -84,6 +84,9 @@ class RiskPipeline(BaseComponent):
             self._monitor_task = asyncio.create_task(self._risk_monitor_loop())
 
     async def shutdown(self) -> None:
+        self.event_bus.unsubscribe(OrderRequestEvent, self._handle_order_request)
+        self.event_bus.unsubscribe(FillEvent, self._on_fill_update) # 🌟 订阅成交以对齐净值
+        self.event_bus.unsubscribe(SystemTelemetryEvent, self._on_system_telemetry)
         self._running = False
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()

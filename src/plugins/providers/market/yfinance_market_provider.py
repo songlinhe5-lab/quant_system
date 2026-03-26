@@ -53,6 +53,7 @@ class YFinanceMarketProvider(BaseComponent):
             self._corporate_scanner_task = asyncio.create_task(self._corporate_action_scanner_loop())
 
     async def shutdown(self):
+        self.event_bus.unsubscribe(HistoryDataRequestEvent, self.on_history_request)
         self.running = False
         if self.polling_task:
             self.polling_task.cancel()

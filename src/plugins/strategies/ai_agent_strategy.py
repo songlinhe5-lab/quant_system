@@ -166,6 +166,14 @@ class AIAgentStrategy(BaseComponent):
         asyncio.create_task(self._init_calendar_and_scheduler())
 
     async def shutdown(self) -> None:
+        
+        self.event_bus.unsubscribe(TickEvent, self.on_tick)
+        self.event_bus.unsubscribe(MarketHistoryEvent, self.on_market_history)
+        self.event_bus.unsubscribe(NewsEvent, self.on_news_received)
+        self.event_bus.unsubscribe(MacroRegimeChangeEvent, self.on_macro_change) 
+        self.event_bus.unsubscribe(AgentWakeUpEvent, self.on_agent_wakeup) 
+        self.event_bus.unsubscribe(CorporateActionEvent, self.on_corporate_action)
+        self.event_bus.unsubscribe(PortfolioRiskEvent, self.on_portfolio_risk) 
         self.is_running = False
         if self.session and not self.session.closed:
             await self.session.close()

@@ -64,6 +64,19 @@ class MemoryPortfolio(BaseComponent):
         logger.info("💼 资管状态网关启动 | 启用订单微观状态机与硬核资金冻结锁。")
 
     async def shutdown(self) -> None:
+        
+        # 1. 订阅券商/网关层发出的绝对真理（用于对齐内存）
+        self.event_bus.unsubscribe(AccountSyncEvent, self.on_account_sync)
+        self.event_bus.unsubscribe(PositionSyncEvent, self.on_position_sync)
+        
+        # 2. 订阅成交回报（用于实时增量计算内存）
+        self.event_bus.unsubscribe(FillEvent, self.on_fill)
+        
+        # 3. 订阅行情（用于实时折算市值）
+        self.event_bus.unsubscribe(TickEvent, self.on_tick)
+        
+        # 4. 🌟 核心：响应业务层的拉取请求 (The RPC Responder)
+        self.event_bus.unsubscribe(SubscribeRequestEvent, self.on_subscribe_request)
         if self.context.portfolio is self:
             self.context.portfolio = None
         logger.info("💼 资管状态网关安全下线。")
