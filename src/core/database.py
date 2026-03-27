@@ -750,6 +750,55 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"❌ 写入 AI Token 账本失败: {e}")
             return False
+        
+    # ==========================================
+    # 🌟 遥测数据物理瘦身与提速防线
+    # ==========================================
+    async def prune_telemetry_data(self, keep_days: int = 1) -> None:
+        """
+        [物理瘦身] 清理历史遥测数据，防止数据库膨胀导致 UI 渲染卡死。
+        默认只保留最近 24 小时的监控数据。
+        """
+        import time
+        cutoff_ts = time.time() - (keep_days * 86400)
+        
+        try:
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                # 1. 建立时间戳索引 (极大加速前端的倒序查询，将全表扫描变为毫秒级索引查找)
+                await db.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON system_telemetry(timestamp)")
+                
+                # 2. 删除过期的遥测垃圾数据
+                cursor = await db.execute("DELETE FROM system_telemetry WHERE timestamp < ?", (cutoff_ts,))
+                deleted_rows = cursor.rowcount
+                await db.commit()
+                
+                # 3. 如果删除了大量数据，执行 VACUUM 强制释放 SQLite 底层的物理磁盘空间
+                if deleted_rows > 1000:
+                    await db.execute("VACUUM")
+                    logger.info(f"🧹 [数据库瘦身] 成功清理 {deleted_rows} 条过期遥测数据，已释放物理磁盘空间！")
+                    
+        except Exception as e:
+            logger.error(f"❌ 遥测数据瘦身失败: {e}")
+            
+    async def get_recent_telemetry(self, limit: int = 200) -> list:
+        """
+        [前端极速查询] 强制限制查询条数，杜绝全表扫描。
+        供你的 API 接口调用，保证大屏秒开。
+        """
+        sql = "SELECT * FROM system_telemetry ORDER BY timestamp DESC LIMIT ?"
+        try:
+            async with aiosqlite.connect(self.db_path, timeout=5.0) as db:
+                # 设置返回字典格式
+                db.row_factory = aiosqlite.Row
+                async with db.execute(sql, (limit,)) as cursor:
+                    rows = await cursor.fetchall()
+                    # 将倒序查出的最新数据反转回正序，供前端 Echarts 正常从左向右渲染
+                    # 🌟 修复：使用 list(rows)[::-1]，确保切片操作安全
+                    rows_list = list(rows)
+                    return [dict(row) for row in rows_list[::-1]]
+        except Exception as e:
+            logger.error(f"❌ 读取遥测数据失败: {e}")
+            return []
 
     # ==========================================
     # 🔍 通用 Read (聚合与检索查询)

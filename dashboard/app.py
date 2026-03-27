@@ -67,10 +67,20 @@ def load_all_data():
         with closing(get_ro_connection()) as conn:
             data['history'] = pd.read_sql_query("SELECT * FROM account_history ORDER BY timestamp ASC", conn)
             data['trades'] = pd.read_sql_query("SELECT * FROM trade_ledger ORDER BY timestamp ASC", conn)
-            data['memory'] = pd.read_sql_query("SELECT * FROM ai_decision_memory ORDER BY created_at DESC", conn)
+            
+            # 🌟 核心提速 1：限制 AI 决策记录只拉取最新 200 条，防止散点图渲染崩溃
+            data['memory'] = pd.read_sql_query("SELECT * FROM ai_decision_memory ORDER BY created_at DESC LIMIT 200", conn)
+            
             data['accounts'] = pd.read_sql_query("SELECT * FROM broker_accounts", conn)
             data['funds'] = pd.read_sql_query("SELECT * FROM account_funds", conn)
-            data['telemetry'] = pd.read_sql_query("SELECT * FROM system_telemetry ORDER BY timestamp ASC", conn)
+            # 🌟 核心提速 2：使用子查询截断遥测数据！
+            # 逻辑：先倒序(DESC)取最新的 300 条，然后再把这 300 条正序(ASC)排列发给图表，彻底告别浏览器卡死！
+            telemetry_sql = """
+                SELECT * FROM (
+                    SELECT * FROM system_telemetry ORDER BY timestamp DESC LIMIT 300
+                ) ORDER BY timestamp ASC
+            """
+            data['telemetry'] = pd.read_sql_query(telemetry_sql, conn)
             data['news'] = pd.read_sql_query("SELECT * FROM market_news ORDER BY published_ts DESC LIMIT 50", conn)
             # 🌟 新增：拉取当前实时持仓快照
             try:
