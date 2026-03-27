@@ -66,8 +66,9 @@ class FinnhubNewsProvider(BaseComponent):
     def _save_state(self):
         try:
             os.makedirs(os.path.dirname(self.cache_file), exist_ok=True)
-            if len(self.seen_news_ids) > 2000:
-                self.seen_news_ids = self.seen_news_ids[-2000:]
+            # 🌟 核心修复 1：将缓存容量从 2000 暴增至 10000，防止大市值股票新闻把队列撑爆导致失忆！
+            if len(self.seen_news_ids) > 10000:
+                self.seen_news_ids = self.seen_news_ids[-10000:]
             with open(self.cache_file, 'w', encoding='utf-8') as f:
                 json.dump({"seen_ids": self.seen_news_ids}, f, ensure_ascii=False, indent=2)
         except Exception: pass
@@ -440,91 +441,59 @@ class FinnhubNewsProvider(BaseComponent):
                     if not self.running: break
                     try:
                         finnhub_sym = symbol.split(".")[-1]
-                        # 🌟 核心替换：直接呼叫全局 REST 引擎拉取数据！自带防封与限流缓冲。
                         raw_data = await self.finnhub_client.rest.get_company_news(finnhub_sym, start_date, end_date)
                         
                         # ==================================================
-                        # 🚨 核心修复：排重逻辑绝对前置，堵住 Token 燃烧黑洞！
+                        # 🚨 终极防重：时间切割 + 哈希防重
                         # ==================================================
                         new_raw_data = []
                         for item in raw_data:
-                            # 1. 物理时间切割：直接抛弃 12 小时前的新闻 (Finnhub 时间戳字段为 datetime)
+                            # 1. 物理断油：太老的新闻直接扔进垃圾桶，连记忆库都不配进！
                             news_ts = int(item.get('datetime', 0))
-                            if news_ts < twelve_hours_ago_ts:
+                            if news_ts > 0 and news_ts < twelve_hours_ago_ts:
                                 continue
+                                
+                            # 2. 哈希防重：废弃不可靠的 ID，改用 (标的+标题) 组合哈希，像 AKShare 一样稳！
+                            headline = str(item.get('headline', '')).strip()
+                            news_hash = f"{symbol}_{headline}"
                             
-                            news_id = str(item.get('id', ''))
-                            if news_id and news_id in self.seen_news_ids:
+                            if news_hash in self.seen_news_ids:
                                 continue
-                            # 无论后续是否被 AI 拦截，先标记为已阅，杜绝下次循环重复审查！
-                            self.seen_news_ids.append(news_id)
+                                
+                            # 标记为已阅
+                            self.seen_news_ids.append(news_hash)
                             new_raw_data.append(item)
                             has_new_items = True
                             
                         if not new_raw_data:
-                            # 没有新新闻，直接跳过本轮，免去后续所有的物理提纯和大模型算力消耗
+                            # 没有新鲜新闻，安全跳过
                             await asyncio.sleep(1.5)
                             continue
                         
                         # ==================================================
-                        # 🌟 构建双重防线拦截网
+                        # 🌟 构建单层物理拦截网 (你已经关闭了 AI 门卫，这里继续保持)
                         # ==================================================
-                        # 1. 物理极速提纯 (JIT 智能过滤器，0 成本拦截纯噪音)
-                        pre_clean_data = await NewsEntityRecognizer.filter_news_stream(
+                        clean_data = await NewsEntityRecognizer.filter_news_stream(
                             symbol=symbol,
-                            raw_news=raw_data,
-                            title_key='headline',  # Finnhub 返回的标题叫 headline
-                            summary_key='summary', # Finnhub 返回的摘要叫 summary
-                            llm_client=llm_client,
+                            raw_news=new_raw_data,
+                            title_key='headline',  
+                            summary_key='summary', 
+                            llm_client=None, # 不传 LLM，纯物理正则提纯
                             session=llm_session
                         )  
                         
-                        # TODO 这里可以考虑增加一个本地的关键词黑名单过滤，作为物理提纯的第一道防线，进一步减轻 AI 门卫的压力！例如直接丢弃标题和摘要中包含 "earnings miss", "lawsuit", "SEC investigation" 等明显利空但与公司核心业务无关的新闻。
-                        # 💰 物理断油：直接把物理清洗后的数据当作最终数据，绕过大模型门卫！
-                        clean_data = pre_clean_data
-                        # # 2. AI 门卫深度审查 (二次排雷语义解析，杜绝蹭热度)
-                        # clean_data = await self._ai_relevance_filter(
-                        #     symbol=symbol, 
-                        #     raw_news=pre_clean_data, 
-                        #     session=llm_session,
-                        #     llm_client=llm_client,
-                        #     chunk_size=5
-                        # )
-                                                
-                        # 🌟 补充诊断功能：透明化展示防线放行了哪些新闻
-                        if clean_data:
-                            # 提取标题并限制显示数量，防止日志刷屏
-                            survived_titles = [str(n.get('headline', '')).replace('\n', ' ') for n in clean_data][:5]
-                            if len(clean_data) > 5:
-                                survived_titles.append(f"...等共 {len(clean_data)} 篇")
-                            logger.debug(f"📰 [高纯度干货预览] {symbol} AI门卫放行清单: {survived_titles}")
-                        
-                        # 2. 通过 Parser 洗出干净的事件列表
+                        # 解析与发布...
                         parsed_events = self.parser.parse_news(self.plugin_id, symbol, clean_data, self.context.now_ts)
-                        
-                        # 3. Provider 执行排重与发布
                         for ev in parsed_events:
-                            
-                            # 高效合并翻译：传给独立的大模型 Session
-                            trans_title, trans_content = await self._translate_news_item(ev.title, ev.content, llm_session)
-                            if trans_title and trans_title != ev.title:
-                                ev.translated_title = f"🇨🇳 [汉化] {trans_title}"
-                                ev.translated_content = trans_content
-                            
+                            # 你已经关闭了翻译，这里直接无脑分发
                             self.event_bus.publish(ev)
-                            
                             pub_time_str = datetime.fromtimestamp(ev.published_ts).strftime('%m-%d %H:%M')
-                            logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {getattr(ev, 'translated_title', ev.title)}")
-                            # 🌟 方案三：翻译节流阀！每翻译并推送完一条新闻，强制让事件循环挂起 1 秒。
-                            # 彻底杜绝 DeepSeek/Gemini 因瞬间并发过高而导致的拒绝服务 (429/Timeout)。
-                            await asyncio.sleep(1.0)
+                            logger.info(f"🚨 [英文情报截获] {ev.symbol} [{pub_time_str}] | {ev.source}: {ev.title}")
+
                     except Exception as e:
-                        # 🌟 底层 429 已经被单例防线拦截并排队处理。
-                        # 若抛到此处，多为真断网或极端异常，轻量化抓取异常即可
                         logger.debug(f"❌ 截获 {symbol} 英文情报失败: {e}")
                         
-                    # 避免对 Finnhub 门面发动饱和攻击，给 Tool 调用预留喘息 Token
-                    await asyncio.sleep(1.5) 
+                    await asyncio.sleep(1.5)
                 
                 if has_new_items:
                     self._save_state()

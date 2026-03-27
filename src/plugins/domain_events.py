@@ -292,4 +292,12 @@ class DecisionPnLUpdateEvent(BaseEvent):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-    
+   
+@dataclass
+class PenaltyBoxEvent(BaseEvent):
+    """
+    🟨 防锯齿黄牌事件：由风控引擎发出，强制封印策略大脑的特定标的
+    """
+    symbol: str
+    duration_seconds: float
+    reason: str

@@ -44,6 +44,13 @@ class FeatureEngine:
         if not history_data:
             return
         
+        # 🌟 核心截断防线：不管上游传过来 5000 根还是 10000 根 K 线，
+        # 内存里只保留满足指标计算所需的最新窗口数量（例如 250 根）！
+        max_required = 250
+        
+        if len(history_data) > max_required:
+            history_data = history_data[-max_required:]
+        
         for bar in history_data:
             # 兼容各种上游 API 传来的古怪时间键名
             ts = bar.get('timestamp') or bar.get('time') or bar.get('Date') or bar.get('date')
