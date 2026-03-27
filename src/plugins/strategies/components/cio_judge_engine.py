@@ -11,6 +11,22 @@ CIO_PROMPTS = {
         "regime_bear": "-> 🐻 股灾预警 (BEAR_CRASH)。严密防守。禁止新的 BUY 建仓。倾向于 SELL/HOLD。\n",
         "regime_trans": "-> 🔄 过渡期 (Transition)。保持谨慎。\n",
         "news_alert": "🚨 突发新闻触发紧急会议！市场波动剧烈。请特别关注 'Sentiment_Hound' 和 'NLP_Decayed_Sentiment' 的情感指标。\n",
+        # 🌟 新增：动态仓位引导 (正向心理暗示，消除逻辑幻觉)
+        "pos_zero_guide": (
+            "【🎯 仓位与行动指南：空仓猎手模式】\n"
+            "当前你持有该资产的仓位为：0 股。你是一个纯多头（Long-Only）基金。\n"
+            "由于没有底仓，你无法进行融券做空。因此：\n"
+            "1. 如果各方探员报告和技术面**强烈看涨**，请果断输出 action: 'BUY' 以建立多头头寸！\n"
+            "2. 如果技术面看跌、大盘震荡或信号矛盾，请输出 action: 'HOLD' 以持币观望。\n"
+            "3. 绝对禁止输出 'SELL'（无效操作）。\n"
+            "注意：不要因为无法 SELL 就放弃 BUY。如果机会极佳，大胆买入！\n\n"
+        ),
+        "pos_held_guide": (
+            "【🎯 仓位与行动指南：持仓防守模式】\n"
+            "当前你已经持有该资产的底仓。\n"
+            "1. 如果各方探员报告提示趋势破位、均值回归见顶或有重大利空，请果断输出 action: 'SELL' 以止盈/止损。\n"
+            "2. 如果上涨趋势完好，请输出 action: 'HOLD' 继续让利润奔跑（或输出 'BUY' 加仓）。\n\n"
+        ),
         "rules": (
             "\n【铁律 Rules】:\n"
             "1. 若 Trend_Follower 看涨，但 Mean_Reversion_Risk 警告极端 RSI (>75)，请倾向于 HOLD 或 SELL。\n"
@@ -40,6 +56,22 @@ CIO_PROMPTS = {
         "regime_bear": "-> 🐻 CRASH Detected. STRICT DEFENSE. No new BUYs. Lean towards SELL/HOLD.\n",
         "regime_trans": "-> 🔄 Transition period. Be cautious.\n",
         "news_alert": "🚨 EMERGENCY meeting triggered by BREAKING NEWS! The market is highly volatile. Pay special attention to 'Sentiment_Hound' and 'NLP_Decayed_Sentiment' report.\n",
+        # 🌟 新增：动态仓位引导 (正向心理暗示，消除逻辑幻觉)
+        "pos_zero_guide": (
+            "【🎯 Position & Action Guide: Cash Hunter Mode】\n"
+            "Current position for this asset: 0 shares. You are a Long-Only fund.\n"
+            "Since you have no existing position, you cannot short sell. Therefore:\n"
+            "1. If reports and technicals are **strongly bullish**, boldly output action: 'BUY' to initiate a long position!\n"
+            "2. If bearish, choppy, or contradictory, output action: 'HOLD' to stay in cash.\n"
+            "3. STRICTLY PROHIBITED to output 'SELL' (invalid operation).\n"
+            "Note: Do not abandon a BUY just because you cannot SELL. If the setup is great, BUY!\n\n"
+        ),
+        "pos_held_guide": (
+            "【🎯 Position & Action Guide: Position Defense Mode】\n"
+            "You currently hold a position in this asset.\n"
+            "1. If reports indicate trend breakdown, mean reversion peak, or bearish news, boldly output action: 'SELL' to take profit or cut losses.\n"
+            "2. If the uptrend is intact, output action: 'HOLD' to let profits run (or 'BUY' to add).\n\n"
+        ),
         "rules": (
             "\nRules:\n"
             "1. If Trend_Follower is bullish but Mean_Reversion_Risk warns of extreme RSI (>75), lean towards HOLD or SELL.\n"
@@ -85,6 +117,15 @@ class CIOJudgeEngine:
         elif macro_regime == "BEAR_CRASH": regime_key = "regime_bear"
         
         sys_prompt += self.t[regime_key]
+        # 🌟 核心优化：获取持仓量，动态组装“行为指南”
+        pos_qty_raw = features.get("Position_Qty", 0)
+        try:
+            pos_qty = float(pos_qty_raw)
+        except (ValueError, TypeError):
+            pos_qty = 0.0
+            
+        guide_key = "pos_zero_guide" if pos_qty <= 0 else "pos_held_guide"
+        sys_prompt += self.t[guide_key]
         if has_news: sys_prompt += self.t["news_alert"]
         sys_prompt += self.t["rules"]
         sys_prompt += self.t["format"]
@@ -109,9 +150,18 @@ class CIOJudgeEngine:
             )
             
             if cio_res and isinstance(cio_res, dict):
+                action = str(cio_res.get("action", "HOLD")).upper()
+                reason = str(cio_res.get("reason", "CIO Decision (Missing Reason)"))
+                
+                # 🌟 物理双保险兜底：如果模型发神经，0仓位依旧输出了 SELL，直接物理拦截并修正为 HOLD！
+                if pos_qty <= 0 and action == "SELL":
+                    logger.warning(f"⚠️ [CIO 幻觉纠正] 大模型在 0 仓位时执意输出 SELL，已由物理防线强制修正为 HOLD。")
+                    action = "HOLD"
+                    reason += " (物理修正：因无底仓，系统已拒绝非法的 SELL 空单指令)"
+                    
                 return {
-                    "action": str(cio_res.get("action", "HOLD")).upper(),
-                    "reason": str(cio_res.get("reason", "CIO Decision (Missing Reason)")),
+                    "action": action,
+                    "reason": reason,
                     "confidence": float(cio_res.get("confidence", 0.0)),
                     "order_type": str(cio_res.get("order_type", "MARKET")).upper(),
                     "limit_price": float(cio_res.get("limit_price", 0.0)),
