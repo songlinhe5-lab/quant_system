@@ -20,11 +20,26 @@ I18N_PROMPTS = {
         "mr_desc": "获取跨市场共振指标（美元、美债、黄金、比特币）的最新异动，用于辅助判断宏观流动性枯竭或系统性风险偏好切换。",
         "mr_err_fetch": "⚠️ 暂时无法从数据源拉取宏观指标。",
         "mr_err_no_sig": "未能识别到有效的宏观共振信号。",
-        "mr_report_title": "【宏观流动性与跨市场共振诊断】\n",
-        "mr_row": "- {name:6}: {price:<8} | 变动: {icon} {change_pct}% \n",
-        "mr_adv_nuke": "\n🚨 [核弹级风险预警]: VIX恐慌指数涨超20%或原油单日暴涨超5%！市场面临严重的地缘政治或系统性崩盘风险。请立即输出 <VETO_EXECUTED> 阻断所有抄底与买入动作！",
-        "mr_adv_risk_off": "\n🚨 [风险预警]: 美元与美债收益率同步大幅走强，全球流动性承压，风险资产（科技股/加密货币）可能面临估值回调。",
-        "mr_adv_risk_on": "\n✅ [环境评估]: 宏观压力减缓，市场风险偏好处于良性区间。",
+        "mr_report_title": "【宏观跨资产共振诊断报告 (Z-Score 动态阈值版)】\n",
+        
+        # 行级别输出格式
+        "mr_row_tnx": "- **{name}**: {price:.3f}% (今日变动: {bps:+.1f} bps, 涨跌幅: {pct})\n",
+        "mr_row_norm": "- **{name}**: {price:.2f} (涨跌幅: {pct})\n",
+        
+        # Z-Score 状态研判
+        "mr_tnx_nuke": "  🚨 极度异常! [Z-Score: {z_score}] 发生 3 西格玛级别异动，流动性正在遭遇抽干挤兑！\n",
+        "mr_tnx_warn": "  ⚠️ 显著压力 [Z-Score: {z_score}] 流动性环境明显收紧，但不构成崩盘。\n",
+        "mr_vix_nuke": "  🚨 恐慌蔓延! [Z-Score: {z_score}] VIX 突破绝对高位且发生 3 西格玛异动，市场极度恐慌！\n",
+        "mr_vix_warn": "  ⚠️ 情绪升温 [Z-Score: {z_score}] 市场开始计价风险。\n",
+        "mr_tail_risk": "  🔥 尾部风险! [Z-Score: {z_score}] 发生极其罕见的 3 西格玛级别黑天鹅单边异动！\n",
+        "mr_normal": "  ✅ 正常波动 [Z-Score: {z_score}] 处于历史常规区间，市场消化中。\n",
+        
+        # 结论与归因
+        "mr_final_veto": "\n【🚦 宏观裁判所最终指令】\n❌ **严重警告：检测到 3 西格玛（3-Sigma）级别的宏观黑天鹅事件共振！**\n【行动指令】：请立即向系统行使 **VETO（一票否决权）**，强制阻断所有标的的 BUY 操作，启动最高级别防守！\n【触发归因】：{reasons}\n",
+        "mr_final_safe": "\n【🚦 宏观裁判所最终指令】\n🟢 **安全通行：当前各大宏观资产均在正常标准差（<3 Sigma）范围内合理波动。**\n【行动指令】：未发生系统性崩盘与流动性危机。请忽略上述普通的涨跌幅噪音，放弃行使 VETO 权，将买卖决策权放心交还给技术面和基本面分析师 (结论: VETO_SAFE)。\n",
+        "mr_reason_tnx": "美债收益率单日极速飙升 {bps:+.1f} bps (Z-Score {z_score})，确认流动性枯竭警报！",
+        "mr_reason_vix": "VIX恐慌指数飙升至 {val:.2f} (Z-Score {z_score})，确认系统性抛压警报！",
+        "mr_reason_oil": "原油发生 3 西格玛暴涨 (Z-Score {z_score})，通胀与地缘风险完全失控！",
         "mr_err_exception": "宏观数据拉取失败: {error}",
 
         # EconomicCalendarTool
@@ -44,11 +59,23 @@ I18N_PROMPTS = {
         "mr_desc": "Retrieve latest anomalies in cross-market resonance indicators (DXY, US10Y, Gold, BTC) to help determine macro liquidity drain or systemic risk appetite shifts.",
         "mr_err_fetch": "⚠️ Temporarily unable to fetch macro indicators from the data source.",
         "mr_err_no_sig": "Failed to identify any valid macro resonance signals.",
-        "mr_report_title": "[Macro Liquidity & Cross-Market Resonance Diagnostics]\n",
-        "mr_row": "- {name:6}: {price:<8} | Change: {icon} {change_pct}% \n",
-        "mr_adv_nuke": "\n🚨 [NUCLEAR RISK ALERT]: Extreme daily surge in VIX (>20%) or Crude Oil (>5%) detected! Market faces geopolitical or systemic crash risks. You MUST output <VETO_EXECUTED> immediately to block all dip-buying and long positions!",
-        "mr_adv_risk_off": "\n🚨 [RISK ALERT]: DXY and US10Y yield are surging simultaneously. Global liquidity is under pressure. Risk assets (Tech/Crypto) may face valuation pullbacks.",
-        "mr_adv_risk_on": "\n✅ [Environment Assessment]: Macro pressure is easing. Market risk appetite is in a healthy range.",
+        "mr_report_title": "[Macro Liquidity & Cross-Market Resonance Diagnostics (Z-Score Edition)]\n",
+        
+        "mr_row_tnx": "- **{name}**: {price:.3f}% (Today: {bps:+.1f} bps, Change: {pct})\n",
+        "mr_row_norm": "- **{name}**: {price:.2f} (Change: {pct})\n",
+        
+        "mr_tnx_nuke": "  🚨 EXTREME ANOMALY! [Z-Score: {z_score}] 3-Sigma move detected. Liquidity drain in progress!\n",
+        "mr_tnx_warn": "  ⚠️ ELEVATED PRESSURE [Z-Score: {z_score}] Liquidity environment tightening significantly, but no crash yet.\n",
+        "mr_vix_nuke": "  🚨 PANIC SPREADING! [Z-Score: {z_score}] VIX breached absolute highs with 3-Sigma move. Extreme market panic!\n",
+        "mr_vix_warn": "  ⚠️ SENTIMENT HEATING UP [Z-Score: {z_score}] Market is pricing in risks.\n",
+        "mr_tail_risk": "  🔥 TAIL RISK! [Z-Score: {z_score}] Extremely rare 3-Sigma black swan directional move!\n",
+        "mr_normal": "  ✅ NORMAL FLUCTUATION [Z-Score: {z_score}] Within historical ranges, market digesting.\n",
+        
+        "mr_final_veto": "\n[🚦 Macro Arbiter Final Directive]\n❌ **CRITICAL WARNING: 3-Sigma Macro Black Swan Resonance Detected!**\n[Action]: Execute **VETO** immediately! Block all BUY operations across all tickers. Initiate maximum defense!\n[Triggers]: {reasons}\n",
+        "mr_final_safe": "\n[🚦 Macro Arbiter Final Directive]\n🟢 **ALL CLEAR: Macro assets fluctuating within normal standard deviations (<3 Sigma).**\n[Action]: No systemic crash or liquidity crisis. Ignore minor noise, waive VETO right, and confidently hand trading decisions back to Technical/Fundamental analysts (Conclusion: VETO_SAFE).\n",
+        "mr_reason_tnx": "US10Y yield spiked {bps:+.1f} bps (Z-Score {z_score}), liquidity drain confirmed!",
+        "mr_reason_vix": "VIX surged to {val:.2f} (Z-Score {z_score}), systemic selloff alert!",
+        "mr_reason_oil": "Crude Oil 3-Sigma surge (Z-Score {z_score}), geopolitical/inflation risks out of control!",
         "mr_err_exception": "Failed to fetch macro data: {error}",
 
         # EconomicCalendarTool
@@ -70,8 +97,9 @@ I18N_PROMPTS = {
 # ==========================================
 class MacroResonanceTool(BaseTool):
     """
-    🌍 宏观共振探测器 (Macro Resonance Tool)
-    作用：提取跨市场核心指标 (DXY, US10Y, Gold, BTC) 的异动，判断全场流动性与风险偏好。
+    🌍 宏观跨资产共振雷达 (Macro Resonance Tool - Z-Score 工业升级版)
+    获取 VIX、美债收益率、原油、美元指数、黄金等宏观指标的异动情况。
+    🌟 引入 Z-Score 动态阈值，用纯数学 3-Sigma 原则精确量化流动性危机。
     """
     def __init__(self, language: str = "zh"):
         self.language = language if language in I18N_PROMPTS else "zh"
@@ -97,8 +125,8 @@ class MacroResonanceTool(BaseTool):
             "US10Y": "^TNX",    # 十年期美债收益率
             "Gold": "GLD",      # 黄金 ETF
             "BTC": "BTC-USD",   # 比特币
-            "VIX": "^VIX",      # 🌟 新增：恐慌指数
-            "Oil": "CL=F"       # 🌟 新增：WTI原油期货 (地缘政治敏锐指标)
+            "VIX": "^VIX",      # 恐慌指数
+            "Oil": "CL=F"       # WTI原油期货 (地缘政治敏锐指标)
         }
         results = {}
         try:
@@ -116,42 +144,92 @@ class MacroResonanceTool(BaseTool):
             df = await asyncio.to_thread(fetch)
             if df is None or df.empty:
                 return self.t["mr_err_fetch"]
+            
+            report_lines = [self.t["mr_report_title"]]
+            veto_triggered = False
+            veto_reasons = []
 
             for name, ticker in symbols.items():
-                if ticker in df.columns:
-                    series = df[ticker].dropna()
-                    if len(series) >= 2:
-                        curr = float(series.iloc[-1])
-                        prev = float(series.iloc[-2])
-                        pct_change = (curr - prev) / prev * 100
-                        results[name] = {
-                            "price": round(curr, 2), 
-                            "change_pct": round(pct_change, 2)
-                        }
-            
-            if not results:
-                return self.t["mr_err_no_sig"]
-
-            report = self.t["mr_report_title"]
-            for k, v in results.items():
-                icon = "📈" if v['change_pct'] > 0 else "📉"
-                report += self.t["mr_row"].format(name=k, price=v['price'], icon=icon, change_pct=v['change_pct'])
-            
-            # 🌟 核心拦截逻辑：恐慌与战争指标判定
-            vix_up = results.get("VIX", {}).get("change_pct", 0) > 20.0
-            oil_up = results.get("Oil", {}).get("change_pct", 0) > 5.0
-            dxy_up = results.get("DXY", {}).get("change_pct", 0) > 0.5
-            us10y_up = results.get("US10Y", {}).get("change_pct", 0) > 2.0
-            
-            if vix_up or oil_up:
-                # 触发核弹级预警，要求输出 VETO
-                report += self.t["mr_adv_nuke"]
-            if dxy_up and us10y_up:
-                report += self.t["mr_adv_risk_off"]
-            elif not dxy_up and not us10y_up:
-                report += self.t["mr_adv_risk_on"]
+                if ticker not in df.columns:
+                    continue
                 
-            return report
+                # 剔除空值并获取有效序列
+                series = df[ticker].dropna()
+                if len(series) < 20:
+                    continue
+
+                # 提取最新和次新收盘价
+                current_val = float(series.iloc[-1])
+                prev_val = float(series.iloc[-2])
+                
+                # 计算每日相对变化率 (pct_change)
+                pct_changes = series.pct_change().dropna()
+                latest_change = float(pct_changes.iloc[-1])
+                
+                # 提取前 N 天的历史波动作为基准 (Baseline)，排除今天
+                baseline_changes = pct_changes.iloc[:-1]
+                mean = float(baseline_changes.mean())
+                std = float(baseline_changes.std())
+                
+                # 计算当前 Z-Score (偏离几个标准差)
+                z_score = (latest_change - mean) / std if std > 0 else 0.0
+                
+                # 格式化输出
+                change_str = f"{latest_change*100:+.2f}%"
+                z_str = f"{z_score:+.1f}"
+                
+                # ==========================================
+                # 🌟 针对不同核心资产，应用严密的西格玛异常判定
+                # ==========================================
+                if ticker == "^TNX": # 美债收益率特别处理 (基点与流动性)
+                    # TNX 返回的值本身就是 %，例如 4.42。变动 0.09 就是 9 bps。
+                    bps_change = (current_val - prev_val) * 100  
+                    line = self.t["mr_row_tnx"].format(name=name, price=current_val, bps=bps_change, pct=change_str)
+                    
+                    # 只有达到 3 个标准差的暴涨，才判定为流动性枯竭核弹
+                    if z_score >= 3.0 and latest_change > 0:
+                        line += self.t["mr_tnx_nuke"].format(z_score=z_str)
+                        veto_triggered = True
+                        veto_reasons.append(self.t["mr_reason_tnx"].format(bps=bps_change, z_score=z_str))
+                    elif z_score >= 2.0 and latest_change > 0:
+                        line += self.t["mr_tnx_warn"].format(z_score=z_str)
+                    else:
+                        line += self.t["mr_normal"].format(z_score=z_str)
+                        
+                elif ticker == "^VIX":
+                    line = self.t["mr_row_norm"].format(name=name, price=current_val, pct=change_str)
+                    # VIX 只有在绝对值超 25，且爆发 3 西格玛异动时，才确认恐慌
+                    if current_val > 25 and z_score >= 3.0 and latest_change > 0:
+                        line += self.t["mr_vix_nuke"].format(z_score=z_str)
+                        veto_triggered = True
+                        veto_reasons.append(self.t["mr_reason_vix"].format(val=current_val, z_score=z_str))
+                    elif z_score >= 2.0 and latest_change > 0:
+                        line += self.t["mr_vix_warn"].format(z_score=z_str)
+                    else:
+                        line += self.t["mr_normal"].format(z_score=z_str)
+                        
+                else:
+                    line = self.t["mr_row_norm"].format(name=name, price=current_val, pct=change_str)
+                    if abs(z_score) >= 3.0:
+                        line += self.t["mr_tail_risk"].format(z_score=z_str)
+                        # 原油的 3 Sigma 暴涨意味着通胀/地缘危机
+                        if ticker == "CL=F" and z_score >= 3.0 and latest_change > 0:
+                            veto_reasons.append(self.t["mr_reason_oil"].format(z_score=z_str))
+                            veto_triggered = True
+                    else:
+                        line += self.t["mr_normal"].format(z_score=z_str)
+                        
+                report_lines.append(line)
+
+            # ==========================================
+            # ⚖️ 大语言模型行动指令引导层
+            # ==========================================
+            if veto_triggered:
+                report_lines.append(self.t["mr_final_veto"].format(reasons="; ".join(veto_reasons)))
+            else:
+                report_lines.append(self.t["mr_final_safe"])
+
+            return "".join(report_lines)
 
         except Exception as e:
             logger.error(f"MacroResonanceTool 运行崩溃: {e}", exc_info=True)
