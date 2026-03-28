@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 from pathlib import Path
 import pytz
 
+from src.plugins.providers.market.filters import NewsDeduplicationFilter
 from src.plugins.utils.entity_recognizer import NewsEntityRecognizer
 from src.core.component import BaseComponent
 from src.plugins.domain_events import AITokenUsageEvent, NewsEvent
@@ -24,11 +25,12 @@ logger = logging.getLogger("FinnhubNewsProvider")
 # ==========================================
 class FinnhubNewsProvider(BaseComponent):
     """
-    Finnhub 突发新闻情报泵 (v6.0 门面单例适配版)
+    Finnhub 突发新闻情报泵 (v7.0 物理滤网解耦版)
     特性：
     1. 彻底废弃独立的 API 客户端，全面接入全局 FinnhubClient。
     2. 免疫 429 报错，底层 REST 引擎全自动令牌桶排队防抖。
     3. 保留大模型翻译独立会话，双通道无缝衔接。
+    4. 🌟 引入独立的感知层物理防重滤网。
     """
     plugin_id = "FinnhubNewsProvider"
 
@@ -40,7 +42,6 @@ class FinnhubNewsProvider(BaseComponent):
         self.subscribed_symbols = set()
         self.running = False
         self._polling_task = None
-        self.seen_news_ids: List[str] = []
         
         # 挂载翻译引擎大模型凭证 (Gemini 优先，DeepSeek 兜底)
         self.gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
@@ -51,27 +52,12 @@ class FinnhubNewsProvider(BaseComponent):
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
         self.cache_file = os.path.join(project_root, "data", "finnhub_news_state.json")
         
-        # 🌟 挂载全局单例与 Parser
+        # 🌟 实例化物理防重滤网，容量设为 10000 条
+        self.dedup_filter = NewsDeduplicationFilter(self.cache_file, max_capacity=10000)
+        
+        # 挂载全局单例与 Parser
         self.finnhub_client = FinnhubClient(self.api_key)
         self.parser = FinnhubNewsParser()
-
-    def _load_state(self):
-        if os.path.exists(self.cache_file):
-            try:
-                with open(self.cache_file, 'r', encoding='utf-8') as f:
-                    self.seen_news_ids = json.load(f).get("seen_ids", [])
-                logger.info(f"💾 [英文雷达] 已加载 {len(self.seen_news_ids)} 条历史新闻 ID。")
-            except Exception: pass
-
-    def _save_state(self):
-        try:
-            os.makedirs(os.path.dirname(self.cache_file), exist_ok=True)
-            # 🌟 核心修复 1：将缓存容量从 2000 暴增至 10000，防止大市值股票新闻把队列撑爆导致失忆！
-            if len(self.seen_news_ids) > 10000:
-                self.seen_news_ids = self.seen_news_ids[-10000:]
-            with open(self.cache_file, 'w', encoding='utf-8') as f:
-                json.dump({"seen_ids": self.seen_news_ids}, f, ensure_ascii=False, indent=2)
-        except Exception: pass
 
     def _is_market_open(self) -> bool:
         ny_tz = pytz.timezone('America/New_York')
@@ -80,7 +66,6 @@ class FinnhubNewsProvider(BaseComponent):
         return dt_time(7, 0) <= ny_time.time() <= dt_time(20, 0)
 
     async def startup(self):
-        self._load_state()
         self.running = True
         if not self.api_key or self.api_key == "demo" or self.api_key.strip() == "":
             self.running = False
@@ -102,8 +87,6 @@ class FinnhubNewsProvider(BaseComponent):
         if self._polling_task and not self._polling_task.done():
             self._polling_task.cancel()
             try:
-                # 必须强行 await 等待协程真正抛出 CancelledError 并执行完 finally 块中的 close()
-                # 否则底层的 aiohttp 线程池会被悬空，导致 300 秒超时警告！
                 await asyncio.wait_for(self._polling_task, timeout=3.0)
             except asyncio.CancelledError:
                 pass
@@ -112,8 +95,8 @@ class FinnhubNewsProvider(BaseComponent):
             except Exception as e:
                 logger.debug(f"⚠️ 新闻情报后台协程关闭异常: {e}")
                 
-        # 2. 状态落地
-        self._save_state()
+        # 2. 状态落地 (交由滤网处理)
+        self.dedup_filter.save_state()
 
         logger.info("✅ Finnhub 新闻情报泵底层资源已彻底释放。")
 
@@ -270,59 +253,7 @@ class FinnhubNewsProvider(BaseComponent):
         # 💰 物理断油：彻底关闭翻译功能，节省海量 Output Token！
         # 直接把原汁原味的英文喂给下游的 AI 探员，它们的英文理解力更好！
         return title, content
-    
-        if not title.strip() and not content.strip(): 
-            return title, content
-            
-        system_prompt = (
-            "你是一个专业的金融同传翻译员。请将输入的英文财经新闻翻译成流畅的专业中文。"
-            "严格以 JSON 格式返回，必须包含 'title' 和 'content' 两个字符串字段。不要返回任何其他内容或解释。"
-        )
-        user_text = f"Title: {title}\nContent: {content}"
-        timeout = aiohttp.ClientTimeout(total=10)
-
-        if self.gemini_api_key:
-            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_api_key}"
-            gemini_payload = {
-                "contents": [{"parts": [{"text": f"System Instruction: {system_prompt}\n\nNews to translate:\n{user_text}"}]}],
-                "generationConfig": {
-                    "temperature": 0.1,
-                    "responseMimeType": "application/json"
-                }
-            }
-            try:
-                async with session.post(gemini_url, json=gemini_payload, timeout=timeout) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        candidates = data.get("candidates", [])
-                        if candidates:
-                            res_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                            if res_text:
-                                res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
-                                return res_json.get("title", title), res_json.get("content", content)
-            except Exception as e: 
-                logger.debug(f"⚠️ Gemini 合并翻译异常: {e}")
-
-        if self.llm_api_key:
-            headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
-            ds_payload = {
-                "model": "deepseek-chat",
-                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_text}],
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"}
-            }
-            try:
-                async with session.post(self.llm_api_url, headers=headers, json=ds_payload, timeout=timeout) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        res_text = data["choices"][0]["message"]["content"].strip()
-                        res_json = json.loads(res_text.replace('```json', '').replace('```', '').strip())
-                        return res_json.get("title", title), res_json.get("content", content)
-            except Exception as e: 
-                logger.debug(f"⚠️ DeepSeek 合并翻译异常: {e}")
-                
-        return title, content
-    
+        
     # ==========================================
     # 🤖 第一道防线：AI 门卫分块并发审查 (Chunked LLM Bouncer)
     # ==========================================
@@ -444,7 +375,7 @@ class FinnhubNewsProvider(BaseComponent):
                         raw_data = await self.finnhub_client.rest.get_company_news(finnhub_sym, start_date, end_date)
                         
                         # ==================================================
-                        # 🚨 终极防重：时间切割 + 哈希防重
+                        # 🚨 终极防重：时间切割 + 哈希防重 (交由外部滤网)
                         # ==================================================
                         new_raw_data = []
                         for item in raw_data:
@@ -453,15 +384,14 @@ class FinnhubNewsProvider(BaseComponent):
                             if news_ts > 0 and news_ts < twelve_hours_ago_ts:
                                 continue
                                 
-                            # 2. 哈希防重：废弃不可靠的 ID，改用 (标的+标题) 组合哈希，像 AKShare 一样稳！
+                            # 2. 哈希防重：废弃不可靠的 ID，改用 (标的+标题) 组合哈希
                             headline = str(item.get('headline', '')).strip()
                             news_hash = f"{symbol}_{headline}"
                             
-                            if news_hash in self.seen_news_ids:
+                            # 🛡️ 移交拦截权：询问滤网是否为重复数据
+                            if self.dedup_filter.is_duplicate(news_hash):
                                 continue
                                 
-                            # 标记为已阅
-                            self.seen_news_ids.append(news_hash)
                             new_raw_data.append(item)
                             has_new_items = True
                             
@@ -495,7 +425,8 @@ class FinnhubNewsProvider(BaseComponent):
                         
                     await asyncio.sleep(1.5)
                 
+                # 🌟 委托滤网落地保存
                 if has_new_items:
-                    self._save_state()
+                    self.dedup_filter.save_state()
                     
                 await asyncio.sleep(current_interval)

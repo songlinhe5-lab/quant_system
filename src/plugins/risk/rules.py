@@ -22,13 +22,20 @@ class BaseRule(ABC):
 # 📦 上下文 1：前置与意向拦截上下文 (Strategy Layer)
 # ==========================================
 class PreFlightContext:
-    """运行于 Strategy 内部的前中置上下文，轻量且极速"""
-    def __init__(self, symbol: str, current_time: float, 
-                 action: str | None = None, positions: Dict[str, int] | None = None):
+    """
+    运行于 Strategy 内部的前中置上下文，轻量且极速。
+    包含了大模型发出的操作意图、当前持仓，以及特征环境 (features)
+    """
+    def __init__(self, symbol: str, current_time: float, current_price: float = 0.0, 
+                 action: str | None = None, positions: Dict[str, int] | None = None, 
+                 features: dict | None = None, has_news: bool = False):
         self.symbol = symbol
         self.current_time = current_time
+        self.current_price = current_price
         self.action = action
         self.positions = positions if positions is not None else {}
+        self.features = features if features is not None else {}
+        self.has_news = has_news
         
         self.is_rejected: bool = False
         self.reject_reason: str = ""
@@ -36,6 +43,20 @@ class PreFlightContext:
     def reject(self, reason: str):
         self.is_rejected = True
         self.reject_reason = reason
+        
+# ==========================================
+# 🛑 新增：系统级全局熔断规则 (Phase 5)
+# ==========================================
+class GlobalCircuitBreakerRule(BaseRule):
+    """系统级宏观熔断：账户回撤过大时拉下总电闸"""
+    def __init__(self, engine: Any):
+        self.engine = engine # 传入 ComplianceRuleEngine 实例以获取熔断状态
+
+    def evaluate(self, ctx: PreFlightContext) -> None:
+        if ctx.is_rejected: return
+        if ctx.current_time < self.engine.global_halt_until:
+            remaining = (self.engine.global_halt_until - ctx.current_time) / 3600
+            ctx.reject(f"【全局宏观熔断保护中】总净值回撤触发红线，全系统禁买禁卖，剩余 {remaining:.1f} 小时。")
 
 # ------------------------------------------
 # 🛡️ 防线 1：前置唤醒规则 (Pre-Inference)
@@ -93,10 +114,51 @@ class MeetingCooldownRule(BaseRule):
         last_time = self.last_meeting_times.get(ctx.symbol, 0.0)
         if ctx.current_time - last_time < self.cooldown:
             ctx.reject("大模型会议冷却中")
+            
+class VolatilityWakeupRule(BaseRule):
+    """死水震荡静默拦截 (无新闻且价格波动/动量极小，不唤醒 AI)"""
+    def __init__(self, threshold: float, price_state_dict: dict):
+        self.threshold = threshold
+        self.price_state_dict = price_state_dict
 
-# ------------------------------------------
+    def evaluate(self, ctx: PreFlightContext):
+        if ctx.is_rejected or ctx.has_news: return 
+        
+        # 1. 吸收策略层的特征死水拦截
+        volatility = ctx.features.get("Volatility_10_Pct", 0.0)
+        momentum = ctx.features.get("Momentum_5_Pct", 0.0)
+        if volatility == 0.0 and momentum == 0.0:
+            ctx.reject("冷启动/死水拦截：当前波动率和动量均为 0.0。")
+            return
+
+        # 2. 价格未达到异动阈值拦截
+        last_price = self.price_state_dict.get(ctx.symbol, 0.0)
+        if last_price > 0 and ctx.current_price > 0:
+            price_change_pct = abs(ctx.current_price - last_price) / last_price
+            if price_change_pct < self.threshold:
+                ctx.reject(f"现价波动 ({price_change_pct*100:.2f}%) 未达唤醒阈值 ({self.threshold*100:.2f}%)")
+
+# ==========================================
 # 🛡️ 防线 2：意向信号规则 (Pre-Signal)
-# ------------------------------------------
+# ==========================================
+class PenaltyBoxRule(BaseRule):
+    """防锯齿小黑屋封印与常规信号冷却拦截"""
+    def __init__(self, signal_cooldown: float, last_signal_times: Dict[str, float]):
+        self.cooldown = signal_cooldown
+        self.last_signal_times = last_signal_times
+
+    def evaluate(self, ctx: PreFlightContext) -> None:
+        if ctx.is_rejected: return
+        last_time = self.last_signal_times.get(ctx.symbol, 0.0)
+        
+        # 如果 last_time 在未来，说明收到了风控黄牌，被关进了小黑屋 (Penalty Box)
+        if ctx.current_time < last_time:
+            remaining = last_time - ctx.current_time
+            ctx.reject(f"惩罚箱封印中 (Penalty Box)，{remaining/3600:.1f} 小时后方可解锁。")
+        # 否则检查常规的信号冷却时间
+        elif ctx.current_time - last_time < self.cooldown:
+            ctx.reject(f"策略发射常规冷却期 (仅距 {int(ctx.current_time - last_time)}s)")
+
 class SignalCooldownRule(BaseRule):
     """交易信号发射冷却"""
     def __init__(self, signal_cooldown: float, last_signal_times: Dict[str, float]):
@@ -122,6 +184,18 @@ class LogicPositionRule(BaseRule):
             ctx.reject(f"已达目标上限仓位 ({current_pos})，阻断 BUY")
         elif ctx.action == "SELL" and current_pos <= 0:
             ctx.reject("内存核实底仓为 0，阻断 SELL (防无意义发单)")
+            
+class TrendFilterRule(BaseRule):
+    """右侧确认过滤器：单边暴跌中禁止左侧接飞刀"""
+    def evaluate(self, ctx: PreFlightContext) -> None:
+        if ctx.is_rejected or ctx.action != "BUY": return
+        
+        close = ctx.current_price
+        ema_20 = ctx.features.get("EMA_20", 0.0)
+        
+        # 物理阻断：想买入？可以，价格必须站上 EMA20！
+        if ema_20 > 0 and close < ema_20:
+            ctx.reject(f"右侧确认失败：当前价格 ({close}) 低于 EMA20 中期均线 ({ema_20:.2f})，绝对禁止左侧接飞刀！")
 
 # ==========================================
 # 📦 上下文 2：后置物理拦截上下文 (Execution Layer)
@@ -146,6 +220,11 @@ class OrderContext:
         self.cpu_usage = cpu_usage
         self.ram_usage = ram_usage
         self.api_latency = api_latency
+        
+    @property
+    def action_str(self) -> str:
+        """优雅封装 Action 类型的字符串提取"""
+        return self.request.action.name if hasattr(self.request.action, 'name') else str(self.request.action)
 
     def reject(self, reason: str):
         self.is_rejected = True
@@ -243,13 +322,17 @@ class CapitalSizingRule(BaseRule):
         action_str = req.action.name if hasattr(req.action, 'name') else str(req.action)
         
         lot_size = ctx.lot_sizes.get(sym, 1 if sym.startswith("US.") else 100)
+        order_price = getattr(req, 'price', 0.0)
+        if order_price <= 0:
+            ctx.reject("订单价格异常 (<=0)")
+            return
 
         if action_str == "BUY":
             max_shares = getattr(req, 'quantity', 0)
             if hasattr(req, 'target_weight') and req.target_weight > 0:
-                max_shares = int((ctx.total_assets * req.target_weight) / req.current_price)
+                max_shares = int((ctx.total_assets * req.target_weight) / order_price)
                 
-            max_affordable = int(ctx.cash / req.current_price)
+            max_affordable = int(ctx.cash / order_price)
             approved = (min(max_shares, max_affordable) // lot_size) * lot_size
             
             if approved <= 0:

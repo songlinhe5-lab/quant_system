@@ -104,7 +104,7 @@ class TickEvent(BaseEvent):
 class SignalEvent(BaseEvent):
     symbol: str
     action: ActionType
-    suggested_quantity: int
+    suggested_quantity: float
     target_price: Optional[float] = None  
     confidence_score: float = 1.0         
     rationale: str = ""                   

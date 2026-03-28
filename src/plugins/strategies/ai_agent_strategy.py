@@ -2,25 +2,28 @@ from collections import deque
 import logging
 import json
 import os
-import time
 import asyncio
-from datetime import datetime, timezone
+from pathlib import Path
+from datetime import datetime
 import aiohttp
 import yfinance as yf
 from typing import List, Dict, Any, Optional
 
 import pandas as pd
 
+from plugins.strategies.ouroboros_loop import OuroborosEngine
+from src.plugins.portfolio.allocator import KellyAllocator
+from src.plugins.risk.compliance_engine import ComplianceRuleEngine
 from src.core.utils import format_to_yf_symbol
 from src.plugins.tools.narrative_tools import SectorHeatmapTool, WebSearchTool
 from src.core.llm.llm_client import LLMClientRouter
 from src.core.agentic_tools import ToolRegistry
 from src.core.component import BaseComponent
-from src.core.models import AIDecisionEvent, StockEntity, TickEvent, SignalEvent, ActionType
+from src.core.models import AIDecisionEvent, AccountSyncEvent, FillEvent, StockEntity, TickEvent, SignalEvent, ActionType
 from src.plugins.strategies.feature_engine import FeatureEngine
 from src.plugins.domain_ports import IPortfolioService
 from src.plugins.domain_events import (
-    AgentWakeUpEvent, CorporateActionEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, PortfolioRiskEvent, SubscribeRequestEvent, 
+    AgentWakeUpEvent, CorporateActionEvent, HistoryDataRequestEvent, MacroRegimeChangeEvent, MarketHistoryEvent, PenaltyBoxEvent, PortfolioRiskEvent, SubscribeRequestEvent, 
     NewsEvent, TaskScheduleRequestEvent, AITokenUsageEvent
 )
 
@@ -39,16 +42,17 @@ from src.plugins.tools.research_tools import EarningsConsensusTool, InsiderTradi
 from src.plugins.tools.smart_money_tools import OptionsOddsTool
 from src.plugins.tools.alpha_tools import OrderBookImbalanceTool, ShortSqueezeScannerTool
 from src.plugins.strategies.agents.fundamental_agents import EarningsHackerAgent, SmartMoneyTrackerAgent
-from src.plugins.risk.rules import LogicPositionRule, MarketTimeRule, MeetingCooldownRule, PreFlightContext, SignalCooldownRule
+from src.plugins.risk.rules import MarketTimeRule, PreFlightContext
 from src.plugins.strategies.agents.technical_agents import BreakoutSniperAgent, MeanReversionAgent, TrendFollowerAgent
 from src.plugins.strategies.strategy_executor import StrategyExecutor
+from src.plugins.strategies.components.dynamic_weight_controller import DynamicWeightController
 
 logger = logging.getLogger("AIAgentStrategy")
 
 class AIAgentStrategy(BaseComponent):
     """
-    赛博华尔街战略指挥部 (v6.0 - 终极微服务架构解耦版)
-    由原来的上帝对象，进化为了统筹 Memory, CIO, Threshold, Swarm 的纯粹流水线。
+    赛博华尔街战略指挥部 (v7.0 - 架构脱胎换骨版)
+    移除所有硬编码规则与冷却状态字典，纯粹作为 Alpha 挖掘引擎与流水线车间。
     """
     plugin_id = "AIAgentStrategy"
     
@@ -61,8 +65,9 @@ class AIAgentStrategy(BaseComponent):
         self.preferred_provider = strategy_config.get("llm_provider", "deepseek")
         
         self.max_position_limit = strategy_config.get("max_position_limit", 100)
-        signal_cooldown = strategy_config.get("signal_cooldown", 60.0)
-        meeting_cooldown = max(strategy_config.get("poll_interval", 300), 60.0)
+        
+        # 🌟 核心卸载：剔除大量的 last_time 字典，委托给合规引擎统一管理
+        self.compliance_engine = ComplianceRuleEngine(strategy_config)
         
         self.session: Optional[aiohttp.ClientSession] = None
         self.feature_engine = FeatureEngine(max_window=20)
@@ -71,13 +76,6 @@ class AIAgentStrategy(BaseComponent):
         
         self.news_sentiment_memory: Dict[str, deque] = {sym: deque(maxlen=50) for sym in self.watch_list}
         self.news_buffer: Dict[str, deque] = {sym: deque(maxlen=20) for sym in self.watch_list}
-        
-        self.last_signal_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        self.last_meeting_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        # 🌟 新增：记录上一次唤醒大模型时的价格
-        self.last_meeting_price: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
-        # 🌟 新增：触发 AI 思考的最小价格波动率 (比如 0.3%)
-        self.ai_wakeup_threshold = 0.003
         self.last_news_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         
         # 🌟 新增：特征计算节流阀时钟，默认 10 秒算一次
@@ -99,7 +97,6 @@ class AIAgentStrategy(BaseComponent):
         # 🌟 ================= 以下为本次核心修改区域 ================= 🌟
         
         # 1. 动态获取物理数据库路径 (兼容相对路径执行)
-        from pathlib import Path
         project_root = Path(__file__).resolve().parent.parent.parent.parent
         db_path = os.path.join(project_root, "data", "quant_system.db")
         if not os.path.exists(db_path):
@@ -111,16 +108,14 @@ class AIAgentStrategy(BaseComponent):
         self.threshold_calculator = DynamicThresholdCalculator()
         
         # 3. 🌟 挂载 RL 核心：实例化动态权重控制器
-        from src.plugins.strategies.components.dynamic_weight_controller import DynamicWeightController
         self.weight_controller = DynamicWeightController(db_path=db_path, alpha=0.15)
         
         # 4. 🌟 权力交接：将权重控制器注射给 Swarm 调度器
         self.swarm_coordinator = SwarmCoordinator(self.agents, self.tool_registry, self.weight_controller)
         
         # 🌟 ========================================================= 🌟
-        
-        self.pre_inference_rules = [MarketTimeRule(), MeetingCooldownRule(meeting_cooldown, self.last_meeting_time)]
-        self.pre_signal_rules = [MarketTimeRule(), SignalCooldownRule(signal_cooldown, self.last_signal_time), LogicPositionRule(self.max_position_limit)]
+        # 🌟 Phase 3: 实例化全局凯利资金调度器 (单股最高上限限制为总资产 25%)
+        self.portfolio_allocator = KellyAllocator(default_win_loss_ratio=1.5, max_position_weight=0.25)
 
     def _register_tools(self):
         tools = [
@@ -165,8 +160,16 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.subscribe(CorporateActionEvent, self.on_corporate_action)
         self.event_bus.subscribe(PortfolioRiskEvent, self.on_portfolio_risk) 
         
+        # 🌟 订阅风控惩罚箱事件
+        self.event_bus.subscribe(PenaltyBoxEvent, self.on_penalty_box)
+        # 🌟 监听账户同步事件，为 Phase 5 宏观熔断提供弹药！
+        self.event_bus.subscribe(AccountSyncEvent, self.on_account_sync)
+        
         logger.info(f"🤖 AI 战略内阁已就绪 (终极微服务流水线版) | 语言: {self.language}")
         await asyncio.sleep(1.0)
+        
+        await self.compliance_engine.init_db()
+        await self.compliance_engine.load_state()
         
         for sym in self.watch_list:
             self.event_bus.publish(HistoryDataRequestEvent(timestamp=self.context.now_ts, source_plugin="AIAgentStrategy", symbol=sym, timeframe="5M", limit=100))
@@ -182,17 +185,44 @@ class AIAgentStrategy(BaseComponent):
         self.event_bus.unsubscribe(AgentWakeUpEvent, self.on_agent_wakeup) 
         self.event_bus.unsubscribe(CorporateActionEvent, self.on_corporate_action)
         self.event_bus.unsubscribe(PortfolioRiskEvent, self.on_portfolio_risk) 
+        self.event_bus.unsubscribe(PenaltyBoxEvent, self.on_penalty_box)# 👇 取消订阅
+        self.event_bus.unsubscribe(AccountSyncEvent, self.on_account_sync)
         self.is_running = False
         if self.session and not self.session.closed:
             await self.session.close()
         logger.info("🤖 AI 战略内阁下线。")
         
+    # 🌟 新增：收到账户资金更新后，立刻提交给合规引擎巡查宏观熔断阈值
+    async def on_account_sync(self, event: AccountSyncEvent):
+        total_assets = float(event.account_data.get("total_assets", 0.0))
+        if total_assets > 0:
+            self.compliance_engine.update_global_assets(total_assets, self.context.now_ts)
+
+        # 🌟 订阅风控惩罚箱事件
+        self.event_bus.subscribe(PenaltyBoxEvent, self.on_penalty_box)
+        
+        logger.info(f"🤖 AI 战略内阁已就绪 (终极微服务流水线版) | 语言: {self.language}")
+        await asyncio.sleep(1.0)
+        
+        await self.compliance_engine.init_db()
+        await self.compliance_engine.load_state()
+        
+        for sym in self.watch_list:
+            self.event_bus.publish(HistoryDataRequestEvent(timestamp=self.context.now_ts, source_plugin="AIAgentStrategy", symbol=sym, timeframe="5M", limit=100))
+        self.event_bus.publish(SubscribeRequestEvent(source_plugin="AIAgentStrategy", timestamp=self.context.now_ts, symbols=self.watch_list))
+        asyncio.create_task(self._init_calendar_and_scheduler())
+        
+    async def on_penalty_box(self, event: PenaltyBoxEvent) -> None:
+        """交由合规引擎处理小黑屋逻辑"""
+        penalty_end_time = self.context.now_ts + event.duration_seconds
+        self.compliance_engine.record_penalty(event.symbol, penalty_end_time)
+        logger.error(f"🛑 [合规封印] 接收到风控黄牌！{event.symbol} 被注入惩罚名单。")
+        
     async def on_portfolio_risk(self, event: PortfolioRiskEvent) -> None:
         if event.var_ratio > 0.08:
             hedge_symbol = "US.SQQQ" 
             now = self.context.now_ts
-            if now - self.last_signal_time.get(hedge_symbol, 0) < 3600: return
-            self.last_signal_time[hedge_symbol] = now
+            # 简易对冲发单，绕过规则管线直接发射
             sig = SignalEvent(
                 timestamp=now, source_plugin="AIAgentStrategy", symbol=hedge_symbol, action=ActionType.BUY, suggested_quantity=100, confidence_score=100.0, 
                 rationale=f"Systematic Hedge Triggered. Portfolio VaR reached {event.var_ratio*100:.2f}%. Buying Inverse ETF.", price=0.0, order_type="MARKET", algo_name="NONE"
@@ -256,6 +286,8 @@ class AIAgentStrategy(BaseComponent):
             return
         
         now = self.context.now_ts
+        # 🌟 修复 1：在最前面统一提取 current_price，彻底消灭后文的 NameError
+        current_price = event.entity.price
 
         if symbol in self.latest_features:
             self.latest_features[symbol]["current_price"] = event.entity.price
@@ -274,40 +306,30 @@ class AIAgentStrategy(BaseComponent):
         features["current_price"] = event.entity.price
         self.latest_features[symbol] = features
         if self.is_thinking.get(symbol, False) or not getattr(self, '_macro_ready', False): return
-        
-        # 🌟 核心防线：冷启动/僵尸行情物理拦截
-        # 如果波动率和动量均为 0.0，说明 K 线滑动窗口未装填完毕，或处于毫无波澜的盘前死水期
+
+        # 冷启动/死水行情物理拦截
         volatility = features.get("Volatility_10_Pct", 0.0)
         momentum = features.get("Momentum_5_Pct", 0.0)
         if volatility == 0.0 and momentum == 0.0:
-            # 物理静默，大模型继续休眠，连内务规则管线都不用进
-            logger.debug(f"⚠️ [冷启动/死水拦截] {symbol} 当前波动率和动量均为 0.0，可能处于冷启动阶段或盘前死水期，暂不触发 AI 推理。")
+            logger.debug(f"⚠️ [死水拦截] {symbol} 当前波动率和动量均为 0.0，暂不触发 AI 推理。")
             return
-            
-        ctx = PreFlightContext(symbol, self.context.now_ts)
-        for rule in self.pre_inference_rules:
-            rule.evaluate(ctx)
-            if ctx.is_rejected: return
-            
+        
         has_news = False
         if self.news_buffer.get(symbol):
             features["Latest_News"] = "\n".join(list(self.news_buffer[symbol])[-5:])
             self.news_buffer[symbol].clear()
             has_news = True
-        
-        # 🌟 核心防线：价格未发生有效异动，禁止花钱唤醒大模型！
-        current_price = event.entity.price
-        last_price = self.last_meeting_price.get(symbol, 0.0)
-        
-        # 如果不是第一次开会，且价格波动不到 0.3%，直接物理退回！
-        if last_price > 0:
-            price_change_pct = abs(current_price - last_price) / last_price
-            if price_change_pct < self.ai_wakeup_threshold and not has_news:
-                # 只有当来了重大新闻，或者价格波动超过阈值，才放行
-                return
             
-        self.last_meeting_time[symbol] = self.context.now_ts
-        self.last_meeting_price[symbol] = current_price # 🌟 更新最后一次开会的价格
+        # 🌟 核心极简改造：将唤醒前拦截逻辑踢给合规引擎！
+        ctx = PreFlightContext(symbol, now, current_price=current_price, features=features, has_news=has_news)
+        passed, reason = await self.compliance_engine.evaluate_pre_inference(ctx)
+        
+        if not passed: 
+            # 被合规引擎静默拦截，直接返回，不唤醒大模型
+            return
+            
+        # 通过第一道海关！记录状态，并唤醒大脑
+        self.compliance_engine.record_meeting(symbol, now, current_price)
         self.is_thinking[symbol] = True
         asyncio.create_task(self._think_and_act(symbol, features.copy(), has_news=has_news))
 
@@ -334,16 +356,15 @@ class AIAgentStrategy(BaseComponent):
         if not getattr(self, '_macro_ready', False) or self.is_thinking.get(symbol, False) or (now - self.last_news_time.get(symbol, 0) < 60.0): return
         
         ctx = PreFlightContext(symbol, now)
-        for rule in self.pre_inference_rules:
-            if isinstance(rule, MarketTimeRule):
-                rule.evaluate(ctx)
-                if ctx.is_rejected: return
+        rule = MarketTimeRule()
+        rule.evaluate(ctx)
+        if ctx.is_rejected: return
                 
         features_copy = features.copy()
         features_copy["Latest_News"] = "\n".join(list(self.news_buffer[symbol])[-5:])
         self.news_buffer[symbol].clear()
         self.last_news_time[symbol] = now
-        self.last_meeting_time[symbol] = now
+        self.compliance_engine.record_meeting(symbol, now, features.get("current_price", 0.0))
         self.is_thinking[symbol] = True
         
         asyncio.create_task(self._think_and_act(symbol, features_copy, has_news=True))
@@ -487,16 +508,29 @@ class AIAgentStrategy(BaseComponent):
                     return
                 
                 now = self.context.now_ts
-                sig_ctx = PreFlightContext(symbol, now, action=action_str, positions=port.global_positions)
-                for rule in self.pre_signal_rules:
-                    rule.evaluate(sig_ctx)
-                    if sig_ctx.is_rejected: 
-                        logger.warning(f"🛡️ [信号拦截] {symbol} {action_str} 信号被内务规则管线否决: {sig_ctx.reject_reason}")
-                        return
+                # 🌟 第二道海关：发单前将意图移交合规引擎审核！
+                sig_ctx = PreFlightContext(symbol, now, current_price=curr_price, action=action_str, positions=port.global_positions, features=features)
+                passed, reason_rej = await self.compliance_engine.evaluate_post_decision(sig_ctx)
+                if not passed: 
+                    logger.warning(f"🛡️ [合规拦截] {symbol} {action_str} 信号被海关否决: {reason_rej}")
+                    return
 
-                self.last_signal_time[symbol] = now
+                # 通过第二道海关！记录状态，准备发射订单
+                self.compliance_engine.record_signal(symbol, now)
                 symbol_lot_size = getattr(self.context, 'lot_sizes', {}).get(symbol, 100)
-                aligned_quantity = max(1, round(self.max_position_limit / symbol_lot_size)) * symbol_lot_size
+                total_assets = port.global_total_assets if port else (self.max_position_limit * curr_price)
+                
+                aligned_quantity = self.portfolio_allocator.calculate_shares(
+                    symbol=symbol,
+                    confidence=confidence,
+                    current_price=curr_price,
+                    total_assets=total_assets,
+                    lot_size=symbol_lot_size
+                )
+                
+                if aligned_quantity <= 0:
+                    logger.warning(f"🛡️ [资金调度拦截] {symbol} 凯利公式拒绝批款，驳回本次建仓！")
+                    return
                 
                 rationale_payload = json.dumps({"reason": decision.get("reason"), "features": features}, ensure_ascii=False)
                 
@@ -521,3 +555,4 @@ class AIAgentStrategy(BaseComponent):
                 timestamp=self.context.now_ts, source_plugin=f"AIAgentStrategy_{sub_source}", model_name=model_name,
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=prompt_tokens + completion_tokens
             ))
+         

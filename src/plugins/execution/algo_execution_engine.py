@@ -89,7 +89,7 @@ class AlgoExecutionEngine(BaseComponent):
 
             # 5. 智能切片密度计算
             # 每 3 分钟发一刀，最少 3 刀，最多 30 刀 (增强大额订单的切片密度)
-            slices = min(30, max(3, algo_dur // 180))
+            slices = int(min(30, max(3, algo_dur // 180)))
             
             # 计算每笔碎单的基础股数，并按 LotSize 向下取整
             base_qty_per_slice = (total_qty // slices) // lot_size * lot_size
@@ -97,7 +97,7 @@ class AlgoExecutionEngine(BaseComponent):
             # 极端保护：如果单笔太小，则强制为一手，并重算切片数
             if base_qty_per_slice == 0:
                 base_qty_per_slice = lot_size
-                slices = total_qty // lot_size
+                slices = int(total_qty // lot_size)
 
             remaining_qty = total_qty
             base_interval = algo_dur / slices
@@ -136,7 +136,7 @@ class AlgoExecutionEngine(BaseComponent):
             # 无论如何，一定要清理活跃任务映射表，防止内存泄漏
             self.active_algos.pop(task_id, None)
 
-    def _emit_child_order(self, parent: OrderRequestEvent, qty: int, idx: int, total: int):
+    def _emit_child_order(self, parent: OrderRequestEvent, qty: float, idx: int, total: int):
         """
         物理克隆：将母单转化为纯净的 Broker 可执行子单
         """
