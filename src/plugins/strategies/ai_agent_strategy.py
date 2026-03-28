@@ -11,7 +11,7 @@ from typing import List, Dict, Any, Optional
 
 import pandas as pd
 
-from plugins.strategies.ouroboros_loop import OuroborosEngine
+from src.plugins.strategies.ouroboros_loop import OuroborosEngine
 from src.plugins.portfolio.allocator import KellyAllocator
 from src.plugins.risk.compliance_engine import ComplianceRuleEngine
 from src.core.utils import format_to_yf_symbol
