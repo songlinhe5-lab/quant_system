@@ -128,11 +128,13 @@ class ComplianceRuleEngine:
         if not pipeline: return True, "PASS"
 
         async def _run_rule(rule: Any) -> Tuple[bool, str]:
-            if inspect.iscoroutinefunction(rule.evaluate):
-                await rule.evaluate(ctx)
-            else:
-                rule.evaluate(ctx)
-            if ctx.is_rejected: return False, f"[{rule.name}] {ctx.reject_reason}"
+            if inspect.iscoroutinefunction(rule.evaluate): await rule.evaluate(ctx)
+            else: rule.evaluate(ctx)
+            
+            if ctx.is_rejected: 
+                # 🌟 终极防弹补丁：通过 Python 魔法属性强行提取类名，彻底杜绝缺少 name 属性导致的异常！
+                safe_rule_name = getattr(rule, 'name', rule.__class__.__name__)
+                return False, f"[{safe_rule_name}] {ctx.reject_reason}"
             return True, "PASS"
 
         tasks = [asyncio.create_task(_run_rule(rule)) for rule in pipeline]
