@@ -62,16 +62,17 @@ class AlgoExecutionEngine(BaseComponent):
         """
         # 使用 try...finally 确保任务 ID 最终一定会被清理
         try:
-            total_qty = parent.quantity
-            symbol = parent.symbol
+            # 🌟 强制转换为 float，满足数学计算类型安全
+            total_qty = float(parent.quantity)
+            symbol = str(parent.symbol)
             
             # 🌟 优化1：防范非法数量输入导致死循环或除零错误
             if total_qty <= 0:
                 logger.error(f"❌ [TWAP 拒绝] 母单 {symbol} 数量非法 ({total_qty})，直接丢弃。")
                 return
                 
-            # 参数预处理：默认 30 分钟隐蔽期
-            algo_dur = getattr(parent, 'algo_duration', 1800)
+            # 🌟 强转为 int，切断 Pylance 对 getattr 的 Any/float 推断恐惧
+            algo_dur = int(getattr(parent, 'algo_duration', 1800))
             if algo_dur <= 0: 
                 algo_dur = 1800
                 
@@ -114,7 +115,7 @@ class AlgoExecutionEngine(BaseComponent):
                 if i == slices - 1 or remaining_qty < base_qty_per_slice * 1.5:
                     current_slice_qty = remaining_qty
                 
-                # 注入进度感知元数据并发射子单
+                # 🌟 发射子单 (传入类型如今绝对安全：float, float, int, int)
                 self._emit_child_order(parent, current_slice_qty, i + 1, slices)
                 
                 remaining_qty -= current_slice_qty

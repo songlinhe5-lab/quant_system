@@ -317,9 +317,10 @@ class AIAgentStrategy(BaseComponent):
             current_price=current_price, 
             features=features, 
             has_news=has_news,
-            positions=current_positions,
-            macro_regime=self.macro_regime
+            positions=current_positions
         )
+        ctx.macro_regime = self.macro_regime # 动态注入大盘状态
+
         passed, reason = await self.compliance_engine.evaluate_pre_inference(ctx)
         
         if not passed: 
@@ -360,9 +361,10 @@ class AIAgentStrategy(BaseComponent):
         ctx = PreFlightContext(
             symbol=symbol, 
             current_time=now,
-            positions=current_positions,
-            macro_regime=self.macro_regime
+            positions=current_positions
         )
+        ctx.macro_regime = self.macro_regime # 动态注入
+
         rule = MarketTimeRule()
         rule.evaluate(ctx)
         if ctx.is_rejected: return
@@ -515,7 +517,7 @@ class AIAgentStrategy(BaseComponent):
                     return
                 
                 now = self.context.now_ts
-                
+
                 # 🌟 核心修复：完美注入 positions 和 macro_regime 状态给底层安全检查
                 sig_ctx = PreFlightContext(
                     symbol=symbol, 
@@ -523,9 +525,10 @@ class AIAgentStrategy(BaseComponent):
                     current_price=curr_price, 
                     action=action_str, 
                     positions=port.global_positions, 
-                    features=features,
-                    macro_regime=self.macro_regime
+                    features=features
                 )
+                sig_ctx.macro_regime = self.macro_regime # 动态注入
+
                 passed, reason_rej = await self.compliance_engine.evaluate_post_decision(sig_ctx)
                 if not passed: 
                     logger.warning(f"🛡️ [合规拦截] {symbol} {action_str} 信号被海关否决: {reason_rej}")
