@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, Any, Tuple, List
 import inspect
 
-from src.plugins.risk.rules import GlobalCircuitBreakerRule, LogicPositionRule, MarketTimeRule, MeetingCooldownRule, PenaltyBoxRule, PreFlightContext, TrendFilterRule, VolatilityWakeupRule
+from src.plugins.risk.rules import GlobalCircuitBreakerRule, LogicPositionRule, MacroRegimeRule, MarketTimeRule, MeetingCooldownRule, PenaltyBoxRule, PreFlightContext, TrendFilterRule, VolatilityWakeupRule
 
 logger = logging.getLogger("ComplianceEngine")
 
@@ -39,6 +39,7 @@ class ComplianceRuleEngine:
             
         self.pre_inference_pipeline: List[Any] = [
             GlobalCircuitBreakerRule(self), # 🌟 第一时间挂载全局宏观熔断
+            MacroRegimeRule(),              # 🌟 新增：宏观大势物理镇压滤网，杜绝空仓时 BEAR_CRASH 无效刷屏
             MarketTimeRule(),
             VolatilityWakeupRule(self.ai_wakeup_threshold, self.last_meeting_price),
             MeetingCooldownRule(self.meeting_cooldown, self.last_meeting_time)
@@ -74,9 +75,17 @@ class ComplianceRuleEngine:
                 async with db.execute("SELECT key, value FROM compliance_state") as cursor:
                     rows = await cursor.fetchall()
                     for k, v in rows:
-                        if k == "last_meeting_time": self.last_meeting_time = json.loads(v)
-                        elif k == "last_meeting_price": self.last_meeting_price = json.loads(v)
-                        elif k == "last_signal_time": self.last_signal_time = json.loads(v)
+                        # 🌟 致命 BUG 修复处：绝对禁止使用 = 直接赋值新对象！
+                        # 必须原地清空并 update，以保证所有 Rule 内部的内存指针不断链！
+                        if k == "last_meeting_time": 
+                            self.last_meeting_time.clear()
+                            self.last_meeting_time.update(json.loads(v))
+                        elif k == "last_meeting_price": 
+                            self.last_meeting_price.clear()
+                            self.last_meeting_price.update(json.loads(v))
+                        elif k == "last_signal_time": 
+                            self.last_signal_time.clear()
+                            self.last_signal_time.update(json.loads(v))
                         elif k == "global_high_water_mark": self.global_high_water_mark = float(v)
                         elif k == "global_halt_until": self.global_halt_until = float(v)
             if self.last_signal_time or self.last_meeting_time:
@@ -91,8 +100,8 @@ class ComplianceRuleEngine:
                 await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("last_meeting_time", json.dumps(self.last_meeting_time)))
                 await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("last_meeting_price", json.dumps(self.last_meeting_price)))
                 await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("last_signal_time", json.dumps(self.last_signal_time)))
-                await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("global_high_water_mark", json.dumps(self.global_high_water_mark)))
-                await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("global_halt_until", json.dumps(self.global_halt_until)))
+                await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("global_high_water_mark", str(self.global_high_water_mark)))
+                await db.execute("REPLACE INTO compliance_state (key, value) VALUES (?, ?)", ("global_halt_until", str(self.global_halt_until)))
                 await db.commit()
         except Exception as e:
             logger.debug(f"⚠️ 保存合规状态快照失败: {e}")

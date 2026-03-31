@@ -292,13 +292,6 @@ class AIAgentStrategy(BaseComponent):
         features["current_price"] = event.entity.price
         self.latest_features[symbol] = features
         if self.is_thinking.get(symbol, False) or not getattr(self, '_macro_ready', False): return
-
-        # 冷启动/死水行情物理拦截
-        volatility = features.get("Volatility_10_Pct", 0.0)
-        momentum = features.get("Momentum_5_Pct", 0.0)
-        if volatility == 0.0 and momentum == 0.0:
-            logger.debug(f"⚠️ [死水拦截] {symbol} 当前波动率和动量均为 0.0，暂不触发 AI 推理。")
-            return
         
         has_news = False
         if self.news_buffer.get(symbol):
@@ -324,7 +317,10 @@ class AIAgentStrategy(BaseComponent):
         passed, reason = await self.compliance_engine.evaluate_pre_inference(ctx)
         
         if not passed: 
-            # 被合规引擎静默拦截，直接返回，不唤醒大模型
+            # 💡 新增：加入 debug 级别日志。
+            # 如果您想看到到底是哪个规则在拦截，可以将系统的日志级别调为 DEBUG。
+            # 平时 INFO 级别下，这里依然是纯净无声的。
+            logger.debug(f"🤫 [静默拦截] {symbol} 唤醒终止: {reason}")
             return
             
         # 通过第一道海关！记录状态，并唤醒大脑

@@ -28,7 +28,8 @@ class PreFlightContext:
     """
     def __init__(self, symbol: str, current_time: float, current_price: float = 0.0, 
                  action: str | None = None, positions: Dict[str, int] | None = None, 
-                 features: dict | None = None, has_news: bool = False):
+                 features: dict | None = None, has_news: bool = False,
+                 macro_regime: str = "UNKNOWN"): # 🌟 核心修复：在这里显式接收 macro_regime 参数
         self.symbol = symbol
         self.current_time = current_time
         self.current_price = current_price
@@ -36,6 +37,7 @@ class PreFlightContext:
         self.positions = positions if positions is not None else {}
         self.features = features if features is not None else {}
         self.has_news = has_news
+        self.macro_regime = macro_regime # 🌟 绑定到实例属性
         
         self.is_rejected: bool = False
         self.reject_reason: str = ""
@@ -57,6 +59,22 @@ class GlobalCircuitBreakerRule(BaseRule):
         if ctx.current_time < self.engine.global_halt_until:
             remaining = (self.engine.global_halt_until - ctx.current_time) / 3600
             ctx.reject(f"【全局宏观熔断保护中】总净值回撤触发红线，全系统禁买禁卖，剩余 {remaining:.1f} 小时。")
+
+# ==========================================
+# 🛑 核心新增：宏观大势物理镇压规则 (Phase 5)
+# ==========================================
+class MacroRegimeRule(BaseRule):
+    """宏观环境物理镇压：暴跌市空仓绝对禁买"""
+    def evaluate(self, ctx: PreFlightContext) -> None:
+        if ctx.is_rejected: return
+        
+        # 提取当前标的的真实底仓
+        qty = ctx.positions.get(ctx.symbol, 0.0)
+        
+        # 🌟 致命拦截：如果是 BEAR_CRASH 且手里没货（不需要逃生止损），
+        # 绝对禁止唤醒 AI 去寻找买点，物理切断算力消耗！
+        if ctx.macro_regime == "BEAR_CRASH" and qty <= 0:
+            ctx.reject(f"宏观大势镇压: 市场处于 {ctx.macro_regime}，空仓状态下禁止唤醒 AI 算力去接飞刀。")
 
 # ------------------------------------------
 # 🛡️ 防线 1：前置唤醒规则 (Pre-Inference)
@@ -127,6 +145,10 @@ class VolatilityWakeupRule(BaseRule):
         # 1. 吸收策略层的特征死水拦截
         volatility = ctx.features.get("Volatility_10_Pct", 0.0)
         momentum = ctx.features.get("Momentum_5_Pct", 0.0)
+
+        # 🌟 埋点 1：打印特征提取状态
+        logger.debug(f"🔍 [VolatilityRule] {ctx.symbol} - 特征提取 | 波动率: {volatility:.4f}, 动量: {momentum:.4f}")
+        
         if volatility == 0.0 and momentum == 0.0:
             ctx.reject("冷启动/死水拦截：当前波动率和动量均为 0.0。")
             return
@@ -135,9 +157,22 @@ class VolatilityWakeupRule(BaseRule):
         last_price = self.price_state_dict.get(ctx.symbol, 0.0)
         if last_price > 0 and ctx.current_price > 0:
             price_change_pct = abs(ctx.current_price - last_price) / last_price
-            if price_change_pct < self.threshold:
-                ctx.reject(f"现价波动 ({price_change_pct*100:.2f}%) 未达唤醒阈值 ({self.threshold*100:.2f}%)")
+            
+            # 🌟 埋点 2：打印价格波动对账单
+            logger.debug(
+                f"🔍 [VolatilityRule] {ctx.symbol} - 波动对账 | "
+                f"现价: {ctx.current_price:.3f}, 上次开会价: {last_price:.3f}, "
+                f"实际波动: {price_change_pct*100:.3f}% (唤醒阈值: {self.threshold*100:.3f}%)"
+            )
 
+            if price_change_pct < self.threshold:
+                logger.debug(f"🛑 [VolatilityRule] {ctx.symbol} 物理击杀 | 波动不足拦截 (实际波动 < 阈值)")
+                ctx.reject(f"现价波动 ({price_change_pct*100:.2f}%) 未达唤醒阈值 ({self.threshold*100:.2f}%)")
+            else:
+                logger.debug(f"🟢 [VolatilityRule] {ctx.symbol} 绿灯放行 | 波动达标，允许唤醒 AI！")
+        else:
+            logger.debug(f"🟢 [VolatilityRule] {ctx.symbol} 绿灯放行 | 首次开会 (无上次开会价格记忆)，无条件放行！")
+        
 # ==========================================
 # 🛡️ 防线 2：意向信号规则 (Pre-Signal)
 # ==========================================
