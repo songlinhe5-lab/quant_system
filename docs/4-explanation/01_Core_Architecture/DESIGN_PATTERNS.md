@@ -6,10 +6,11 @@
 
 这四大模式并非孤立存在，而是紧密咬合，共同构成了系统“高并发、高解耦、高安全”的基石。
 
+```mermaid
 graph TD  
     %% \================= 样式字典 \=================  
-    classDef pattern fill:\#1E293B,stroke:\#3B82F6,stroke-width:2px,color:\#F8FAFC,rx:10,ry:10  
-    classDef file fill:\#F8FAFC,stroke:\#94A3B8,stroke-width:1px,stroke-dasharray: 5 5,color:\#334155
+    classDef pattern fill:#1E293B,stroke:#3B82F6,stroke-width:2px,color:#F8FAFC,rx:10,ry:10  
+    classDef file fill:#F8FAFC,stroke:#94A3B8,stroke-width:1px,stroke-dasharray: 5 5,color:#334155
 
     %% \================= 模式节点 \=================  
     P1(⚡ 异步事件总线模式\\nEvent-Driven) class P1 pattern  
@@ -18,20 +19,21 @@ graph TD
     P4(🛡️ 旁路影子账本模式\\nShadow Ledger) class P4 pattern
 
     %% \================= 物理文件节点 \=================  
-    F1\[src/core/event\_bus.py\\nsrc/core/models.py\] class F1 file  
-    F2\[src/core/registry.py\\nconfig.yaml\] class F2 file  
-    F3\[src/plugins/strategies/feature\_engine.py\] class F3 file  
-    F4\[src/plugins/portfolio/mem\_portfolio.py\\nsrc/plugins/risk/risk\_pipeline.py\] class F4 file
+    F1["src/core/event_bus.py\\nsrc/core/models.py"] class F1 file
+    F2["src/core/registry.py\\nconfig.yaml"] class F2 file
+    F3["src/plugins/strategies/feature_engine.py"] class F3 file
+    F4["src/plugins/portfolio/mem_portfolio.py\\nsrc/plugins/risk/risk_pipeline.py"] class F4 file
 
     %% \================= 映射与流转 \=================  
-    P2 \-. 动态实例化挂载 .-\> P1  
-    P1 \== 派发 TickEvent \==\> P3  
-    P1 \== 派发 FillEvent \==\> P4
+    P2 -. 动态实例化挂载 .-> P1  
+    P1 == 派发 TickEvent ==> P3  
+    P1 == 派发 FillEvent ==> P4
 
-    P1 \-. 代码映射 .- F1  
-    P2 \-. 代码映射 .- F2  
-    P3 \-. 代码映射 .- F3  
-    P4 \-. 代码映射 .- F4
+    P1 -. 代码映射 .- F1  
+    P2 -. 代码映射 .- F2  
+    P3 -. 代码映射 .- F3  
+    P4 -. 代码映射 .- F4
+```
 
 ## **⚡ 二、 异步事件总线模式 (Event-Driven Bus)**
 
@@ -41,10 +43,10 @@ graph TD
 
 ### **💻 核心代码映射 (Code Mapping)**
 
-* **核心引擎引擎本体** ➔ src/core/event\_bus.py  
+* **核心引擎引擎本体** ➔ [src/core/event_bus.py](../../../src/core/event_bus.py)
   * **底层机制**：使用 asyncio.Queue 作为高并发的数据缓冲池。包裹了顶层 try-except 防腐层，防止单个回调报错搞崩主循环。  
   * **核心动作**：publish()（广播事件）和 subscribe()（挂载监听器）。  
-* **契约载体定义** ➔ src/core/models.py & src/plugins/domain\_events.py  
+* **契约载体定义** ➔ [src/core/models.py](../../../src/core/models.py) & [src/plugins/domain_events.py](../../../src/plugins/domain_events.py)
   * **底层机制**：总线上流转的“标准数据包”，全部基于严格的 @dataclass 模型定义。  
   * **生命周期**：TickEvent (行情切片) ➔ SignalEvent (AI 决策) ➔ OrderEvent (物理发单) ➔ FillEvent (成交发票)。
 
@@ -56,11 +58,11 @@ graph TD
 
 ### **💻 核心代码映射 (Code Mapping)**
 
-* **注册表与加载器** ➔ src/core/registry.py  
-  * **底层机制**：控制反转容器 (IoC)。系统启动时，利用 Python 原生反射机制 (importlib.import\_module) 动态加载并实例化插件类，统一接管 startup() 和 shutdown() 生命周期。  
+* **注册表与加载器** ➔ [src/core/registry.py](../../../src/core/registry.py)
+  * **底层机制**：控制反转容器 (IoC)。系统启动时，利用 Python 原生反射机制 (importlib.import_module) 动态加载并实例化插件类，统一接管 startup() 和 shutdown() 生命周期。  
 * **全局配置中枢** ➔ config.yaml  
-  * **底层机制**：系统的物理遥控器。通过增删 active\_plugins 数组，一键切换系统的运行物理拓扑（例如随时卸载 FutuBroker 降级为单纯的行情监控站）。  
-* **全局系统上下文** ➔ src/core/context.py  
+  * **底层机制**：系统的物理遥控器。通过增删 active_plugins 数组，一键切换系统的运行物理拓扑（例如随时卸载 FutuBroker 降级为单纯的行情监控站）。  
+* **全局系统上下文** ➔ [src/core/context.py](../../../src/core/context.py)
   * **底层机制**：被微内核注入到每个实例化插件里的上帝句柄 (SystemContext)，提供全局级别的时钟 (clock) 与共享静态配置。
 
 ## **🧮 四、 时序特征状态机模式 (Feature State Machine)**
@@ -71,11 +73,11 @@ graph TD
 
 ### **💻 核心代码映射 (Code Mapping)**
 
-* **状态机本体** ➔ src/plugins/strategies/feature\_engine.py  
-  * **核心状态**：内部维护 self.market\_data 字典，包含按时间对齐的 pd.DataFrame。  
-  * **底层机制**：截断与自动挤出机制 (df.tail(self.max\_window))。当最新毫秒级 Tick 流入时，自动执行分钟级 K 线的重绘与聚合，永远维持一个鲜活的滚动记忆体。  
-* **静态因子计算库** ➔ src/plugins/strategies/factor\_lib.py (如有)  
-  * **底层机制**：将纯数学特征运算剥离出的静态函数库。负责将 DataFrame 转化为 RSI, Volatility\_10\_Pct 等绝对数值，组装成 JSON 特征投喂给大模型探员。
+* **状态机本体** ➔ [src/plugins/strategies/feature_engine.py](../../../src/plugins/strategies/feature_engine.py)
+  * **核心状态**：内部维护 self.market_data 字典，包含按时间对齐的 pd.DataFrame。  
+  * **底层机制**：截断与自动挤出机制 (df.tail(self.max_window))。当最新毫秒级 Tick 流入时，自动执行分钟级 K 线的重绘与聚合，永远维持一个鲜活的滚动记忆体。  
+* **静态因子计算库** ➔ [src/plugins/strategies/factor_lib.py](../../../src/plugins/strategies/factor_lib.py) (如有)  
+  * **底层机制**：将纯数学特征运算剥离出的静态函数库。负责将 DataFrame 转化为 RSI, Volatility_10_Pct 等绝对数值，组装成 JSON 特征投喂给大模型探员。
 
 ## **🛡️ 五、 旁路影子账本模式 (Shadow Ledger)**
 
@@ -85,8 +87,8 @@ graph TD
 
 ### **💻 核心代码映射 (Code Mapping)**
 
-* **L1 极速内存账本** ➔ src/plugins/portfolio/mem\_portfolio.py  
-  * **状态维护**：通过 self.event\_bus.subscribe(FillEvent, self.on\_fill) 自主倾听全系统的成交回报。  
-  * **底层机制**：在内存中实时维护 self.account\_data (现金) 和 self.positions (持仓)。采用物理 JIT 锁定机制 (frozen\_cash) 控制发单途中的敞口防超买。  
-* **风控断头台** ➔ src/plugins/risk/risk\_pipeline.py & src/plugins/risk/rules.py  
+* **L1 极速内存账本** ➔ [src/plugins/portfolio/mem_portfolio.py](../../../src/plugins/portfolio/mem_portfolio.py)
+  * **状态维护**：通过 self.event_bus.subscribe(FillEvent, self.on_fill) 自主倾听全系统的成交回报。  
+  * **底层机制**：在内存中实时维护 self.account_data (现金) 和 self.positions (持仓)。采用物理 JIT 锁定机制 (frozen_cash) 控制发单途中的敞口防超买。  
+* **风控断头台** ➔ [src/plugins/risk/risk_pipeline.py](../../../src/plugins/risk/risk_pipeline.py) & [src/plugins/risk/rules.py](../../../src/plugins/risk/rules.py)
   * **隔离体现**：风控插件不发起任何网络请求，它基于 OrderContext 提取内存账本传来的极速参数。依靠其中的 NakedShortRule 和 CapitalSizingRule 进行物理阻断。

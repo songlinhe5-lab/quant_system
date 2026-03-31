@@ -80,6 +80,51 @@
 
 为贯彻上述哲学，本系统的物理部署严格分为两轨：
 
+```mermaid
+graph TD
+    subgraph "🟢 轨道一：投研实验室 (本地/算力服务器)"
+        A1[Jupyter Notebook]
+        A2[OpenBB]
+        A3[Pandas / Scikit-learn]
+        A4[海量历史数据]
+        A1 -- 使用 --> A2;
+        A1 -- 使用 --> A3;
+        A2 -- 拉取 --> A4;
+    end
+
+    subgraph "🔴 轨道二：实盘执行引擎 (云端VPS)"
+        B1[Quant Empire 主程序]
+        B2[EventBus]
+        B3[轻量级Gateway]
+        B4[实时行情API]
+        B1 -- 包含 --> B2;
+        B1 -- 包含 --> B3;
+        B3 -- 连接 --> B4;
+    end
+
+    subgraph "💡 智慧结晶 (单向流动)"
+        C1{交易规则 / AI Prompts}
+        C2{最优参数}
+        C3{标的池}
+    end
+
+    A1 -- 提炼 --> C1;
+    A1 -- 提炼 --> C2;
+    A1 -- 提炼 --> C3;
+
+    C1 -- 注入 --> B1;
+    C2 -- 注入 --> B1;
+    C3 -- 注入 --> B1;
+
+    classDef research fill:#E2F5EA,stroke:#34A853,color:#333;
+    classDef execution fill:#FCE8E6,stroke:#EA4335,color:#333;
+    classDef wisdom fill:#E8F0FE,stroke:#4285F4,color:#333;
+
+    class A1,A2,A3,A4 research;
+    class B1,B2,B3,B4 execution;
+    class C1,C2,C3 wisdom;
+```
+
 ### 🟢 轨道一：投研实验室 (本地环境)
 
 部署位置：开发者的本地电脑（Mac/Windows）或独立算力服务器。
@@ -110,9 +155,15 @@
 
 在本地安装 Miniconda。
 
-创建专属研究环境：conda create -n quant_research python=3.11。
+创建专属研究环境：
+```bash
+conda create -n quant_research python=3.11
+```
 
-安装投研全家桶：pip install openbb jupyter pandas。
+安装投研全家桶：
+```bash
+pip install openbb jupyter pandas
+```
 
 ### 3. 日常迭代闭环
 

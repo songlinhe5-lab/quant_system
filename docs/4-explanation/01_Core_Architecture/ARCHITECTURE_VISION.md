@@ -24,12 +24,13 @@
 
 通过以下拓扑图可以清晰看出，数据库完全被旁路化（Bypass），不阻碍任何实时交易主干线的极速流转。
 
+```mermaid
 graph TD  
     %% \================= 样式字典 \=================  
-    classDef core fill:\#1E293B,stroke:\#3B82F6,stroke-width:2px,color:\#F8FAFC  
-    classDef active fill:\#10B981,stroke:\#059669,stroke-width:2px,color:\#FFFFFF  
-    classDef memory fill:\#8B5CF6,stroke:\#6D28D9,stroke-width:2px,color:\#FFFFFF  
-    classDef storage fill:\#64748B,stroke:\#475569,stroke-width:2px,color:\#FFFFFF,stroke-dasharray: 5 5
+    classDef core fill:#1E293B,stroke:#3B82F6,stroke-width:2px,color:#F8FAFC  
+    classDef active fill:#10B981,stroke:#059669,stroke-width:2px,color:#FFFFFF  
+    classDef memory fill:#8B5CF6,stroke:#6D28D9,stroke-width:2px,color:#FFFFFF  
+    classDef storage fill:#64748B,stroke:#475569,stroke-width:2px,color:#FFFFFF,stroke-dasharray: 5 5
 
     %% \================= 节点定义 \=================  
     B\[🏦 FutuBroker\\n物理网关\] class B active  
@@ -56,6 +57,7 @@ graph TD
       
     EB \-. 2c. 毫秒级异步派发 (旁路) .-\> D  
     D \-. 3\. 异步写入/UPSERT .-\> DB
+```
 
 ## **🧠 三、 本地影子状态机 (Local Shadow State)**
 

@@ -33,34 +33,26 @@
 
 ## 3. 核心数据流转图 (Data Flow)
 
-```Plaintext
-[行情源 Provider] --TickEvent--> [事件总线 EventBus] 
-                                      |
-                                      v
-                             [AI Agent Strategy]
-                                      |
-1. 传入原始实体: StockEntity(price=155.8, vol=12000)
-                                      |
-                                      v
-[Feature Engine] 
-  ├─ 压入队列: price_history.append(155.8)
-  ├─ 挤出旧值: (保持窗口长度为 N)
-  └─ 提取序列: [150.0, 152.5, 155.8]
-                                      |
-2. 调度计算引擎
-                                      v
-[Factor Lib] 
-  ├─ calc_sma([150.0...]) -> 152.76
-  ├─ calc_momentum([...]) -> +3.86%
-  └─ calc_vol_ratio([..]) -> 2.4x (放量)
-                                      |
-3. 组装 LLM 上下文特征包
-                                      v
-[AI Agent Strategy] <--- features_dict ---
-                                      |
-4. 渲染 Prompt 模板并请求大模型
-                                      v
-[DeepSeek / LLM API] -> 输出决策: {"action": "BUY", "confidence": 95}
+```mermaid
+graph TD
+    A[行情源 Provider] -- TickEvent --> B[事件总线 EventBus];
+    B --> C[AI Agent Strategy];
+    subgraph "Feature Engine 处理流程"
+        C -- "1. 传入原始实体 StockEntity" --> D[Feature Engine];
+        D -- "2. 调度计算引擎" --> E[Factor Lib];
+        D -.-> D_Sub1["压入队列 price_history.append"];
+        D -.-> D_Sub2["挤出旧值 (保持窗口)"];
+        D -.-> D_Sub3["提取序列 [150.0, ...]"];
+        E -- "计算结果" --> F{组装 LLM 特征包};
+        F -- "3. features_dict" --> C;
+    end
+    subgraph "Factor Lib 计算"
+        E -- "calc_sma(...)" --> R1[152.76];
+        E -- "calc_momentum(...)" --> R2["+3.86%"];
+        E -- "calc_vol_ratio(...)" --> R3["2.4x (放量)"];
+    end
+    C -- "4. 渲染 Prompt 并请求" --> G[DeepSeek / LLM API];
+    G -- "返回决策" --> C;
 ```
 
 ## 4. 接口契约规范 (Protocols)
@@ -69,7 +61,7 @@
 
 所有的因子计算函数必须处理异常值（如除数为零、数据长度不足），确保系统不会因为极端行情崩溃。
 
-```Python
+```python
 @staticmethod
 def calc_something(data: List[float], period: int) -> float:
     if len(data) < 2: return 0.0 # 长度防御

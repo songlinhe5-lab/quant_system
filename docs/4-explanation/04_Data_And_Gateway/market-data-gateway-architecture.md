@@ -90,17 +90,19 @@ graph TD
 
 网关不采用粗暴的“全删全加”，而是通过 Python 的 Set 集合差集运算，精准计算出 to\_add 和 to\_remove 的标的清单，发送最小粒度的控制指令给 Provider，防止券商接口限流。
 
-## **📜 五、 路由配置蓝图 (YAML Strategy)**
+## **📜 五、 路由配置蓝图 (Configuration Blueprint)**
 
-系统的容灾优先级完全由 config.yaml 或者代码内部的静态映射表决定，无需任何业务代码修改即可调整梯队：
+系统的容灾优先级完全由 `config.yaml` 或者代码内部的静态映射表决定，无需任何业务代码修改即可调整梯队。以下为内置硬路由优先级表示例：
 
-\# src/plugins/providers/market/market\_data\_gateway.py 内置硬路由优先级  
-self.routing\_rules \= {  
-    \# 美股：Finnhub(高速 WS) 优先，Futu(券商) 次之，YFinance(轮询) 兜底  
-    "US": \["FinnhubMarketProvider", "FutuMarketProvider", "YFinanceMarketProvider"\],  
-    \# 港股：Futu(券商) 绝对主力，YFinance 兜底  
-    "HK": \["FutuMarketProvider", "YFinanceMarketProvider"\]  
+```python
+# src/plugins/providers/market/market_data_gateway.py 内置硬路由优先级  
+self.routing_rules = {  
+    # 美股：Finnhub(高速 WS) 优先，Futu(券商) 次之，YFinance(轮询) 兜底  
+    "US": ["FinnhubMarketProvider", "FutuMarketProvider", "YFinanceMarketProvider"],  
+    # 港股：Futu(券商) 绝对主力，YFinance 兜底  
+    "HK": ["FutuMarketProvider", "YFinanceMarketProvider"]  
 }
+```
 
 **💡 运维启示**：
 

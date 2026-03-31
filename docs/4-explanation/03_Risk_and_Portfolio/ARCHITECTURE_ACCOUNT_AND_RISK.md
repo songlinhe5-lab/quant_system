@@ -1,6 +1,6 @@
-# **🏦 Quant Empire \- 全域账户体系与资金风控架构设计 (V6.5 融券多空对冲版)**
+# **全域账户体系与资金风控架构 (Account & Risk Architecture)**
 
-## **一、 架构演进背景与核心愿景 (Architecture Vision)**
+## **🎯 一、 架构演进背景与核心愿景 (Architecture Vision)**
 
 在早期的 V5.x 架构中，系统主要依赖资金快照和持仓快照进行“现货单向做多”交易。随着策略向“多空双向”及“带杠杆的 Alpha 捕获”演进，旧架构暴露出无法精准风控（如裸卖空）、无法计算真实收益率（忽略了利息与出入金）等痛点。
 
@@ -14,7 +14,7 @@
 2. **🛡️ 持仓与风控域 (Positions & Risk)**：管理多空持仓明细及物理级的最大购买力极值。  
 3. **📊 标的融资数据域 (Stock Margin)**：管理全局股票的做空池余量与杠杆费率。
 
-## **二、 实体关系模型 (ER Diagram)**
+## **🗄️ 二、 实体关系模型 (ER Diagram)**
 
 整个账户体系以 broker\_accounts 为绝对核心，向下呈放射状一对一或一对多挂载各维度的财务数据。
 
@@ -65,9 +65,10 @@ erDiagram
     BROKER\_ACCOUNTS ||--o{ ACCOUNT\_CASH\_FLOW : "产生现金流水 (1:N)"  
     BROKER\_ACCOUNTS ||--o{ ACCOUNT\_TRADING\_LIMITS : "受限于交易额度 (1:N)"
 
-## **三、 SQLite 数据库表结构规范 (DDL)**
+## **💾 三、 SQLite 数据库表结构规范 (DDL)**
 
-在 src/core/database.py 中扩展底层表结构，严格遵循第三范式与外键级联销毁原则。
+* **📍 物理文件映射**: src/core/database.py  
+* **逻辑说明**: 扩展底层表结构，严格遵循第三范式与外键级联销毁原则 (ON DELETE CASCADE)。
 
 \-- \==================================================  
 \-- 🏦 1\. 账户与资金域  
@@ -169,9 +170,10 @@ CREATE TABLE IF NOT EXISTS stock\_margin\_rates (
     updated\_at DATETIME DEFAULT CURRENT\_TIMESTAMP  
 );
 
-## **四、 Python 数据契约定义 (Domain Models)**
+## **📦 四、 Python 数据契约定义 (Domain Models)**
 
-在 src/core/models.py 中，定义与数据库 Schema 严格对齐的内存实体，供 EventBus 跨组件传递：
+* **📍 物理文件映射**: src/core/models.py  
+* **逻辑说明**: 定义与数据库 Schema 严格对齐的内存实体，供 EventBus 跨组件传递，保障强类型安全。
 
 from dataclasses import dataclass  
 from typing import List, Optional
@@ -248,9 +250,14 @@ class StockMarginRateEntity:
     im\_short\_ratio: float         
     mm\_long\_ratio: float        
 
-## **五、 业务逻辑流转与调度架构 (Execution & Cron Strategy)**
+## **⏱️ 五、 业务逻辑流转与调度架构 (Execution & Cron Strategy)**
 
 我们在系统中设计了三个不同频段的调度器，以最优的网络成本支撑整个风控核算架构：
+
+* **📍 物理文件映射**:  
+  * src/plugins/portfolio/settlement\_engine.py (清算调度)  
+  * src/plugins/portfolio/kelly\_sizer.py (JIT测算)  
+  * src/plugins/scheduler/task\_scheduler.py (Cron定时器)
 
 ### **1\. get\_acc\_cash\_flow (现金流水审计) \- 低频盘后**
 
@@ -267,13 +274,13 @@ class StockMarginRateEntity:
 ### **3\. acctradinginfo\_query (物理防线极值测算) \- 高频 JIT**
 
 * **调度时机**：JIT (Just-In-Time)，仅在重仓发单前瞬间即时触发。  
-* **业务流转**：当 KellyPositionSizer (凯利引擎) 决定动用巨额资金（如满融杠杆买入 NVDA）时：  
-  1. 通过 RPC 临时向 FutuBroker 发起 TradingInfoQueryRequest。  
+* **业务流转**：当 KellyPositionSizer (凯利引擎) 决定动用巨额资金时：  
+  1. 通过 RPC 临时向 FutuBroker 发起极限查询。  
   2. Broker 实时拿到真实的 max\_margin\_buy (最大杠杆可买数)。  
   3. 凯利引擎强制执行 min(计算仓位, 物理最大可买) 的修剪逻辑。  
 * **战略价值**：彻底消除杠杆交易爆仓风险，风控防御力提升至“物理券商级”。
 
-## **六、 进阶量化策略赋能 (Advanced Strategy Enablement)**
+## **🚀 六、 进阶量化策略赋能 (Advanced Strategy Enablement)**
 
 全新的数据基座将立刻解锁以下华尔街级别的量化玩法：
 
@@ -284,32 +291,23 @@ class StockMarginRateEntity:
 3. **动态维持保证金报警 (Margin Call Alert)**：  
    * 结合 account\_funds 中的 risk\_level 字段与持仓的 maintenance\_margin 要求，当账户逼近 Margin Call 爆仓线时，系统可自动绕过大模型，通过紧急任务线强平流动性最好的资产，实现断臂求生。
 
-## **七、 代码架构设计与核心组件 (Code Architecture & Components)**
+## **⚙️ 七、 代码架构设计与核心组件 (Code Architecture & Components)**
 
-为了支撑上述复杂的账户与风控业务域，Python 代码架构严格遵循 **事件驱动架构 (EDA)** 与 **物理状态隔离** 的原则。没有任何两个组件之间通过直接的方法调用 (Direct Call) 或共享全局变量进行状态传递。
+为了支撑上述复杂的账户与风控业务域，Python 代码架构严格遵循 **事件驱动架构 (EDA)** 与 **物理状态隔离** 的原则。
 
 ### **1\. 核心运行组件构成 (System Components)**
 
-* **FutuBroker (物理网关层)**：  
-  * **位置**：src/plugins/brokers/futu\_broker.py  
-  * **职责**：全权掌管与底层券商（富途 C++ 动态库）的 TCP/IP 通信。负责执行 accinfo\_query、position\_list\_query 以及上述提到的 acctradinginfo\_query 物理测算。  
-  * **输出**：产生原始的物理事实，通过 EventBus 抛出 AccountSyncEvent 和 PositionSyncEvent。  
-* **MemoryPortfolio (资管内存层 \- Shadow State)**：  
-  * **位置**：src/plugins/portfolio/mem\_portfolio.py  
-  * **职责**：系统唯一的“L1 极速缓存”。它监听同步事件并在内存中构建 self.account\_data 和 self.positions 字典。它通过 JIT 锁定机制 (frozen\_cash) 管理挂单途中的资产敞口，为 AI 和风控提供微秒级 (µs) 读取接口。  
-* **RiskPipeline (终极风控层)**：  
-  * **位置**：src/plugins/risk/risk\_pipeline.py  
-  * **职责**：订单发往 Broker 前的“断头台”。包含 NakedShortRule (禁止裸卖空)、MarginCallRule 等。它深度依赖 MemoryPortfolio 提供的数据和数据库中的 stock\_margin\_rates 进行物理决断。  
-* **SettlementEngine (清算引擎)**：  
-  * **位置**：src/plugins/portfolio/settlement\_engine.py  
-  * **职责**：中后台清算大管家。维护着定时器 (Cron)，在每日 16:30 (港股) 和 06:00 (美股) 强制触发对账。同时负责在盘后批量拉取 get\_acc\_cash\_flow 现金流水并广播。  
-* **DataRecorder (持久化刻录层)**：  
-  * **位置**：src/plugins/portfolio/data\_recorder.py  
-  * **职责**：作为 EventBus 永远的旁观者，默默将流经总线的所有资金、持仓、流水事件异步 (asyncio.to\_thread) UPSERT 到底层的 6 张 SQLite 物理表中。
+* **🏦 FutuBroker (物理网关层)**：全权掌管与底层券商（富途 C++ 动态库）的 TCP/IP 通信。  
+* **🧠 MemoryPortfolio (资管内存层 \- Shadow State)**：系统唯一的“L1 极速缓存”。它监听同步事件并在内存中构建 self.account\_data 和 self.positions，实现微秒级 (µs) 零延迟对账。  
+* **🛡️ RiskPipeline (终极风控层)**：订单发往 Broker 前的“断头台”。包含 NakedShortRule、CapitalSizingRule 等。  
+* **🧹 SettlementEngine (清算引擎)**：中后台大管家。维护定时器 (Cron)，强制触发 EOD 对账与现金流水拉取。  
+* **💾 DataRecorder (持久化刻录机)**：EventBus 的旁观者，默默将事件异步 (asyncio.to\_thread) 写入 6 张 SQLite 物理表中。
 
-### **2\. 状态流转时序拓扑 (Event Flow Diagram)**
+### **2\. 状态流转与 JIT 风控拓扑 (Event Flow Diagram)**
 
-这种架构从物理上避免了高频行情下的**数据库锁竞争 (Database Lock Contention)** 和**脏读 (Dirty Read)**：
+这种架构从物理上避免了高频行情下的**数据库锁竞争 (Database Lock)** 和**脏读 (Dirty Read)**：
+
+#### **场景 A：盘前/盘后常规快照同步**
 
 sequenceDiagram  
     participant Sched as SettlementEngine  
@@ -343,4 +341,22 @@ sequenceDiagram
         DB-\>\>DB: upsert\_account\_positions()  
     end
 
-通过这一套高度正交的组件交互设计，我们的资金状态机做到了\*\*“查询零延迟、容灾全持久、耦合最低化”\*\*。即便拔掉数据库网线，MemoryPortfolio 也能依靠内存快照保证当天交易的正常推进。
+#### **场景 B：大额订单 JIT (即时) 风控流向图**
+
+graph TD  
+    classDef core fill:\#1E293B,stroke:\#3B82F6,stroke-width:2px,color:\#F8FAFC  
+    classDef action fill:\#10B981,stroke:\#059669,stroke-width:2px,color:\#FFFFFF  
+    classDef risk fill:\#EF4444,stroke:\#DC2626,stroke-width:2px,color:\#FFFFFF
+
+    A\[🧠 AIAgentStrategy\] \--\>|发出强买入 Signal| B(🧮 KellyPositionSizer)  
+    B \--\>|发现资金需求极大| C{是否需要调用杠杆?}  
+    C \-- Yes \--\> D\[RPC 呼叫 FutuBroker\]  
+    D \--\>|执行 acctradinginfo\_query| E\[获取 max\_margin\_buy\]  
+    E \--\> F\[KellySizer 重新裁剪目标仓位\]  
+    C \-- No \--\> F  
+    F \--\>|投递意向单| G(🛡️ RiskPipeline)  
+    G \--\>|执行 CapitalSizingRule| H{内存 Cash 是否足够?}  
+    H \-- Yes \--\> I\[放行 OrderEvent\] class I action  
+    H \-- No \--\> J\[拦截并熔断\] class J risk
+
+通过这一套高度正交的组件交互设计，我们的资金状态机做到了\*\*“查询零延迟、容灾全持久、风控物理级”\*\*。即便拔掉数据库网线，MemoryPortfolio 也能依靠内存快照保证当天交易的绝对安全。

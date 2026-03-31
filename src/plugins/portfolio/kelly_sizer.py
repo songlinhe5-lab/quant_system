@@ -132,7 +132,16 @@ class KellyPositionSizer(BaseComponent):
 
             # 3. 如果无优势 (f* <= 0)，直接拦截不开仓
             if kelly_f <= 0.0:
-                logger.info(f"🛑 [凯利拦截] {symbol} 置信度 {p*100}% 不足，数学期望为负 (f*={kelly_f:.3f})，拒绝对赌。")
+                q = 1.0 - p
+                logger.warning(
+                    f"🛡️ [资金调度拦截] {event.symbol} 凯利公式拒绝批款，驳回本次建仓！\n"
+                    f"   ├─ **诊断信息**:\n"
+                    f"   │  ├─ AI信号置信度 (p): {p:.2%}\n"
+                    f"   │  ├─ 失败概率 (q): {q:.2%}\n"
+                    f"   │  ├─ 预设盈亏比 (b): {self.win_loss_ratio}\n"
+                    f"   │  └─ 凯利公式 f* = p - q / b\n"
+                    f"   └─ **计算结果**: {p:.3f} - {q:.3f} / {self.win_loss_ratio} = {kelly_f:.3f} (<= 0), 因此拒绝对赌。"
+                )
                 return
             
             # 🌟 使用动态宏观参数替代静态参数
