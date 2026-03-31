@@ -327,6 +327,11 @@ class AIAgentStrategy(BaseComponent):
         if not passed: 
             # 被合规引擎静默拦截，直接返回，不唤醒大模型
             return
+
+        # 🚨 Phase 5: 宏观状态熔断器 (Macro Regime Circuit Breaker)
+        if self.macro_regime == "BEAR_CRASH":
+            logger.warning(f"🛡️ [宏观熔断] 当前市场处于 {self.macro_regime} 状态，跳过 AI 独立思考，执行防御策略。")
+            return
             
         # 通过第一道海关！记录状态，并唤醒大脑
         self.compliance_engine.record_meeting(symbol, now, current_price)
