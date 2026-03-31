@@ -197,20 +197,6 @@ class AIAgentStrategy(BaseComponent):
         total_assets = float(event.account_data.get("total_assets", 0.0))
         if total_assets > 0:
             self.compliance_engine.update_global_assets(total_assets, self.context.now_ts)
-
-        # 🌟 订阅风控惩罚箱事件
-        self.event_bus.subscribe(PenaltyBoxEvent, self.on_penalty_box)
-        
-        logger.info(f"🤖 AI 战略内阁已就绪 (终极微服务流水线版) | 语言: {self.language}")
-        await asyncio.sleep(1.0)
-        
-        await self.compliance_engine.init_db()
-        await self.compliance_engine.load_state()
-        
-        for sym in self.watch_list:
-            self.event_bus.publish(HistoryDataRequestEvent(timestamp=self.context.now_ts, source_plugin="AIAgentStrategy", symbol=sym, timeframe="5M", limit=100))
-        self.event_bus.publish(SubscribeRequestEvent(source_plugin="AIAgentStrategy", timestamp=self.context.now_ts, symbols=self.watch_list))
-        asyncio.create_task(self._init_calendar_and_scheduler())
         
     async def on_penalty_box(self, event: PenaltyBoxEvent) -> None:
         """交由合规引擎处理小黑屋逻辑"""
@@ -320,17 +306,24 @@ class AIAgentStrategy(BaseComponent):
             self.news_buffer[symbol].clear()
             has_news = True
             
-        # 🌟 核心极简改造：将唤醒前拦截逻辑踢给合规引擎！
-        ctx = PreFlightContext(symbol, now, current_price=current_price, features=features, has_news=has_news)
+        # 🌟 物理提纯：获取当前真实持仓，用于喂给宏观镇压防线
+        port = self._get_portfolio()
+        current_positions = port.global_positions if port else {}
+            
+        # 🌟 核心修复：完美注入 positions 和 macro_regime 状态给底层安全检查
+        ctx = PreFlightContext(
+            symbol=symbol, 
+            current_time=now, 
+            current_price=current_price, 
+            features=features, 
+            has_news=has_news,
+            positions=current_positions,
+            macro_regime=self.macro_regime
+        )
         passed, reason = await self.compliance_engine.evaluate_pre_inference(ctx)
         
         if not passed: 
             # 被合规引擎静默拦截，直接返回，不唤醒大模型
-            return
-
-        # 🚨 Phase 5: 宏观状态熔断器 (Macro Regime Circuit Breaker)
-        if self.macro_regime == "BEAR_CRASH":
-            logger.warning(f"🛡️ [宏观熔断] 当前市场处于 {self.macro_regime} 状态，跳过 AI 独立思考，执行防御策略。")
             return
             
         # 通过第一道海关！记录状态，并唤醒大脑
@@ -360,7 +353,16 @@ class AIAgentStrategy(BaseComponent):
         now = self.context.now_ts
         if not getattr(self, '_macro_ready', False) or self.is_thinking.get(symbol, False) or (now - self.last_news_time.get(symbol, 0) < 60.0): return
         
-        ctx = PreFlightContext(symbol, now)
+        # 🌟 同步注入风控参数
+        port = self._get_portfolio()
+        current_positions = port.global_positions if port else {}
+        
+        ctx = PreFlightContext(
+            symbol=symbol, 
+            current_time=now,
+            positions=current_positions,
+            macro_regime=self.macro_regime
+        )
         rule = MarketTimeRule()
         rule.evaluate(ctx)
         if ctx.is_rejected: return
@@ -513,8 +515,17 @@ class AIAgentStrategy(BaseComponent):
                     return
                 
                 now = self.context.now_ts
-                # 🌟 第二道海关：发单前将意图移交合规引擎审核！
-                sig_ctx = PreFlightContext(symbol, now, current_price=curr_price, action=action_str, positions=port.global_positions, features=features)
+                
+                # 🌟 核心修复：完美注入 positions 和 macro_regime 状态给底层安全检查
+                sig_ctx = PreFlightContext(
+                    symbol=symbol, 
+                    current_time=now, 
+                    current_price=curr_price, 
+                    action=action_str, 
+                    positions=port.global_positions, 
+                    features=features,
+                    macro_regime=self.macro_regime
+                )
                 passed, reason_rej = await self.compliance_engine.evaluate_post_decision(sig_ctx)
                 if not passed: 
                     logger.warning(f"🛡️ [合规拦截] {symbol} {action_str} 信号被海关否决: {reason_rej}")
