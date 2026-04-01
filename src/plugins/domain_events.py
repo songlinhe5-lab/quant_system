@@ -301,3 +301,12 @@ class PenaltyBoxEvent(BaseEvent):
     symbol: str
     duration_seconds: float
     reason: str
+
+@dataclass
+class ValidAccountsSyncEvent(BaseEvent):
+    """
+    全量有效账号快照事件
+    用于向全系统广播当前存活的账号白名单，触发下游的幽灵账号清理等动作。
+    """
+    valid_account_ids: List[str]
+    broker_name: str = "Unknown"

@@ -895,3 +895,37 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"❌ 通用查询异常 [{query}]: {e}")
             return []
+        
+    async def cleanup_ghost_accounts(self, valid_acc_ids: list[str]) -> None:
+        """
+        🧹 [垃圾回收] 清理券商端已注销或断开连接的幽灵残留账号
+        """
+        if not valid_acc_ids:
+            return
+
+        placeholders = ",".join(["?"] * len(valid_acc_ids))
+        
+        # 1. 先查询出即将被清理的残留账号，用于打印日志
+        find_sql = f"SELECT acc_id FROM broker_accounts WHERE acc_id NOT IN ({placeholders})"
+        
+        # 2. 物理删除残留账号 (由于我们建表时用了 ON DELETE CASCADE，它名下的 funds 和 positions 会被自动级联删除！)
+        delete_sql = f"DELETE FROM broker_accounts WHERE acc_id NOT IN ({placeholders})"
+        
+        try:
+            import aiosqlite
+            async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
+                await db.execute("PRAGMA journal_mode=WAL;")
+                
+                # 查出死号
+                async with db.execute(find_sql, valid_acc_ids) as cursor:
+                    ghosts = await cursor.fetchall()
+                    ghost_ids = [row[0] for row in ghosts]
+                    
+                if ghost_ids:
+                    logger.warning(f"🧹 [数据库清洗] 发现残留幽灵账号 {ghost_ids}，正在执行物理抹除...")
+                    await db.execute(delete_sql, valid_acc_ids)
+                    await db.commit()
+                    logger.info(f"✅ [数据库清洗] 残留账号及其所有衍生数据已彻底清除！")
+                    
+        except Exception as e:
+            logger.error(f"❌ 清理幽灵账号失败: {e}", exc_info=True)

@@ -37,7 +37,8 @@ from src.plugins.domain_events import (
     MarginRatioSyncRequestEvent,
     CashFlowSyncEvent,
     TradingLimitSyncEvent,
-    MarginRatioSyncEvent
+    MarginRatioSyncEvent,
+    ValidAccountsSyncEvent
 )
 from src.core.component import BaseComponent
 from src.core.models import (
@@ -112,6 +113,7 @@ class FutuDealHandler(TradeDealHandlerBase):
             logger.error(f"❌ 保存原始成交 JSON 失败: {e}")
         
         acc_id = str(row.get('acc_id', self.broker.acc_id))
+        logger.info(f"🚀 [成交回报] 账户： {acc_id}")
         
         if hasattr(self.broker, 'loop') and not self.broker.loop.is_closed():
             self.broker.loop.call_soon_threadsafe(
@@ -289,12 +291,17 @@ class FutuBroker(BaseComponent):
     async def _initial_sync_delay(self):
         """[启动对账] 避开连接瞬间的 CPU/网络高峰"""
         await asyncio.sleep(2.5)
-        logger.info("🚀 [冷启动] 正在执行首次全量资金、持仓与风控池同步...")
-        await asyncio.to_thread(self._sync_account_and_positions, "ALL")
-        await asyncio.to_thread(self._sync_active_orders)
-        # 🌟 核心升级：启动时自动提取当天日期并同步现金流，防范系统离线时错失出入金或派息
-        today_str = datetime.fromtimestamp(self.context.now_ts).strftime('%Y-%m-%d')
-        await asyncio.to_thread(self._sync_cash_flow, "ALL", today_str)
+        try:
+            logger.info("🚀 [冷启动] 正在执行首次全量资金、持仓与风控池同步...")
+            self._sync_account_and_positions("ALL")
+            self._sync_active_orders()
+            # 🌟 核心升级：启动时自动提取当天日期并同步现金流，防范系统离线时错失出入金或派息
+            today_str = datetime.fromtimestamp(self.context.now_ts).strftime('%Y-%m-%d')
+            self._sync_cash_flow("ALL", today_str)
+        except Exception as e:
+            # 🚨 致命修复：绝对不能吞噬异常！必须把红色警报打出来！
+            logger.error(f"❌ 冷启动资金/持仓同步发生致命崩溃: {e}", exc_info=True)
+        
 
     def _init_futu_contexts(self):
         logger.info(f"🔗 正在建立 FutuOpenD 物理连接 [{self.host}:{self.port}] | 模式: {self.trd_env} | 券商: {self.security_firm}")
@@ -510,10 +517,15 @@ class FutuBroker(BaseComponent):
         try:
             ctx = self.trd_ctxs.get(event.market)
             if ctx:
+                # 🌟 核心修复 2：查表映射，将本地 SOR 单号转换为富途底层物理单号
+                real_broker_id = self.local_to_broker.get(event.order_id, event.order_id)
+                
+                logger.debug(f"🛑 准备撤单 | 原始单号: {event.order_id} -> 物理单号: {real_broker_id}")
+                
                 ret, data = await asyncio.to_thread(
                     ctx.modify_order,
                     ModifyOrderOp.CANCEL,
-                    event.order_id,
+                    real_broker_id,  # 👈 必须传入转换后的物理单号
                     0, 0.0,  # 🌟 修复 1：富途 SDK 强制要求传入 qty 和 price 的占位符
                     trd_env=self.trd_env
                 )
@@ -551,20 +563,33 @@ class FutuBroker(BaseComponent):
         import futu
         logger.info(f"🔄 [对账引擎] 启动全域多账户同步 (目标: {target_market})...")
         
-        if not self.trd_ctxs: return
+        if not self.trd_ctxs: 
+            return
 
+        all_valid_acc_ids = set()
+        market_specific_ids = {}
+        
         for market, ctx in self.trd_ctxs.items():
             if target_market != "ALL" and market != target_market: 
                 continue
                 
             # 🌟 针对当前上下文的市场 (HK/US)，提取合法账户
             market_acc_ids = self._get_market_acc_ids(ctx, market)
-            if not market_acc_ids:
-                logger.warning(f"⚠️ 无法获取 {market} 市场的任何有效账户 ID。")
-                continue
+            if market_acc_ids:
+                logger.info(f"🔍 [{market}] 发现 {len(market_acc_ids)} 个有效账户 ID: {market_acc_ids}")
+                market_specific_ids[market] = market_acc_ids
+                all_valid_acc_ids.update(market_acc_ids)
 
-            logger.info(f"🔍 [{market}] 发现 {len(market_acc_ids)} 个有效账户 ID: {market_acc_ids}")
-            for current_acc_id in market_acc_ids:
+        # 🚨 核心架构升级：合并所有市场的有效账户后，一次性广播最终的存活名单！
+        if all_valid_acc_ids:
+            self._safe_publish(ValidAccountsSyncEvent(
+                valid_account_ids=list(all_valid_acc_ids),
+                broker_name=self.plugin_id
+            ))
+
+        for market, acc_ids in market_specific_ids.items():
+            ctx = self.trd_ctxs[market]
+            for current_acc_id in acc_ids:
                 # --- 1. 同步资金 (Account Info) ---
                 try:
                     ret, data = self._safe_query(ctx.accinfo_query, trd_env=self.trd_env, acc_id=current_acc_id)
