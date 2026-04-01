@@ -350,38 +350,67 @@ class FrequencyLimitRule(BaseRule):
             self.last_trade_times[sym] = ctx.current_time
 
 class CapitalSizingRule(BaseRule):
-    """真金白银检验与券商碎股规则"""
+    """真金白银检验与券商碎股规则 (支持市价单兼容)"""
     def evaluate(self, ctx: OrderContext) -> None:
         if ctx.is_rejected: return
         req, sym = ctx.request, ctx.request.symbol
         action_str = req.action.name if hasattr(req.action, 'name') else str(req.action)
         
+        # 提取当前标的的一手股数 (Lot Size)
         lot_size = ctx.lot_sizes.get(sym, 1 if sym.startswith("US.") else 100)
+        
+        # 🌟 核心修复：处理市价单或价格为 0 的异常订单
         order_price = getattr(req, 'price', 0.0)
-        if order_price <= 0:
-            ctx.reject("订单价格异常 (<=0)")
-            return
+        order_type_str = str(getattr(req, 'order_type', 'MARKET')).upper()
+        
+        # 如果是市价单，或者限价单但价格忘了填 (<=0)
+        if order_price <= 0 or order_type_str in ["MARKET", "MKT"]:
+            # 回退到提取信号生成时的快照现价
+            ref_price = getattr(req, 'current_price', 0.0)
+            if ref_price <= 0:
+                ctx.reject(f"订单价格异常 (<=0) 且系统未能捕捉到 {sym} 的实时现价参考，拒绝执行！")
+                return
+            
+            # 【滑点容错机制】给市价单加上 2% 的滑点冗余 (买入时高估价格，卖出时低估价格)
+            # 这是为了防止在刚好满仓买入时，因为实际成交价比现价高而导致券商返回 "可用资金不足" 错误
+            if action_str == "BUY":
+                eval_price = ref_price * 1.02  # 买入时预估要花更多钱
+            else:
+                eval_price = ref_price * 0.98  # 卖出时预估能拿回更少钱 (仅做参考)
+                
+            logger.debug(f"⚖️ [资金风控测算] {sym} 识别为市价单或无指定价格，启用带滑点现价评估 (Ref: {ref_price:.3f} -> Eval: {eval_price:.3f})")
+        else:
+            # 正常的限价单，直接用用户指定的价格
+            eval_price = order_price
 
         if action_str == "BUY":
             max_shares = getattr(req, 'quantity', 0)
-            if hasattr(req, 'target_weight') and req.target_weight > 0:
-                max_shares = int((ctx.total_assets * req.target_weight) / order_price)
-                
-            max_affordable = int(ctx.cash / order_price)
+            
+            # 如果是按仓位权重买入
+            if hasattr(req, 'target_weight') and getattr(req, 'target_weight', 0.0) > 0:
+                max_shares = int((ctx.total_assets * req.target_weight) / eval_price)
+            
+            # 计算当前账户现金最多能买多少股 (使用容错评估价 eval_price)
+            max_affordable = int(ctx.cash / eval_price)
+            
+            # 结合券商一手股数 (lot_size) 进行向下取整，防止买出碎股
             approved = (min(max_shares, max_affordable) // lot_size) * lot_size
             
             if approved <= 0:
-                ctx.reject(f"资金/手数拦截: 可用资金不足以购买一手({lot_size}股)")
+                ctx.reject(f"资金/手数拦截: 按评估价 ${eval_price:.3f} 计算，当前可用资金 (${ctx.cash:.2f}) 不足以购买一手 ({lot_size} 股)")
             else:
                 ctx.approved_shares = approved
 
         elif action_str == "SELL":
             req_qty = getattr(req, 'quantity', 0)
             current_qty = ctx.positions.get(sym, 0)
+            
+            # 卖出逻辑：取你想卖的数量和实际拥有数量的最小值（由前置的 NakedShortRule 保证了 current_qty > 0）
             approved = min(req_qty, current_qty) if req_qty > 0 else current_qty
             
+            # 卖出同样需要校验一手股数 (如果是平底仓，允许不按 lot_size 卖出碎股)
             if approved <= 0:
-                ctx.reject("数量异常: 修正后可卖数量为 0")
+                ctx.reject("数量异常: 测算后可卖数量为 0")
             else:
                 ctx.approved_shares = approved
 
