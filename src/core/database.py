@@ -303,6 +303,13 @@ class DatabaseManager:
                     
                     await db.execute("DROP TABLE old_trade_ledger")
                     logger.info("✅ trade_ledger 物理字段已成功升级为 REAL 类型，数据已完整对齐。")
+
+            # 🌟 修复 1：为旧表追加 28 日新增的 3 个遥测字段，防止 INSERT 抛出列数不匹配错误被静默吞噬
+            for col_def in ["disk_usage REAL DEFAULT 0.0", "active_tasks INTEGER DEFAULT 0", "uptime_sec REAL DEFAULT 0.0"]:
+                try:
+                    await db.execute(f"ALTER TABLE system_telemetry ADD COLUMN {col_def}")
+                except Exception:
+                    pass # 如果字段已存在，会安全跳过
         except sqlite3.OperationalError as e:
             # 捕捉表不存在的情况，跳过迁移，让后续的 CREATE TABLE 去处理
             if "no such table" in str(e).lower(): pass
@@ -719,7 +726,17 @@ class DatabaseManager:
                 ))
                 await db.commit()
             return True
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                # 兼容自举逻辑
+                import asyncio
+                asyncio.create_task(self.init_tables())
+            else:
+                logger.error(f"❌ 遥测数据落盘触发物理锁/语法错误: {e}", exc_info=True)
+            return False
         except Exception:
+            # 🌟 必须打印出来！不能裸用 return False
+            logger.error(f"❌ 遥测数据写入彻底失败: {e}", exc_info=True)
             return False
         
     async def insert_ai_token_usage(self, data: Dict[str, Any]) -> bool:

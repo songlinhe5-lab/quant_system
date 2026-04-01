@@ -29,10 +29,14 @@ class DataRecorder(BaseComponent):
     plugin_id = "DataRecorder"
     
     def on_init(self) -> None:
-        # 自动寻址挂载数据库
-        db_path = os.path.join(os.getcwd(), "data", "quant_system.db")
+        # 🌟 核心修复：必须退 4 层！从 __file__ 逐级向上 -> portfolio -> plugins -> src -> quant_system
+        project_root = Path(__file__).resolve().parent.parent.parent.parent
+        db_dir = project_root / "data"
+        db_dir.mkdir(parents=True, exist_ok=True)
+        
+        db_path = str(db_dir / "quant_system.db")
+        logger.info(f"📂 [数据挂载] DataRecorder 指向物理数据库: {db_path}")
         self.db_manager = DatabaseManager(db_path)
-        # 🌟 新增：用于桥接订单与 AI 信号的血缘映射缓存
         self._order_to_signal: Dict[str, str] = {}
 
     async def startup(self):
@@ -269,8 +273,10 @@ class DataRecorder(BaseComponent):
             
     async def on_order(self, event: OrderEvent):
         """🌟 新增：拦截订单生成事件，建立 order_id -> signal_id 的血缘映射"""
-        if event.event_id and event.signal_id:
-            self._order_to_signal[event.event_id] = event.signal_id
+        # 🌟 修复 2：向下兼容 KellyPositionSizer 发出的 source_signal_id，修复血缘断裂
+        signal_id = getattr(event, 'signal_id', None) or getattr(event, 'source_signal_id', None)
+        if event.event_id and signal_id:
+            self._order_to_signal[event.event_id] = signal_id
 
     # ==========================================
     # 🧾 记录真实成交凭证 (Stream)
@@ -330,7 +336,7 @@ class DataRecorder(BaseComponent):
         try:
             data = {
                 "timestamp": event.timestamp,
-                "source_plugin": event.source_plugin,
+                "source_plugin": getattr(event, 'source_plugin', 'Unknown'), # 🌟 安全回退防丢参
                 "model_name": event.model_name,
                 "prompt_tokens": event.prompt_tokens,
                 "completion_tokens": event.completion_tokens,
@@ -338,7 +344,7 @@ class DataRecorder(BaseComponent):
             }
             await self.db_manager.insert_ai_token_usage(data)
         except Exception as e:
-            logger.debug(f"落盘 Token 开销异常: {e}")
+            logger.error(f"❌ 落盘 Token 开销异常: {e}", exc_info=True) # 🌟 改为显式抛错，避免未来静默吞噬
             
     async def on_decision_pnl(self, event: DecisionPnLUpdateEvent):
         """🌟 接收 SettlementEngine 的心血结晶，异步存入物理数据库"""

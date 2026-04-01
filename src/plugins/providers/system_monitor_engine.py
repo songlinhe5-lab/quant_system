@@ -205,7 +205,11 @@ class SystemMonitorEngine(BaseComponent):
                     self.cpu_usage = psutil.cpu_percent(interval=None)
                     self.ram_usage = psutil.virtual_memory().percent
                     # 🌟 深度探测 1：抓取磁盘饱和度与进程存活时间
-                    self.disk_usage = psutil.disk_usage(os.path.abspath(os.sep)).percent
+                    # 🌟 修复：增加专门的 try-except 保护磁盘读取，防止拖垮整个遥测
+                    try:
+                        self.disk_usage = psutil.disk_usage(os.path.abspath(os.sep)).percent
+                    except Exception as disk_e:
+                        self.disk_usage = 0.0
                     self.uptime_sec = time.time() - self._start_time
                     
                 # 获取事件总线积压量，评估系统是否“便秘”
@@ -232,6 +236,7 @@ class SystemMonitorEngine(BaseComponent):
                 self.event_bus.publish(event)
                 
             except Exception as e:
-                logger.debug(f"遥测监控循环异常: {e}")
+                # 🚨 修复：必须使用 error 级别并打印堆栈，绝不能用 debug 掩耳盗铃！
+                logger.error(f"❌ 遥测监控循环致命异常: {e}", exc_info=True)
                 
             await asyncio.sleep(self.poll_interval)

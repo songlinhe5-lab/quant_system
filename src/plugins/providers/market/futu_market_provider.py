@@ -11,9 +11,8 @@ try:
 except ImportError:
     psutil = None
 
-from src.plugins.domain_events import SystemTelemetryEvent
 from src.core.component import BaseComponent
-from src.core.models import TickEvent, StockEntity, ProviderStatusEvent, ConnectionStatus
+from src.core.models import TickEvent, ProviderStatusEvent, ConnectionStatus
 from src.plugins.providers.market.parsers.hk_market_parser import HKMarketParser
 
 # 🌟 核心升级：引入全局门面单例 FutuClient
@@ -73,71 +72,14 @@ class FutuMarketProvider(BaseComponent):
         if not self._engine_task or self._engine_task.done():
             logger.info("⚙️ [Futu] 正在点火后台守护协程...")
             self._engine_task = asyncio.create_task(self._futu_streaming_engine())
-            
-        # 启动独立系统遥测引擎 (System Observability)
-        if not self._telemetry_task or self._telemetry_task.done():
-            self._telemetry_task = asyncio.create_task(self._telemetry_engine())
 
     async def shutdown(self):
         self.running = False
         if self._engine_task and not self._engine_task.done():
             self._engine_task.cancel()
-        if self._telemetry_task and not self._telemetry_task.done():
-            self._telemetry_task.cancel()
             
         logger.info("🔌 Futu 引擎已断开。")
         
-    # ==========================================
-    # 📡 系统遥测核心引擎 (System Observability)
-    # ==========================================
-    async def _telemetry_engine(self):
-        """硬件与网络系统遥测循环，驱动前端 Dashboard 大屏数据"""
-        logger.info("📊 [遥测] 系统级硬件与网络监控点火...")
-        
-        if not psutil:
-            logger.warning("⚠️ 未检测到 psutil 模块，部分资源数据 (CPU/RAM) 可能无法采集。")
-        else:
-            psutil.cpu_percent() 
-
-        while self.running:
-            try:
-                await asyncio.sleep(5) 
-                
-                cpu_usage = psutil.cpu_percent() if psutil else 0.0
-                ram_usage = psutil.virtual_memory().percent if psutil else 0.0
-                disk_use = psutil.disk_usage(os.path.abspath(os.sep)).percent if psutil else 0.0
-                
-                active_tasks_count = len(asyncio.all_tasks())
-                
-                q_size = 0
-                bus_any: Any = self.event_bus
-                try:
-                    target_queue = getattr(bus_any, 'queue', getattr(bus_any, '_queue', None))
-                    if target_queue and hasattr(target_queue, 'qsize'):
-                        q_size = target_queue.qsize()
-                except Exception:
-                    q_size = 0
-                    
-                self.event_bus.publish(SystemTelemetryEvent(
-                    timestamp=time.time(),
-                    source_plugin=self.plugin_id,
-                    cpu_percent=cpu_usage,
-                    ram_percent=ram_usage,
-                    net_latency_ms=self._max_net_latency * 1000,
-                    proc_latency_ms=self._max_proc_latency * 1000,
-                    queue_size=q_size,
-                    active_tasks=active_tasks_count,
-                    disk_usage=disk_use
-                ))
-                
-                self._max_net_latency = 0.0
-                self._max_proc_latency = 0.0
-                
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.debug(f"⚠️ 系统遥测引擎采样异常: {e}")
-    
     # ==========================================
     # 📚 合约基础信息懒加载 (Lot Size 持久化)
     # ==========================================

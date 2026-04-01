@@ -233,29 +233,40 @@ class FutuBroker(BaseComponent):
     async def startup(self) -> None:
         self.loop = asyncio.get_running_loop()
         
+        # 1. 立即订阅所有事件，确保在连接建立前不会丢失任何交易意图
+        self.event_bus.subscribe(OrderEvent, self._handle_order_event)
+        self.event_bus.subscribe(EODSyncRequestEvent, self.on_eod_sync)
+        self.event_bus.subscribe(CashFlowSyncRequestEvent, self.on_cashflow_sync_request)
+        self.event_bus.subscribe(TradingLimitQueryRequestEvent, self.on_trading_limit_query)
+        self.event_bus.subscribe(MarginRatioSyncRequestEvent, self.on_margin_ratio_query)
+        self.event_bus.subscribe(CancelOrderEvent, self._handle_cancel_order)
+        
+        # 2. 将耗时的网络连接和初始化操作放入后台任务，让 startup() 瞬间返回
+        asyncio.create_task(self._background_connect_and_sync())
+        
+        logger.info("🟢 富途券商通道已启动，正在后台异步建立物理连接...")
+
+    async def _background_connect_and_sync(self):
+        """
+        后台执行的连接与同步任务，不阻塞主启动流程。
+        """
         try:
-            await asyncio.to_thread(self._init_futu_contexts)
+            # 🌟 为阻塞的物理连接操作增加 15 秒超时熔断
+            await asyncio.wait_for(
+                asyncio.to_thread(self._init_futu_contexts),
+                timeout=15.0
+            )
             
-            # 🌟 基础订阅
-            self.event_bus.subscribe(OrderEvent, self._handle_order_event)
-            self.event_bus.subscribe(EODSyncRequestEvent, self.on_eod_sync)
-            
-            # 🌟 V6.5 财务与风控协议订阅
-            self.event_bus.subscribe(CashFlowSyncRequestEvent, self.on_cashflow_sync_request)
-            self.event_bus.subscribe(TradingLimitQueryRequestEvent, self.on_trading_limit_query)
-            self.event_bus.subscribe(MarginRatioSyncRequestEvent, self.on_margin_ratio_query)
-            self.event_bus.subscribe(CancelOrderEvent, self._handle_cancel_order)
-            
-            # 👇 🌟 新增一个内存字典，用于记录订单血缘
             self.order_signal_map = {} 
+            logger.info("✅ 富途多市场券商通道物理连接就绪！")
             
-            logger.info("🟢 富途多市场券商通道就绪！")
+            # 启动后延迟同步
+            await self._initial_sync_delay()
             
-            asyncio.create_task(self._initial_sync_delay())
-            
+        except asyncio.TimeoutError:
+            logger.error("❌ [FutuBroker 启动熔断] 连接 FutuOpenD 超时 (15s)，请检查 OpenD 是否已启动或网络通畅。")
         except Exception as e:
-            logger.error(f"❌ 富途启动失败: {e}")
-            raise
+            logger.error(f"❌ 富途后台连接与同步失败: {e}", exc_info=True)
     
     async def shutdown(self):
         for h in self._timers:

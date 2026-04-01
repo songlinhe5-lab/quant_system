@@ -58,7 +58,6 @@ class PluginRegistry:
         if getattr(self.context, 'clock', None) is None:
             logger.critical("🚨 致命错误：系统上下文中未找到有效的时钟组件 (IClock)，点火中止！")
             raise RuntimeError("Missing IClock component in SystemContext")
-            
         for plugin in self.plugins.values():
             if hasattr(plugin, "startup"):
                 await plugin.startup()
