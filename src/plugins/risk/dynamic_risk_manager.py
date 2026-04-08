@@ -190,6 +190,12 @@ class DynamicRiskManager(BaseComponent):
         current_price = event.entity.price
         if current_price <= 0: return
         
+        # 兜底校验：如果检测到实际已无持仓，主动解除状态，防止幽灵止损
+        port = self._get_portfolio()
+        if port and port.get_global_symbol_qty(symbol) <= 0:
+            del self.active_states[symbol]
+            return
+            
         state = self.active_states[symbol]
         
         # 1. 更新单向棘轮最高价 (只上不下)
@@ -249,12 +255,14 @@ class DynamicRiskManager(BaseComponent):
         self.event_bus.publish(sig)
 
     async def _execute_liquidation(self, symbol: str, price: float, reason: str):
+        if symbol in self.active_states:
+            del self.active_states[symbol]
+            
         port = self._get_portfolio()
         if not port: return
         qty = port.get_global_symbol_qty(symbol)
         if qty <= 0: return
 
-        del self.active_states[symbol]
         now = self.context.now_ts
         
         # 1. 优先发送市价强平指令，斩断物理敞口
