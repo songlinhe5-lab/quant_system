@@ -30,6 +30,7 @@ class PositionRiskState:
     bars_held: int = 0      
     break_even_activated: bool = False  
     scale_out_activated: bool = False   # 🌟 Phase 4: 阶梯锁润标记
+    is_liquidating: bool = False        # 🌟 修复: 标记清仓中，防止重复触发
 
 class DynamicRiskManager(BaseComponent):
     """
@@ -78,6 +79,7 @@ class DynamicRiskManager(BaseComponent):
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute("PRAGMA journal_mode=WAL;")
+                await db.execute("PRAGMA foreign_keys=ON;")
                 await db.execute("PRAGMA synchronous=NORMAL;")
                 await db.execute('''CREATE TABLE IF NOT EXISTS dynamic_risk_state
                                 (key TEXT PRIMARY KEY, value TEXT)''')

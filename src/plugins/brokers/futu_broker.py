@@ -37,8 +37,7 @@ from src.plugins.domain_events import (
     MarginRatioSyncRequestEvent,
     CashFlowSyncEvent,
     TradingLimitSyncEvent,
-    MarginRatioSyncEvent,
-    ValidAccountsSyncEvent
+    MarginRatioSyncEvent
 )
 from src.core.component import BaseComponent
 from src.core.models import (
@@ -566,7 +565,6 @@ class FutuBroker(BaseComponent):
         if not self.trd_ctxs: 
             return
 
-        all_valid_acc_ids = set()
         market_specific_ids = {}
         
         for market, ctx in self.trd_ctxs.items():
@@ -578,14 +576,6 @@ class FutuBroker(BaseComponent):
             if market_acc_ids:
                 logger.info(f"🔍 [{market}] 发现 {len(market_acc_ids)} 个有效账户 ID: {market_acc_ids}")
                 market_specific_ids[market] = market_acc_ids
-                all_valid_acc_ids.update(market_acc_ids)
-
-        # 🚨 核心架构升级：合并所有市场的有效账户后，一次性广播最终的存活名单！
-        if all_valid_acc_ids:
-            self._safe_publish(ValidAccountsSyncEvent(
-                valid_account_ids=list(all_valid_acc_ids),
-                broker_name=self.plugin_id
-            ))
 
         for market, acc_ids in market_specific_ids.items():
             ctx = self.trd_ctxs[market]
@@ -637,7 +627,9 @@ class FutuBroker(BaseComponent):
                         if not data_pos.empty:
                             for _, prow in data_pos.iterrows():
                                 qty = int(safe_float(prow.get('qty')))
-                                if qty <= 0: continue
+                                # 🌟 核心防线解除：只拦截绝对平仓状态（0），完美放行多头（+）与空头（-）
+                                if qty == 0:
+                                    continue
                                     
                                 pos_item = {
                                     "symbol": str(prow.get('code', '')),

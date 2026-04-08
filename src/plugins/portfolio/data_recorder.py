@@ -13,7 +13,7 @@ from src.core.models import (
 
 # 🌟 业务领域事件：微服务 RPC 通信
 from src.plugins.domain_events import (
-    AITokenUsageEvent, CashFlowSyncEvent, DecisionPnLUpdateEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent, ValidAccountsSyncEvent  
+    AITokenUsageEvent, CashFlowSyncEvent, DecisionPnLUpdateEvent, MarginRatioSyncEvent, MemoryQueryRequestEvent, MemoryQueryResponseEvent, NewsEvent, PortfolioSnapshotEvent, SystemTelemetryEvent, TradingLimitSyncEvent  
 )
 
 from src.core.database import DatabaseManager
@@ -66,8 +66,6 @@ class DataRecorder(BaseComponent):
         self.event_bus.subscribe(CashFlowSyncEvent, self.on_cashflow_sync)
         self.event_bus.subscribe(TradingLimitSyncEvent, self.on_trading_limit_sync)
         self.event_bus.subscribe(MarginRatioSyncEvent, self.on_margin_ratio_sync)
-        # 🌟 监听有效账户快照事件，用于清理幽灵残留
-        self.event_bus.subscribe(ValidAccountsSyncEvent, self.on_valid_accounts_sync)
         logger.info("💽 数据刻录机 (DataRecorder v3.0) 已点火！全事件驱动读写分离管道已就绪。")
 
     async def shutdown(self):
@@ -94,7 +92,6 @@ class DataRecorder(BaseComponent):
         self.event_bus.unsubscribe(CashFlowSyncEvent, self.on_cashflow_sync)
         self.event_bus.unsubscribe(TradingLimitSyncEvent, self.on_trading_limit_sync)
         self.event_bus.unsubscribe(MarginRatioSyncEvent, self.on_margin_ratio_sync)
-        self.event_bus.unsubscribe(ValidAccountsSyncEvent, self.on_valid_accounts_sync)
         logger.info("💽 数据刻录机已安全脱钩。")
         
     async def on_news(self, event: NewsEvent):
@@ -379,21 +376,3 @@ class DataRecorder(BaseComponent):
             await self.db_manager.upsert_stock_margin_rates(event.rates)
         except Exception as e:
             logger.error(f"落盘融券风控数据异常: {e}")
-
-    # 🌟 新增事件处理器
-    async def on_valid_accounts_sync(self, event: ValidAccountsSyncEvent):
-        """
-        拦截存活账户快照，调用底层物理管家执行幽灵账号猎杀！
-        """
-        try:
-            if not event.valid_account_ids:
-                logger.warning(f"⚠️ 收到来自 {event.broker_name} 的空账号名单，跳过清理以防误杀全库。")
-                return
-                
-            logger.debug(f"🧹 [数据刻录机] 收到有效账号名单 {event.valid_account_ids}，开始物理核对...")
-            
-            # 呼叫底层的 DatabaseManager 执行真正的 SQL 物理删除
-            await self.db_manager.cleanup_ghost_accounts(event.valid_account_ids)
-            
-        except Exception as e:
-            logger.error(f"❌ [数据刻录机] 幽灵账号清理任务崩溃: {e}", exc_info=True)

@@ -62,6 +62,7 @@ class ComplianceRuleEngine:
         try:
             async with aiosqlite.connect(self.db_path, timeout=15.0) as db:
                 await db.execute("PRAGMA journal_mode=WAL;")
+                await db.execute("PRAGMA foreign_keys=ON;")
                 await db.execute('''CREATE TABLE IF NOT EXISTS compliance_state
                                 (key TEXT PRIMARY KEY, value TEXT)''')
                 await db.commit()
