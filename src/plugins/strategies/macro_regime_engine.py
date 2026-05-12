@@ -79,7 +79,7 @@ class MacroRegimeEngine(BaseComponent):
         self.check_interval = float(config.get("check_interval", 60.0))
         
         # 指标设定
-        self.macro_symbols = ["US.SPY", "US.^VIX"]
+        self.macro_symbols = ["US.SPY", "US.^VIX", "US.UUP"]
         self.current_regime = "MACRO_TRANSITION"
         
         # 引擎专属特征提取器 (独立窗口，不污染交易策略)
@@ -197,8 +197,8 @@ class MacroRegimeEngine(BaseComponent):
                         proposed = await evaluator.evaluate(
                             self.current_regime, self.latest_features, self.context.now_ts
                         )
-                        # 如果评估器提出一个不同于当前气候的状态
-                        if proposed and proposed != self.current_regime:
+                        # 🌟 核心修复点：如果是冷启动首帧(not is_init)，无视状态是否变化，强制接纳提案并广播！
+                        if proposed and (not is_init or proposed != self.current_regime):
                             current_proposal = proposed
                             winning_evaluator = evaluator.name
                             break 

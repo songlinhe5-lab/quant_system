@@ -191,7 +191,7 @@ class KellyPositionSizer(BaseComponent):
         """封装并下发最终订单请求"""
         order_req = OrderRequestEvent(
             timestamp=self.context.now_ts,
-            source_plugin="KellyPositionSizer",
+            source_plugin=self.plugin_id,
             symbol=signal_event.symbol,
             action=signal_event.action,
             target_weight=0.0, 

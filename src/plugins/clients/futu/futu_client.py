@@ -71,6 +71,10 @@ class FutuClient:
         """代理：获取 LV2 经纪队列"""
         return self.lv2.get_broker_queue(symbol)
 
+    def get_stock_filter(self, market, filter_list, plate_code=None, begin=0, num=200) -> tuple:
+        """代理：条件选股"""
+        return self.lv2.get_stock_filter(market, filter_list, plate_code, begin, num)
+
     @property
     def is_connected(self) -> bool:
         """代理：暴露连接状态"""

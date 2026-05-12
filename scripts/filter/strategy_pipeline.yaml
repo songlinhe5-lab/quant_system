@@ -1,0 +1,37 @@
+strategy_name: "NASDAQ_BigTech_Alpha_Ranking"
+
+# ==========================================
+# 📌 公共基础筛选池 (YAML Anchor 锚点复用)
+# ==========================================
+nasdaq_large_cap: &base_filter
+  Exchange: "NASDAQ"                     # 限定交易所：纳斯达克
+  Market Cap.: "+Large (over $10bln)"    # 限定市值：百亿以上大盘蓝筹
+
+# ==========================================
+# 🏭 纳斯达克三大核心科技相关板块
+# ==========================================
+sectors:
+  # 1. 纯科技股 (硬核科技/半导体/软件)
+  Technology:
+    filters:
+      <<: *base_filter
+      Sector: "Technology"
+      P/E: "Profitable (>0)"                 # 必须盈利
+    scoring_strategy: "technology_strategy"  # 注重 PEG、ROE、Operating Margin
+
+  # 2. 通信服务 (数字广告/流媒体/社交网络，如 Meta, Alphabet, Netflix)
+  Communication_Services:
+    filters:
+      <<: *base_filter
+      Sector: "Communication Services"
+      P/E: "Profitable (>0)"
+    scoring_strategy: "technology_strategy"  # 商业模式同属轻资产高毛利，完美复用科技股打分器
+
+  # 3. 可选消费 (电商/电动车/零售，如 Amazon, Tesla)
+  Consumer_Cyclical:
+    filters:
+      <<: *base_filter
+      Sector: "Consumer Cyclical"
+      Price/Free Cash Flow: "Under 50"       # 【专属底线】重资产需具备正向或健康的自由现金流
+      Sales growthpast 5 years: "Positive (>0%)" # 【专属底线】必须具备营收扩张能力
+    scoring_strategy: "cyclical_growth_strategy" # 将交由 Python 逻辑层专属处理

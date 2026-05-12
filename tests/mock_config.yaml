@@ -1,0 +1,9 @@
+strategy_name: mock_strategy
+monthly:
+  signal: mock_signal
+  filters:
+    mock_filter: mock_value
+daily:
+  signal: daily_signal
+  filters:
+    daily_filter: daily_value

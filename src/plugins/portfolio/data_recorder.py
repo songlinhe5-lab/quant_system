@@ -3,7 +3,7 @@ import json
 import logging
 from pathlib import Path
 import time
-from typing import Dict
+from typing import Dict, List, Optional
 from src.core.component import BaseComponent
 
 # 🌟 核心引擎事件：底层的绝对真理与物理状态
@@ -93,6 +93,50 @@ class DataRecorder(BaseComponent):
         self.event_bus.unsubscribe(TradingLimitSyncEvent, self.on_trading_limit_sync)
         self.event_bus.unsubscribe(MarginRatioSyncEvent, self.on_margin_ratio_sync)
         logger.info("💽 数据刻录机已安全脱钩。")
+        
+    # ==========================================
+    # 🏦 券商外围接口 (外部状态提取) - 核心补齐
+    # ==========================================
+    async def get_positions(self) -> List[str]:
+        """
+        【本地账本提取】直接从底层 SQLite 获取真实持仓 (异步协程)
+        不再依赖 Broker API 网络请求，基于事件总线同步机制实现读写分离的毫秒级查询。
+        """
+        try:
+            # 查询当前持仓中 数量不为0（包含做多与做空）的所有去重标的
+            query = "SELECT DISTINCT symbol FROM account_positions WHERE qty != 0"
+            res = await self.db_manager.fetch_all(query)
+            
+            # 从查询结果列表中解包符号
+            positions = [row['symbol'] for row in res] if res else []
+            
+            logger.debug(f"📊 成功从本地账本拉取最新持仓雷达: {positions}")
+            return positions
+            
+        except Exception as e:
+            logger.error(f"🚨 请求本地持仓发生致命异常: {e}", exc_info=True)
+            return []
+
+    # ==========================================
+    # 💾 SQLite 内部数据库接口 (RPC 读取层)
+    # ==========================================
+    async def get_today_screened_targets(self, top_n: int = 3, market: Optional[str] = None) -> List[str]:
+        """
+        【极速异步读取】获取今日量化盘前引擎筛选出的 Top 猎物
+        由于底层采用了 aiosqlite，此方法必须是 async 的，防止阻塞主 EventLoop！
+        支持通过 market 参数（如 "US" 或 "HK"）隔离提取，防止多市场排行串台。
+        """
+        # 使用 SystemContext 提供的统一时钟 (支持回测引擎的虚拟时间)
+        today_str = self.context.now.strftime('%Y-%m-%d')
+        
+        # 委托给数据库 DAO 对象处理，将 market 穿透传递
+        target_tickers = await self.db_manager.fetch_today_screened_targets(today_str, top_n, market)
+        
+        if not target_tickers:
+            market_label = market if market else "ALL"
+            logger.warning(f"⚠️ 数据库中未找到 [{today_str}] 市场 [{market_label}] 的盘前打分结果。可能是周末停盘或 ETL 任务失败。")
+            
+        return target_tickers
         
     async def on_news(self, event: NewsEvent):
         try:

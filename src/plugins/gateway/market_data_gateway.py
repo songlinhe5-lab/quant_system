@@ -25,6 +25,7 @@ class MarketDataGateway(BaseComponent):
     1. K线行情流 (Tick/Price): 主备容灾互斥路由 (例如 Futu 崩了切 YFinance)。
     2. 🌟 突发情报流 (News/NLP): 全域广播路由 (发现新闻泵即派发任务)。
     3. 🌟 历史预热物理锁：严格管控底层券商的数据流，只有预热完毕的标的才允许接入实盘 Tick！
+    4. 🌟 宏观与微观的物理分流阀：确保指数/ETF只走兜底专线，绝不污染实盘通道！
     """
     def on_init(self) -> None:
         self.streaming_providers: Dict[str, IStreamingProvider] = {}
@@ -36,6 +37,9 @@ class MarketDataGateway(BaseComponent):
         # ---------------------------------------------------
         # 记录全系统希望监听的所有标的
         self.active_symbols: Set[str] = set()
+        
+        # 🌟 核心新增：记录全系统希望监听的宏观基准 (指数/宏观ETF/连续期货)
+        self.macro_symbols: Set[str] = set()
         
         # 记录各节点实时健康状态
         self.provider_statuses: Dict[str, ConnectionStatus] = {}
@@ -181,20 +185,40 @@ class MarketDataGateway(BaseComponent):
             logger.info("✨ [动态扩军] 探测到新编入列的数据源节点，矩阵已更新。")
             
         """外部系统申请监控新标的"""
-        logger.info(f"🚦 [网关路由] 接收实盘监控清单: {event.symbols}")
-        self.active_symbols.update(event.symbols)
+        logger.info(f"🚦 [网关路由] 接收实盘监控请求: {event.symbols}")
         
-        # 🌟 核心新增：初始化所有新标的的预热状态为 False
+        trading_symbols = []
+        macro_symbols = []
+        
+        # 🛡️ 核心改造：物理分流阀 (Routing Splitter)
+        for sym in event.symbols:
+            # 🌟 识别宏观基准：包含 ^ (指数), = (期货), 或指定的宏观平替 ETF (SPY, UUP, QQQ)
+            if "^" in sym or "=" in sym or sym.endswith("SPY") or sym.endswith("UUP") or sym.endswith("QQQ"):
+                macro_symbols.append(sym)
+            else:
+                trading_symbols.append(sym)
+
+        # 🌟 历史预热状态：所有标的（无论宏观还是微观）都需要历史 K 线，统一初始化
         for sym in event.symbols:
             if sym not in self._history_warmed_up:
                 self._history_warmed_up[sym] = False
+
+        if macro_symbols:
+            logger.info(f"🛡️ [网关分流] 拦截到宏观基准标的 {macro_symbols}，直接导入特权专线。")
+            self.macro_symbols.update(macro_symbols)
+            
+        if trading_symbols:
+            # 仅将纯正的交易标的并入活跃池，供底层负载均衡
+            self.active_symbols.update(trading_symbols)
         
         # 触发一次全盘流量再平衡
         await self._rebalance_routing()
 
-        # 资讯源采取全量广播，不需要高可用备机逻辑
-        for provider in self.news_providers.values():
-            asyncio.create_task(provider.subscribe_news(list(event.symbols)))
+        # 📰 资讯源采取全量广播，且坚决物理切断对宏观指数的订阅！
+        if trading_symbols:
+            for provider_name, provider in self.news_providers.items():
+                logger.debug(f"📰 [新闻分发] 向 {provider_name} 投递纯交易标的: {trading_symbols}")
+                asyncio.create_task(provider.subscribe_news(list(trading_symbols)))
 
     async def on_provider_status(self, event: ProviderStatusEvent):
         """底层引擎心跳监控，触发动态容灾/抢占"""
@@ -281,6 +305,15 @@ class MarketDataGateway(BaseComponent):
             
             if not assigned:
                 logger.error(f"❌ [路由黑洞] 标的 {symbol} 的所有备选数据源 (如 {priority_list}) 均已阵亡，进入盲飞区！")
+                
+        # 🌟 核心防线强插：将【宏观基准】特权绑定给 YFinance，绝不允许分配给 Finnhub/Futu
+        if self.macro_symbols:
+            yf_name = "YFinanceMarketProvider"
+            if yf_name in new_allocations:
+                new_allocations[yf_name].update(self.macro_symbols)
+            else:
+                logger.error(f"❌ [路由黑洞] YFinanceMarketProvider 未挂载！宏观基准 {self.macro_symbols} 无法获取实盘行情！")
+
 
         # 2. 对比差异，执行兵力调拨
         for p_name, provider in self.streaming_providers.items():

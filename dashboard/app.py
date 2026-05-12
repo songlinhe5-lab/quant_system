@@ -19,8 +19,8 @@ HKD_TO_USD_RATE = 7.8  # 港币兑美元固定汇率换算
 
 # 🌟 全局统一 Token 计费标准 (USD / 1M tokens)
 GLOBAL_PRICING_RATES = {
-    "deepseek-chat": {"in": 0.14, "out": 0.28},
-    "deepseek-reasoner": {"in": 0.55, "out": 2.19},
+    "deepseek-v4-flash": {"in": 0.14, "out": 0.28},
+    "deepseek-v4-pro": {"in": 0.55, "out": 2.19},
     "gemini-3.1-flash-lite-preview": {"in": 0.075, "out": 0.30},
     "gemini-1.5-flash": {"in": 0.075, "out": 0.30},
     "gemini-embedding-001": {"in": 0.01, "out": 0.0},

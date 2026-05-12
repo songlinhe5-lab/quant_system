@@ -46,7 +46,7 @@ class FinnhubNewsProvider(BaseComponent):
         # 挂载翻译引擎大模型凭证 (Gemini 优先，DeepSeek 兜底)
         self.gemini_api_key = os.getenv("TRANSLATE_GEMINI_API_KEY", "")
         self.llm_api_key = os.getenv("DEEPSEEK_API_KEY", "")
-        self.llm_model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+        self.llm_model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
         self.llm_api_url = "https://api.deepseek.com/chat/completions"
         
         project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
@@ -110,7 +110,10 @@ class FinnhubNewsProvider(BaseComponent):
             if s.startswith("US.") 
             and not s.endswith("SPY") 
             and not s.endswith("QQQ") 
-            and "^" not in s
+            and not s.endswith("UUP")  # 🌟 拦截我们刚引入的美元指数 ETF 平替
+            and "^" not in s           # 拦截 VIX 等纯指数
+            and "=" not in s           # 拦截 DX=F 等连续期货合约
+            and "-" not in s           # 拦截可能包含横杠的外汇或特殊标的
         ]
         
         if not us_symbols: return
@@ -170,7 +173,7 @@ class FinnhubNewsProvider(BaseComponent):
         if self.llm_api_key:
             headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
             ds_payload = {
-                "model": "deepseek-chat",
+                "model": "deepseek-v4-flash",
                 "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_text}],
                 "temperature": 0.1,
                 "response_format": {"type": "json_object"} 
@@ -186,7 +189,7 @@ class FinnhubNewsProvider(BaseComponent):
                         if prompt_tokens > 0 or completion_tokens > 0:
                             self.event_bus.publish(AITokenUsageEvent(
                                 timestamp=self.context.now_ts, source_plugin=self.plugin_id,
-                                model_name="deepseek-chat", prompt_tokens=prompt_tokens,
+                                model_name="deepseek-v4-flash", prompt_tokens=prompt_tokens,
                                 completion_tokens=completion_tokens, total_tokens=prompt_tokens+completion_tokens
                             ))
                             
@@ -229,7 +232,7 @@ class FinnhubNewsProvider(BaseComponent):
         if self.llm_api_key:
             headers = {"Authorization": f"Bearer {self.llm_api_key}", "Content-Type": "application/json"}
             ds_payload = {
-                "model": "deepseek-chat",
+                "model": "deepseek-v4-flash",
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": text}
@@ -349,7 +352,7 @@ class FinnhubNewsProvider(BaseComponent):
                 # 提取系统大模型客户端（传给过滤器备用）
                 llm_client = None
                 if hasattr(self.context, 'llm_clients'):
-                    # 优先用快而便宜的模型，例如 deepseek-chat 或 gemini-flash
+                    # 优先用快而便宜的模型，例如 deepseek-v4-flash 或 gemini-flash
                     llm_client = self.context.llm_clients.get("deepseek") or self.context.llm_clients.get("gemini")
 
                 if not self.subscribed_symbols:

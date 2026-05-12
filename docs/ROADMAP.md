@@ -112,6 +112,13 @@
   - 痛点：单做多头现货，夏普比率存在物理极限，无法抵抗系统性大跌。
   - 演进：接入期权链数据与希腊字母计算引擎。当重仓现货时，自动买入对应比例 Put Option 进行 Delta 中性对冲，实现稳取 Alpha 的绝对防弹衣。
   - [ ] 实现 Options_Sizer：在高胜率信号下，自动执行“期权替代正股”策略，榨取 Gamma 收益。
+- [ ] 6.7 接入 Microsoft Qlib 深度学习量化框架 (Microsoft Qlib Integration)
+  - 痛点：目前系统缺乏系统性的海量因子挖掘与端到端深度学习模型（如 LightGBM, Transformer 等）的标准化训练管线。
+  - 演进：引入 Qlib 作为因子计算与模型预训练底层引擎，与现有 EventBus 和微内核架构融合，实现“Alpha 挖掘 - 模型预测 - 信号生成”的全链路打通。
+  - [ ] Qlib 基础数据转换适配器 (Data Adapter)：在系统中构建转换组件，将本地 SQLite 或 CSV 历史数据自动化转存为 Qlib 的高性能二进制数据格式 (`.bin`)，支持日线与分钟级数据。
+  - [ ] 截面因子库与特征工程 (Feature/Alpha Engineering)：利用 Qlib 的 `DataHandler` 和 `ExpressionOps`，规模化计算并体系化管理标准 Alpha 因子集（如 Alpha158、Alpha360 等），替代原有的零散因子。
+  - [ ] AI 模型离线训练管线 (Offline Training Pipeline)：打通 Qlib 内置的机器学习/深度学习模型（如 LightGBM, GRU, ALSTM），构建完整的“模型定义 -> 数据切分 -> 离线训练 -> 回测评估”工作流。
+  - [ ] 实盘推理与信号网关 (Real-time Inference Gateway)：开发专属 Agent 或 Provider，支持盘中实时接收截面 Tick/Bar 快照灌入 Qlib，在线拉取模型并输出预测打分 (Prediction Score)，无缝转换为系统的 `SignalEvent` 下发至执行层。
 
 🔬 第七阶段：高保真回测平行宇宙 (High-Fidelity Backtest Engine)
 目标：在沙盒中以 10000 倍速重演历史，保证 0 未来函数与极其苛刻的真实环境拟真。

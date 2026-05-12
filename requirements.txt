@@ -15,6 +15,11 @@ websockets
 
 akshare
 
+# FastAPI Web网关与测试
+fastapi
+uvicorn
+httpx
+
 # 可视化
 matplotlib 
 pandas
@@ -35,3 +40,8 @@ psutil
 # 交易所接口库
 ccxt
 pandas_ta
+
+httpx
+
+# 筛选器数据源
+finvizfinance

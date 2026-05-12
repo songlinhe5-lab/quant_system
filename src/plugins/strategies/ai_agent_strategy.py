@@ -1,4 +1,5 @@
 from collections import deque
+import inspect
 import logging
 import json
 import os
@@ -7,11 +8,9 @@ from pathlib import Path
 from datetime import datetime
 import aiohttp
 import yfinance as yf
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 
 import pandas as pd
-
-from src.plugins.strategies.ouroboros_loop import OuroborosEngine
 from src.plugins.portfolio.allocator import KellyAllocator
 from src.plugins.risk.compliance_engine import ComplianceRuleEngine
 from src.core.utils import format_to_yf_symbol
@@ -57,7 +56,16 @@ class AIAgentStrategy(BaseComponent):
     plugin_id = "AIAgentStrategy"
     
     def on_init(self) -> None:
-        self.watch_list: List[str] = self.context.config.get("system", {}).get("watch_list", ["HK.00700", "HK.03690", "HK.00772"])
+        """
+        同步装配期：仅做静态配置读取与组件声明。
+        严禁在此处调用任何 await 或数据库 I/O 逻辑。
+        """
+        # ==========================================
+        # 1. 读取 Config 静态配置 (仅暂存，不查库)
+        # ==========================================
+        self.base_watch_list = self.context.config.get("system", {}).get("watch_list", [])
+        self.watch_list: List[str] = []  # 延后至 startup 阶段填充
+        
         strategy_config = self.context.config.get("plugin_configs", {}).get("AIAgentStrategy", {})
         
         self.language = strategy_config.get("language", "zh")
@@ -65,26 +73,21 @@ class AIAgentStrategy(BaseComponent):
         self.preferred_provider = strategy_config.get("llm_provider", "deepseek")
         
         self.max_position_limit = strategy_config.get("max_position_limit", 100)
-        
-        # 🌟 核心卸载：剔除大量的 last_time 字典，委托给合规引擎统一管理
         self.compliance_engine = ComplianceRuleEngine(strategy_config)
         
         self.session: Optional[aiohttp.ClientSession] = None
         self.feature_engine = FeatureEngine(max_window=20)
-        self.latest_features: Dict[str, dict] = {sym: {} for sym in self.watch_list}
-        self.is_thinking: Dict[str, bool] = {sym: False for sym in self.watch_list}
         
-        self.news_sentiment_memory: Dict[str, deque] = {sym: deque(maxlen=50) for sym in self.watch_list}
-        self.news_buffer: Dict[str, deque] = {sym: deque(maxlen=20) for sym in self.watch_list}
-        self.last_news_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
+        # 🌟 这些字典必须先声明为空，等 watch_list 确定后再初始化
+        self.latest_features: Dict[str, dict] = {}
+        self.is_thinking: Dict[str, bool] = {}
+        self.news_sentiment_memory: Dict[str, deque] = {}
+        self.news_buffer: Dict[str, deque] = {}
+        self.last_news_time: Dict[str, float] = {}
+        self.last_feature_calc_time: Dict[str, float] = {}
+        self._history_ready: Dict[str, bool] = {}
         
-        # 🌟 新增：特征计算节流阀时钟，默认 10 秒算一次
-        self.last_feature_calc_time: Dict[str, float] = {sym: 0.0 for sym in self.watch_list}
         self.feature_calc_interval = strategy_config.get("feature_calc_interval", 10.0)
-        
-        # 🌟 终极防线：只有在 这里 == True 的标的，才允许处理 Tick！
-        self._history_ready: Dict[str, bool] = {sym: False for sym in self.watch_list}
-        
         self.macro_regime = "MACRO_TRANSITION" 
         self._macro_ready = False 
         self.is_running = False
@@ -94,9 +97,9 @@ class AIAgentStrategy(BaseComponent):
         self._register_tools()
         self.agents = self._init_agents()
         
-        # 🌟 ================= 以下为本次核心修改区域 ================= 🌟
-        
-        # 1. 动态获取物理数据库路径 (兼容相对路径执行)
+        # ==========================================
+        # 2. 动态获取物理数据库路径 (兼容相对路径执行)
+        # ==========================================
         project_root = Path(__file__).resolve().parent.parent.parent.parent
         db_path = os.path.join(project_root, "data", "quant_system.db")
         if not os.path.exists(db_path):
@@ -113,9 +116,61 @@ class AIAgentStrategy(BaseComponent):
         # 4. 🌟 权力交接：将权重控制器注射给 Swarm 调度器
         self.swarm_coordinator = SwarmCoordinator(self.agents, self.tool_registry, self.weight_controller)
         
-        # 🌟 ========================================================= 🌟
-        # 🌟 Phase 3: 实例化全局凯利资金调度器 (单股最高上限限制为总资产 25%)
+        # 🌟 Phase 3: 实例化全局凯利资金调度器
         self.portfolio_allocator = KellyAllocator(default_win_loss_ratio=1.5, max_position_weight=0.25)
+
+    async def _build_dynamic_decision_pool(self):
+        """
+        🌟 异步装载期：安全访问数据库，构建攻防一体的动态决策池
+        """
+        watch_set: Set[str] = set()
+        
+        # 1. 灌入静态配置
+        for ticker in self.base_watch_list:
+            norm_ticker = self._normalize_ticker(ticker)
+            if norm_ticker: watch_set.add(norm_ticker)
+            
+        data_recorder = self.context.get_component("DataRecorder")
+        if not data_recorder:
+            logger.error("🚨 致命异常: 未能在上下文中找到 DataRecorder，系统将仅监控静态标的！")
+        else:
+            # 2. 灌入真实持仓 (防守池)
+            try:
+                # 兼容返回 Dict 或 Str 的情况
+                holdings = await data_recorder.get_positions() if inspect.iscoroutinefunction(data_recorder.get_positions) else data_recorder.get_positions()
+                for pos in holdings:
+                    sym = pos.get('symbol') if isinstance(pos, dict) else pos
+                    if sym:
+                        norm_ticker = self._normalize_ticker(sym)
+                        if norm_ticker: watch_set.add(norm_ticker)
+                logger.info(f"🏦 [构建标的池] 已融合当前真实持仓。")
+            except Exception as e:
+                logger.error(f"🚨 读取持仓股票失败: {e}", exc_info=True)
+
+            # 3. 灌入量化海选池 (进攻池)
+            try:
+                # 兼容返回 Dict 或 Str 的情况
+                filtered_targets = await data_recorder.get_today_screened_targets(top_n=3) if inspect.iscoroutinefunction(data_recorder.get_today_screened_targets) else data_recorder.get_today_screened_targets(top_n=3)
+                for target in filtered_targets:
+                    sym = target.get('symbol') if isinstance(target, dict) else target
+                    if sym:
+                        norm_ticker = self._normalize_ticker(sym)
+                        if norm_ticker: watch_set.add(norm_ticker)
+                logger.info(f"🎯 [构建标的池] 已融合今日量化筛选目标。")
+            except Exception as e:
+                logger.error(f"🚨 读取过滤股票失败: {e}", exc_info=True)
+
+        self.watch_list = sorted(list(watch_set))
+        logger.info(f"✅ 动态决策池装载完成！最终接管标的: {self.watch_list}")
+
+        # 4. 根据最新的 watch_list 初始化所有内存状态字典
+        self.latest_features = {sym: {} for sym in self.watch_list}
+        self.is_thinking = {sym: False for sym in self.watch_list}
+        self.news_sentiment_memory = {sym: deque(maxlen=50) for sym in self.watch_list}
+        self.news_buffer = {sym: deque(maxlen=20) for sym in self.watch_list}
+        self.last_news_time = {sym: 0.0 for sym in self.watch_list}
+        self.last_feature_calc_time = {sym: 0.0 for sym in self.watch_list}
+        self._history_ready = {sym: False for sym in self.watch_list}
 
     def _register_tools(self):
         tools = [
@@ -151,7 +206,10 @@ class AIAgentStrategy(BaseComponent):
     async def startup(self) -> None:
         self.is_running = True
         self.session = aiohttp.ClientSession()
-        
+       
+        # 🌟 核心防弹衣：在正式订阅网络流前，必须先完成动态决策池的构建！
+        await self._build_dynamic_decision_pool()
+         
         self.event_bus.subscribe(TickEvent, self.on_tick)
         self.event_bus.subscribe(MarketHistoryEvent, self.on_market_history)
         self.event_bus.subscribe(NewsEvent, self.on_news_received)
@@ -570,4 +628,25 @@ class AIAgentStrategy(BaseComponent):
                 timestamp=self.context.now_ts, source_plugin=f"AIAgentStrategy_{sub_source}", model_name=model_name,
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=prompt_tokens + completion_tokens
             ))
-         
+        
+    def _normalize_ticker(self, ticker: str) -> str:
+        """
+        【系统提示】格式归一化核心逻辑：
+        确保不同来源的标的代码（如 AAPL, 0700.HK）统一转化为网关标准格式（US.AAPL, HK.00700）。
+        如果不做归一化，Set 去重将会失效。
+        """
+        if not ticker:
+            return ""
+        ticker = str(ticker).strip().upper()
+        
+        # 已是标准格式直接返回
+        if ticker.startswith(("US.", "HK.", "CRYPTO.", "SH.", "SZ.")):
+            return ticker
+            
+        # 港股处理
+        if ticker.endswith(".HK"):
+            code = ticker.replace(".HK", "").zfill(5)
+            return f"HK.{code}"
+            
+        # 默认处理为美股
+        return f"US.{ticker}" 

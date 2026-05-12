@@ -4,7 +4,7 @@ import asyncio
 import time
 
 from src.plugins.domain_events import OrderRequestEvent
-from plugins.execution.algo_execution_engine import AlgoExecutionEngine
+from src.plugins.execution.algo_execution_engine import AlgoExecutionEngine
 
 # 🌟 核心修复：提前保存真实的 asyncio.sleep 引用，防止被 Mock 全局污染
 real_asyncio_sleep = asyncio.sleep

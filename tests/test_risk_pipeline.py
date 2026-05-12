@@ -2,7 +2,7 @@ import pytest
 import asyncio
 from src.core.models import ActionType, FillEvent, OrderEvent
 from src.plugins.domain_events import OrderRequestEvent, PortfolioRiskEvent
-from plugins.execution.risk_pipeline import RiskPipeline
+from src.plugins.execution.risk_pipeline import RiskPipeline
 
 class MockPortfolio:
     """伪造极速内存账本"""

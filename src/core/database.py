@@ -237,6 +237,20 @@ class DatabaseManager:
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
+                
+                # ==================================================
+                # 🎯 5. 量化盘前筛选与打分 (Screener Pipeline) -> 核心补充
+                # ==================================================
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS daily_screener_results (
+                        date TEXT NOT NULL,
+                        Rank INTEGER NOT NULL,
+                        Ticker TEXT NOT NULL,
+                        Total_Score REAL NOT NULL,
+                        PRIMARY KEY (date, Ticker)
+                    )
+                """)
+                await db.execute("CREATE INDEX IF NOT EXISTS idx_screener_date ON daily_screener_results(date)")
 
                 await db.commit()
                 logger.debug("✅ 数据库 V6.5 核心表结构核对/初始化完成！")
@@ -906,6 +920,39 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"❌ 提取 AI 决策记忆失败: {e}")
             return None
+        
+    # ==========================================
+    # 🔍 新增: Screener 筛选池读写方法 (Dao 层)
+    # ==========================================
+    async def fetch_today_screened_targets(self, date_str: str, top_n: int, market: Optional[str] = None) -> List[str]:
+        """
+        按日期和市场提取排行榜 Top 目标
+        利用 SQL LIKE 语句精准隔离不同市场的 Ticker，防止 Rank 排序串台。
+        如果 market 未指定，则分别获取每个市场 (HK和US) 的 Top N 并合并返回。
+        """
+        try:
+            # 定义各个市场的专用隔离查询语句
+            hk_query = "SELECT Ticker FROM daily_screener_results WHERE date = ? AND Ticker LIKE '%.HK' ORDER BY Rank ASC LIMIT ?"
+            us_query = "SELECT Ticker FROM daily_screener_results WHERE date = ? AND Ticker NOT LIKE '%.HK' ORDER BY Rank ASC LIMIT ?"
+            
+            combined_targets = []
+            
+            # 【架构级优化】利用条件穿透，避免深层 if-else，同时处理独立市场请求或全市场请求
+            if market == "HK" or market is None:
+                res_hk = await self.fetch_all(hk_query, (date_str, top_n))
+                if res_hk: 
+                    combined_targets.extend([row['Ticker'] for row in res_hk])
+                    
+            if market == "US" or market is None:
+                res_us = await self.fetch_all(us_query, (date_str, top_n))
+                if res_us: 
+                    combined_targets.extend([row['Ticker'] for row in res_us])
+                    
+            return combined_targets
+            
+        except Exception as e:
+            logger.error(f"❌ 检索盘前筛选池异常: {e}")
+            return []
         
     async def fetch_all(self, query: str, parameters: tuple = ()) -> List[Dict[str, Any]]:
         """

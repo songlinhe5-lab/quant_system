@@ -175,7 +175,17 @@ class FutuLV2Client:
         except Exception as e:
             logger.error(f"💥 富途获取盘口异常: {e}")
             return -1, str(e)
-            
+
+    def get_stock_filter(self, market, filter_list, plate_code=None, begin=0, num=200) -> tuple:
+        """条件选股 (基于富途 OpenD)"""
+        if not self.is_connected or not self.quote_ctx:
+            return -1, "Quote context not ready"
+        try:
+            return self.quote_ctx.get_stock_filter(market, filter_list, plate_code, begin, num)
+        except Exception as e:
+            logger.error(f"💥 富途选股异常: {e}")
+            return -1, str(e)
+
     def close(self):
         """安全释放 OpenD 行情连接"""
         self.is_connected = False

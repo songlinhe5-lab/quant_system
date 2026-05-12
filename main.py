@@ -96,7 +96,7 @@ def mount_llm_clients(context: SystemContext, config: Dict[str, Any]):
     # 挂载 DeepSeek
     deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
     if deepseek_key:
-        ds_model = sys_conf.get("deepseek_model", "deepseek-chat")
+        ds_model = sys_conf.get("deepseek_model", "deepseek-v4-flash")
         context.llm_clients["deepseek"] = DeepSeekProvider(api_key=deepseek_key, model_name=ds_model)
         
     # 挂载 Gemini

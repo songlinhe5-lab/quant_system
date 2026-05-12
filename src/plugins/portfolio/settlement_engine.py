@@ -3,7 +3,7 @@ import logging
 import asyncio
 from datetime import datetime, timezone, timedelta
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, OrderedDict
 
 from src.core.models import FillEvent, PositionSyncEvent
 from src.core.component import BaseComponent
@@ -50,6 +50,9 @@ class SettlementEngine(BaseComponent):
         self.hk_synced_today = False
         self.us_synced_today = False
         
+        # 🛡️ 核心防线：幂等性防重字典 (Idempotency LRU Cache)
+        self._processed_fills = OrderedDict()
+        
         # 🌟 优化新增：防抖任务锁，防止碎单 (Partial Fills) 密集成交导致频繁轰炸券商 API
         self._sync_tasks: Dict[str, asyncio.Task] = {}
             
@@ -60,7 +63,12 @@ class SettlementEngine(BaseComponent):
                 with open(self.state_file, 'r', encoding='utf-8') as f:
                     state = json.load(f)
                     self.fifo_queue = state.get("fifo_queue", {})
-                    
+                                        
+                    # 🌟 恢复防重状态，防止重启期间重放导致二次入账
+                    processed_list = state.get("processed_fills", [])
+                    for sig in processed_list:
+                        self._processed_fills[sig] = True
+                        
                     # 恢复对账标志位（仅当日期是今天时才恢复，防止隔夜旧状态污染）
                     last_date = state.get("last_date", "")
                     tz_utc_8 = timezone(timedelta(hours=8))
@@ -83,6 +91,7 @@ class SettlementEngine(BaseComponent):
             
             state = {
                 "fifo_queue": self.fifo_queue,
+                "processed_fills": list(self._processed_fills.keys()),  # 🌟 防重缓存安全存盘
                 "last_date": today_str,
                 "hk_synced_today": self.hk_synced_today,
                 "us_synced_today": self.us_synced_today
@@ -175,6 +184,18 @@ class SettlementEngine(BaseComponent):
         price = event.filled_price
         order_id = event.order_id
         timestamp = event.timestamp if event.timestamp is not None else self.context.now_ts
+        
+        # 🛡️ 核心防线：物理单号防重 (Idempotency Check)
+        # 生成唯一签名: 订单号_方向_数量 (完美兼容碎单 Partial Fills)
+        fill_sig = f"{order_id}_{action}_{qty}"
+        if fill_sig in self._processed_fills:
+            logger.warning(f"🛡️ [防重拦截] 侦测到重复的交割发票 {fill_sig}，已自动丢弃以防幽灵仓位膨胀！")
+            return
+            
+        self._processed_fills[fill_sig] = True
+        # LRU 机制：防止内存泄漏，仅维护最近 1000 条核销记录
+        if len(self._processed_fills) > 1000:
+            self._processed_fills.popitem(last=False)
         
         try:
             if action == "SELL":
